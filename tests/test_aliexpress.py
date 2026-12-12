@@ -310,6 +310,17 @@ def test_generate_link_falls_back_to_long_link_on_error():
     assert source.generate_link(product) == "https://s.click.aliexpress.com/s/LONG"
 
 
+def test_generate_link_waits_on_rate_limit():
+    limit = {"error_response": {"code": "ApiCallLimit", "msg": "ban will last 1 seconds"}}
+    session = FakeSession(limit, LINK_RESPONSE)
+    source = AliExpressSource({}, credentials=CREDS, session=session)
+    waits = []
+    source.sleep = waits.append
+    product = parse_product({"product_id": 7, "promotion_link": "https://s.click.aliexpress.com/s/LONG"})
+    assert source.generate_link(product) == "https://s.click.aliexpress.com/e/_new"
+    assert waits == [1.5] and len(session.calls) == 2
+
+
 def test_parse_product_video_and_small_images():
     p = parse_product({"product_id": 1, "product_main_image_url": "https://img/main.jpg",
                        "product_video_url": "https://video/1.mp4",

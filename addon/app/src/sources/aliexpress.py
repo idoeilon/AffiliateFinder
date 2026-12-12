@@ -345,16 +345,14 @@ class AliExpressSource(AffiliateSource):
         source_url = clean_product_url(product)
         if not source_url:
             return product.affiliate_url or None
+        params = {
+            "promotion_link_type": 0,  # 0 = לינק רגיל
+            "source_values": source_url,
+            "tracking_id": self.tracking_id,
+            "ship_to_country": self.opts["ship_to_country"],
+        }
         try:
-            result = self.call(
-                "aliexpress.affiliate.link.generate",
-                {
-                    "promotion_link_type": 0,  # 0 = לינק רגיל
-                    "source_values": source_url,
-                    "tracking_id": self.tracking_id,
-                    "ship_to_country": self.opts["ship_to_country"],
-                },
-            )
+            result = self._call_with_rate_limit("aliexpress.affiliate.link.generate", params)
         except (AliExpressError, requests.RequestException) as exc:
             if not product.affiliate_url:
                 raise
@@ -363,6 +361,17 @@ class AliExpressSource(AffiliateSource):
         links = _as_list((result.get("promotion_links") or {}).get("promotion_link"))
         link = links[0].get("promotion_link") if links else None
         return link or product.affiliate_url or None
+
+    def _call_with_rate_limit(self, method: str, params: dict, attempts: int = 3) -> dict:
+        """link.generate מוגבל בתדירות (ApiCallLimit, חסימה של שנייה): מחכים ומנסים שוב."""
+        for attempt in range(1, attempts + 1):
+            try:
+                return self.call(method, params)
+            except AliExpressError as exc:
+                if "ApiCallLimit" not in str(exc) or attempt == attempts:
+                    raise
+                self.sleep(1.5 * attempt)
+        return {}
 
     def list_categories(self) -> list[dict]:
         result = self.call("aliexpress.affiliate.category.get", {})
