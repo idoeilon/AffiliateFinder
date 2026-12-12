@@ -27,8 +27,14 @@ MAX_TOKENS = 16000
 # fallback בצד השרת: אם המודל מסרב (סיווג בטיחות), השרת מריץ את אותה בקשה על מודל גיבוי
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
-DISCLOSURE = ("גילוי נאות: הקישור הוא קישור שותפים. אם תקנו דרכו נקבל עמלה קטנה, "
-              "בלי תוספת מחיר עבורכם. נועה היא דמות AI.")
+# גילוי נאות: שורה אחת בסוף כל טקסט. {store} = שם החנות של המוצר
+DISCLOSURE = "#פרסומת | קישור שותפים {store} · נועה היא דמות AI"
+STORE_NAMES = {"aliexpress": "AliExpress", "iherb": "iHerb"}
+
+
+def disclosure_line(product: Product, template: str = DISCLOSURE) -> str:
+    store = STORE_NAMES.get(product.source, product.source)
+    return template.format(store=store)
 
 # ביטויים שאסור שיופיעו: טענה לשימוש אישי במוצר, או ציטוט/תיאור של ביקורות.
 # בדיקה כמחרוזת (לא מילה שלמה), כך ש"קניתי" תופס גם "שקניתי" ו"וקניתי".
@@ -304,6 +310,7 @@ def assemble(data: dict, product: Product, price_ils: int, warnings: list[str],
 
     reel_script הוא טקסטים למסך בלבד (בלי גילוי נאות); הגילוי נמצא ב-reel_caption.
     """
+    disclosure = disclosure_line(product, disclosure)
     link = product.affiliate_url or product.product_url
     hashtags = " ".join(t.strip() for t in data["instagram_hashtags"])
     return Draft(
@@ -311,10 +318,10 @@ def assemble(data: dict, product: Product, price_ils: int, warnings: list[str],
         price_ils=price_ils,
         facebook_post=f"{data['facebook_post'].strip()}\n\n👈 לפרטים: {link}\n\n{disclosure}",
         instagram_caption=(f"{data['instagram_caption'].strip()}\n\n🔗 הלינק בביו\n\n"
-                           f"{hashtags}\n\n{disclosure}"),
+                           f"{hashtags}\n{disclosure}"),
         reel_script=format_reel(data["reel_scenes"]),
         reel_caption=(f"{data['reel_caption'].strip()}\n\n🔗 הלינק בביו\n\n"
-                      f"{hashtags}\n\n{disclosure}"),
+                      f"{hashtags}\n{disclosure}"),
         scenes=data["reel_scenes"],
         structure=structure,
         warnings=warnings,

@@ -232,8 +232,8 @@ def test_write_draft_request_and_assembly():
 
     assert draft.price_ils == 25 and draft.warnings == [] and draft.structure == "three_reasons"
     for text in (draft.facebook_post, draft.instagram_caption, draft.reel_caption):
-        assert text.endswith(DISCLOSURE)  # גילוי נאות תמיד בסוף
-    assert DISCLOSURE not in draft.reel_script  # הריל עצמו: רק טקסטים למסך
+        assert text.endswith("\n#פרסומת | קישור שותפים AliExpress · נועה היא דמות AI")  # שורה אחת בסוף
+    assert "#פרסומת" not in draft.reel_script  # הריל עצמו: רק טקסטים למסך
     assert "https://s.click.example/1" in draft.facebook_post
     assert "הלינק בביו" in draft.instagram_caption and "#kitchenhacks" in draft.instagram_caption
     assert "https://" not in draft.instagram_caption
