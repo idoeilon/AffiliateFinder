@@ -47,7 +47,7 @@ sources:
       # רשת ביטחון לנישה: מוצר שהכותרת שלו מכילה אחת מהמילים (מילה שלמה) נפסל
       exclude_keywords: [
         shoe, shoes, sneaker, sneakers, sock, socks,
-        car, cars, auto, automotive, vehicle, motorcycle, bike,
+        auto, automotive, vehicle, motorcycle, bike,
         clothing, dress, shirt, t-shirt, pants, jacket, hoodie, underwear, bra,
         phone, iphone, samsung, smartphone, tablet, laptop,
         wig, makeup, nail, lipstick, jewelry, earrings, necklace,
