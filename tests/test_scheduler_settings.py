@@ -45,3 +45,17 @@ def test_credentials_from_ha_options(tmp_path, monkeypatch):
 
     monkeypatch.setenv("ALIEXPRESS_APP_KEY", "from_env")
     assert get_credentials(options)["app_key"] == "from_env"
+
+
+def test_settings_yaml_is_default_and_only_addon_has_config_yaml(monkeypatch):
+    # הגדרות האפליקציה ב-settings.yaml; config.yaml יחיד = של ה-add-on (ש-HA סורק)
+    from pathlib import Path
+    from src.core.settings import load_config
+
+    root = Path(__file__).resolve().parent.parent
+    monkeypatch.chdir(root)
+    config = load_config()
+    assert "aliexpress" in config["sources"]
+    found = sorted(p.relative_to(root).as_posix() for p in root.rglob("config.yaml")
+                   if not {".venv", ".git"} & set(p.relative_to(root).parts))
+    assert found == ["addon/config.yaml"]

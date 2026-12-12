@@ -1,0 +1,78 @@
+# הגדרות Affiliate Finder.
+# מפתחות API לא נכנסים לכאן! הם ב-.env (מקומי) או ב-options של ה-add-on.
+
+output:
+  dir: output        # ב-add-on נדרס ל-/share/affiliate-finder
+  top_n: 50          # כמה מוצרים מובילים לשמור (ולהם נוצרים לינקים)
+
+pipeline:
+  verify_commission_top: 20     # לכמה מובילים מכל מקור למשוך עמלה אמיתית (productdetail.get)
+  dedupe_title_similarity: 0.9  # כותרות מנורמלות דומות לפחות ב-90%...
+  dedupe_price_tolerance: 0.10  # ...ומחיר בטווח ±10% = כפילות (נשאר זה עם הכי הרבה הזמנות)
+
+sources:
+  # מקור דמה - לבדיקות. --dry-run מריץ אותו גם כשהוא כבוי כאן.
+  mock:
+    enabled: false
+    filters:
+      min_rating: 4.6
+      min_positive_rate: 92
+      min_orders: 500
+      min_commission: 5      # אחוזים
+      min_price: 3           # דולר
+      max_price: 40
+    categories:
+      - name: kitchen
+      - name: home
+
+  aliexpress:
+    enabled: true
+    sign_method: sha256      # sha256 או md5 (אם sha256 נדחה, יש מעבר אוטומטי ל-md5)
+    ship_to_country: IL
+    target_currency: USD
+    target_language: EN
+    # hotproduct = מקור ראשי. אם הוא מחזיר פחות מ-fallback_min_results (או נכשל,
+    # למשל InsufficientPermission), משלימים מ-product.query.
+    endpoint: hotproduct
+    fallback_min_results: 20
+    page_size: 50
+    pages: 2                 # כמה עמודים לכל קטגוריה
+    filters:
+      min_rating: 4.6        # לא בשימוש בפועל: ה-API לא מחזיר דירוג כוכבים
+      min_positive_rate: 92  # אחוז פידבק חיובי (evaluate_rate)
+      min_orders: 500
+      min_commission: 5
+      min_price: 3
+      max_price: 40
+      # רשת ביטחון לנישה: מוצר שהכותרת שלו מכילה אחת מהמילים (מילה שלמה) נפסל
+      exclude_keywords: [
+        shoe, shoes, sneaker, sneakers, sock, socks,
+        auto, automotive, vehicle, motorcycle, bike,
+        clothing, dress, shirt, t-shirt, pants, jacket, hoodie, underwear, bra,
+        phone, iphone, samsung, smartphone, tablet, laptop,
+        wig, makeup, nail, lipstick, jewelry, earrings, necklace,
+        toy, toys,
+      ]
+    # ה-API חושף רק 2 רמות קטגוריה (אין Kitchen Tools / Cookware כקטגוריה),
+    # לכן תת-נישה = קטגוריית רמה 2 + מילות מפתח.
+    # 200000920 = Kitchen,Dining & Bar (תחת 15 Home & Garden)
+    # 1541      = Home Storage & Organization (תחת 15)
+    # 100000041 = Kitchen Appliances (תחת 6 Home Appliances)
+    categories:
+      - name: kitchen_tools
+        category_ids: "200000920"
+        keywords: kitchen tools gadgets
+      - name: cookware
+        category_ids: "200000920"
+        keywords: cookware pan pot
+      - name: bakeware
+        category_ids: "200000920"
+        keywords: baking bakeware mold
+      - name: coffee_tea
+        category_ids: "200000920"
+        keywords: coffee tea
+      - name: kitchen_storage
+        category_ids: "200000920,1541"
+        keywords: kitchen storage organizer
+      - name: kitchen_appliances
+        category_ids: "100000041"

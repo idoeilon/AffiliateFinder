@@ -11,14 +11,14 @@ class AffiliateSource(ABC):
     name: str = "base"
 
     def __init__(self, settings: dict | None = None):
-        # settings = החלק של המקור הזה מתוך config.yaml
+        # settings = החלק של המקור הזה מתוך settings.yaml
         self.settings = settings or {}
 
     @abstractmethod
     def search_products(self, category: dict, filters: dict) -> list[Product]:
         """מחזיר מוצרים לקטגוריה.
 
-        category: רשומת קטגוריה מ-config.yaml (name + פרמטרים ספציפיים למקור).
+        category: רשומת קטגוריה מ-settings.yaml (name + פרמטרים ספציפיים למקור).
         filters:  ספי הסינון. מקור יכול להשתמש בהם לצמצום הקריאה ל-API,
                   אבל הסינון הסופי נעשה תמיד ב-pipeline.
         """

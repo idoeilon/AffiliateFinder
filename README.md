@@ -14,7 +14,7 @@ score                   = orders × est_commission_per_sale
 
 ```
 main.py                  נקודת כניסה (CLI)
-config.yaml              מקורות פעילים, קטגוריות וספי סינון
+settings.yaml            מקורות פעילים, קטגוריות וספי סינון
 src/core/models.py       מודל Product אחיד
 src/core/pipeline.py     הרצת מקורות → סינון → דירוג → לינקים → שמירה
 src/core/storage.py      SQLite + CSV
@@ -22,7 +22,9 @@ src/core/scheduler.py    מתזמן יומי (ל-add-on)
 src/sources/base.py      הממשק האחיד AffiliateSource
 src/sources/aliexpress.py  AliExpress Affiliate API
 src/sources/mock.py      20 מוצרי דמה לבדיקות
-addon/                   Add-on ל-Home Assistant (aarch64)
+repository.yaml          הגדרת ה-add-on repository של HA
+addon/                   Add-on ל-Home Assistant (aarch64): config.yaml, Dockerfile, run.sh, app/
+.githooks/pre-commit     בונה מחדש את addon/app/ לפני כל commit
 tests/                   בדיקות pytest
 ```
 
@@ -45,7 +47,7 @@ copy .env.example .env      # ואז למלא את המפתחות ב-.env
 
 ```powershell
 python main.py --dry-run              # רק מקור הדמה, בלי רשת ובלי מפתחות
-python main.py                        # כל המקורות הפעילים ב-config.yaml
+python main.py                        # כל המקורות הפעילים ב-settings.yaml
 python main.py --source aliexpress    # מקור אחד בלבד
 python main.py --list-categories      # מזהי הקטגוריות של AliExpress
 python main.py --top 10 -v            # להציג 10 מובילים, עם לוג מפורט
@@ -57,7 +59,7 @@ pytest                                # בדיקות
   והטבלה `snapshots` שומרת היסטוריה לפי ריצה.
 - `latest.csv` ו-`products_YYYYMMDD_HHMMSS.csv`
 
-### ספי סינון (config.yaml)
+### ספי סינון (settings.yaml)
 
 | סף | משמעות |
 |---|---|
@@ -86,19 +88,17 @@ pytest                                # בדיקות
   `hotproduct` דורש הרשאה מיוחדת לאפליקציה, ובלעדיה מתקבלת השגיאה `InsufficientPermission`.
 - ה-API חושף רק שתי רמות של קטגוריות. לכן תת-נישה מוגדרת כקטגוריה ברמה 2 יחד עם מילות מפתח.
 - החתימה היא `sha256` (HMAC). אם השרת דוחה אותה, הקוד עובר אוטומטית ל-`md5`.
-- את מזהי הקטגוריות ב-config.yaml כדאי לעדכן לפי `--list-categories`.
+- את מזהי הקטגוריות ב-settings.yaml כדאי לעדכן לפי `--list-categories`.
 - שמות שדות התשובה לא אומתו מול התיעוד הרשמי. מומלץ לבדוק אותם בריצה הראשונה עם מפתחות אמיתיים (`-v`).
 
 ## התקנה ב-Home Assistant (Raspberry Pi 4)
 
-1. במחשב הפיתוח מכינים את תיקיית ה-add-on (מעתיקים את הקוד לתוך `addon/app/`):
-   ```powershell
-   python scripts/build_addon.py
-   ```
-2. מעתיקים את כל התיקייה `addon/` ל-HA, לתיקייה `/addons/affiliate_finder/`
-   (למשל דרך ה-add-on **Samba share**, שבו התיקייה מופיעה כ-`\\homeassistant\addons`).
-3. ב-HA: **Settings → Add-ons → Add-on Store → ⋮ → Check for updates**.
-   **Affiliate Finder** יופיע תחת **Local add-ons**. לוחצים **Install**. הבנייה על ה-Pi לוקחת כמה דקות.
+ה-repo הזה הוא add-on repository של HA (`repository.yaml` בשורש, ה-add-on בתיקייה `addon/`).
+
+1. ב-HA: **Settings → Add-ons → Add-on Store → ⋮ (למעלה מימין) → Repositories**.
+2. מדביקים `https://github.com/idoeilon/AffiliateFinder`, לוחצים **Add** ואז **Close**.
+3. מרעננים את הדף. **Affiliate Finder** יופיע תחת **Affiliate Finder Add-ons**.
+   לוחצים עליו ואז **Install**. הבנייה על ה-Pi לוקחת כמה דקות.
 4. בלשונית **Configuration** ממלאים:
    - `app_key`, `app_secret`, `tracking_id`
    - `run_time`: שעת הריצה היומית (למשל `06:00`, לפי אזור הזמן של HA)
@@ -106,15 +106,25 @@ pytest                                # בדיקות
 5. לוחצים **Start**, ובלשונית **Log** אפשר לעקוב אחרי הריצה.
 
 הפלט נכתב ל-`/share/affiliate-finder/`, שגלויה גם דרך Samba.
-אחרי שינוי בקוד: מריצים שוב את `build_addon.py`, מעתיקים, מעלים את `version` בקובץ `addon/config.yaml`
-ולוחצים **Rebuild**.
+### עדכון גרסה
+
+`addon/app/` הוא עותק של הקוד שה-Supervisor בונה ממנו. hook של pre-commit
+(`.githooks/pre-commit`) מריץ את `scripts/build_addon.py` ומוסיף את `addon/app/` לכל commit.
+אחרי clone מפעילים אותו פעם אחת:
+
+```powershell
+git config core.hooksPath .githooks
+```
+
+כדי לשחרר גרסה: מעלים את `version` בקובץ `addon/config.yaml`, עושים commit ו-push.
+ב-HA: **Add-on Store → ⋮ → Check for updates**, ואז **Update** ב-add-on.
 
 ## הוספת מקור חדש
 
 1. יוצרים מחלקה ב-`src/sources/` שיורשת מ-`AffiliateSource` ומממשת את
    `search_products`, `get_commission` ו-`generate_link`.
 2. רושמים אותה ב-`src/sources/__init__.py`.
-3. מוסיפים לה רשומה תחת `sources:` ב-config.yaml.
+3. מוסיפים לה רשומה תחת `sources:` ב-settings.yaml.
 
 ## גילוי נאות
 

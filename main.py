@@ -2,7 +2,7 @@
 
 דוגמאות:
   python main.py --dry-run                 # רק מקור הדמה, בלי רשת
-  python main.py                           # כל המקורות הפעילים ב-config.yaml
+  python main.py                           # כל המקורות הפעילים ב-settings.yaml
   python main.py --source aliexpress       # מקור אחד בלבד
   python main.py --list-categories         # קטגוריות AliExpress (לעדכון config)
   python main.py --schedule                # מצב add-on: ריצה יומית לפי options
@@ -60,8 +60,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Affiliate Finder")
     parser.add_argument("--dry-run", action="store_true", help="רק מקור הדמה (mock)")
     parser.add_argument("--source", choices=sorted(SOURCE_REGISTRY), help="להריץ מקור אחד בלבד")
-    parser.add_argument("--config", default="config.yaml")
-    parser.add_argument("--output", help="תיקיית פלט (דורס את config.yaml)")
+    parser.add_argument("--config", default="settings.yaml")
+    parser.add_argument("--output", help="תיקיית פלט (דורס את settings.yaml)")
     parser.add_argument("--top", type=int, default=5, help="כמה מוצרים להציג בסוף")
     parser.add_argument("--schedule", action="store_true", help="מצב add-on: ריצה יומית")
     parser.add_argument("--list-categories", action="store_true")
@@ -96,7 +96,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         names = [n for n, cfg in config.get("sources", {}).items() if cfg.get("enabled")]
     if not names:
-        log.error("אין מקורות פעילים ב-config.yaml")
+        log.error("אין מקורות פעילים ב-settings.yaml")
         return 1
 
     def job() -> RunResult:

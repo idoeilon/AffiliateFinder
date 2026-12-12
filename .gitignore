@@ -19,8 +19,9 @@ output/
 *.sqlite3
 *.csv
 
-# עותק הקוד שנוצר ל-add-on (scripts/build_addon.py)
-addon/app/
+# addon/app/ (עותק הקוד שנוצר ע"י scripts/build_addon.py) כן נכנס ל-git:
+# ה-Supervisor של HA בונה את ה-add-on ישירות מה-repo ב-GitHub.
+# להריץ את build_addon.py לפני כל commit שמשנה את הקוד.
 
 # עורכים ומערכת
 .vscode/

@@ -1,0 +1,233 @@
+"""ה-pipeline: מריץ מקורות, מסנן, מאחד כפילויות, מאמת עמלה למובילים, מדרג, יוצר לינקים ושומר.
+
+שלבים:
+  1. שליפה מכל מקור + סינון ראשוני (ספים + exclude_keywords)
+  2. איחוד כפילויות (כותרת דומה + מחיר דומה) - נשאר זה עם הכי הרבה הזמנות
+  3. דירוג ראשוני, ואימות עמלה ל-verify_commission_top המובילים מכל מקור
+  4. סינון חוזר (עמלה מאומתת יכולה לרדת מתחת לסף) ודירוג סופי
+  5. לינקים ל-top_n ושמירה - רק אם כל המקורות הצליחו והחזירו מוצרים
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass, field
+from datetime import datetime
+from difflib import SequenceMatcher
+from pathlib import Path
+
+from src.core.models import Product
+from src.core.storage import save_csv, save_sqlite
+from src.sources.base import AffiliateSource
+
+log = logging.getLogger(__name__)
+
+PIPELINE_DEFAULTS = {
+    "verify_commission_top": 20,     # לכמה מובילים (מכל מקור) לאמת עמלה
+    "dedupe_title_similarity": 0.9,  # דמיון כותרות מנורמלות (0-1) שנחשב כפילות
+    "dedupe_price_tolerance": 0.10,  # הפרש מחיר יחסי מקסימלי לכפילות (10%)
+}
+
+
+@dataclass
+class RunResult:
+    products: list[Product]                         # המובילים, מדורגים
+    saved: bool = False                             # האם נכתב פלט
+    problems: list[str] = field(default_factory=list)  # מקורות שנכשלו / ריקים
+
+
+# ---------- סינון ----------
+
+def _keyword_pattern(keywords: list[str]) -> re.Pattern | None:
+    words = [re.escape(k.strip().lower()) for k in keywords or [] if k.strip()]
+    # גבולות מילה: "car" לא יפסול "carbon", "auto" לא יפסול "automatic"
+    return re.compile(r"\b(" + "|".join(words) + r")\b") if words else None
+
+
+def check_filters(product: Product, filters: dict) -> str | None:
+    """מחזיר את סיבת הפסילה, או None אם המוצר עבר. סף שלא הוגדר = לא נבדק."""
+    pattern = _keyword_pattern(filters.get("exclude_keywords"))
+    if pattern:
+        match = pattern.search(product.title.lower())
+        if match:
+            return f"מילה חסומה: {match.group(1)}"
+
+    min_price, max_price = filters.get("min_price"), filters.get("max_price")
+    if product.price is None:
+        return "אין מחיר"
+    if min_price is not None and product.price < min_price:
+        return f"מחיר {product.price} < {min_price}"
+    if max_price is not None and product.price > max_price:
+        return f"מחיר {product.price} > {max_price}"
+
+    min_orders = filters.get("min_orders")
+    if min_orders is not None and product.orders < min_orders:
+        return f"הזמנות {product.orders} < {min_orders}"
+
+    min_commission = filters.get("min_commission")
+    if min_commission is not None and (
+        product.commission_rate is None or product.commission_rate < min_commission
+    ):
+        return f"עמלה {product.commission_rate} < {min_commission}"
+
+    # איכות: דירוג כוכבים (min_rating) ו/או אחוז פידבק חיובי (min_positive_rate).
+    # כל סף נבדק רק אם למוצר יש את הנתון; מוצר בלי אף נתון איכות נפסל.
+    min_rating, min_positive = filters.get("min_rating"), filters.get("min_positive_rate")
+    if min_rating is None and min_positive is None:
+        return None
+    if product.rating is None and product.positive_rate is None:
+        return "אין נתוני דירוג"
+    if min_rating is not None and product.rating is not None and product.rating < min_rating:
+        return f"דירוג {product.rating} < {min_rating}"
+    if (min_positive is not None and product.positive_rate is not None
+            and product.positive_rate < min_positive):
+        return f"פידבק חיובי {product.positive_rate}% < {min_positive}%"
+    return None
+
+
+# ---------- כפילויות ----------
+
+def normalize_title(title: str) -> str:
+    """אותיות קטנות, רק אותיות/ספרות, רווח אחד בין מילים."""
+    return re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()
+
+
+def is_duplicate(a: Product, b: Product, similarity: float, price_tolerance: float) -> bool:
+    if a.price is None or b.price is None:
+        return False
+    if abs(a.price - b.price) > price_tolerance * max(a.price, b.price):
+        return False
+    ratio = SequenceMatcher(None, normalize_title(a.title), normalize_title(b.title)).ratio()
+    return ratio >= similarity
+
+
+def dedupe(products: list[Product], similarity: float = 0.9,
+           price_tolerance: float = 0.10) -> list[Product]:
+    """מאחד כפילויות; מכל קבוצה נשאר המוצר עם הכי הרבה הזמנות."""
+    kept: list[Product] = []
+    for product in sorted(products, key=lambda p: p.orders, reverse=True):
+        duplicate_of = next(
+            (k for k in kept if is_duplicate(product, k, similarity, price_tolerance)), None
+        )
+        if duplicate_of:
+            log.debug("כפילות: %s/%s (%d הזמנות, $%s) '%s' -> נשאר %s (%d הזמנות, $%s) '%s'",
+                      product.source, product.id, product.orders, product.price,
+                      product.title[:60], duplicate_of.id, duplicate_of.orders,
+                      duplicate_of.price, duplicate_of.title[:60])
+            continue
+        kept.append(product)
+    return kept
+
+
+# ---------- דירוג ועמלות ----------
+
+def rank_products(products: list[Product]) -> list[Product]:
+    """מיון לפי רווח משוער (orders × price × commission), מהגבוה לנמוך."""
+    return sorted(products, key=lambda p: p.score, reverse=True)
+
+
+def verify_commissions(source: AffiliateSource, products: list[Product]) -> None:
+    """מעדכן commission_rate לערך האמיתי מהמקור. כשל = נשארת העמלה מהחיפוש."""
+    if not products:
+        return
+    try:
+        rates = source.get_commissions(products)
+    except Exception as exc:
+        log.warning("אימות עמלות נכשל ב-%s: %s (נשארות העמלות מהחיפוש)", source.name, exc)
+        return
+    for product in products:
+        rate = rates.get(product.id)
+        if rate is None:
+            continue
+        if rate != product.commission_rate:
+            log.debug("עמלה %s/%s: %s -> %s", product.source, product.id,
+                      product.commission_rate, rate)
+        product.commission_rate = rate
+        product.commission_verified = True
+
+
+# ---------- ריצה ----------
+
+def collect_from_source(source: AffiliateSource, source_cfg: dict) -> tuple[list[Product], int]:
+    """מושך את כל הקטגוריות של מקור אחד ומסנן. מחזיר (עברו, כמה נשלפו)."""
+    filters = source_cfg.get("filters", {})
+    seen: set[str] = set()
+    passed: list[Product] = []
+    for category in source_cfg.get("categories", [{}]):
+        for product in source.search_products(category, filters):
+            if product.id in seen:  # אותו מוצר בשתי קטגוריות
+                continue
+            seen.add(product.id)
+            if product.commission_rate is None:
+                product.commission_rate = source.get_commission(product)
+            reason = check_filters(product, filters)
+            if reason:
+                log.debug("נפסל %s/%s: %s | %s", source.name, product.id, reason, product.title[:60])
+                continue
+            passed.append(product)
+    log.info("%s: %d מוצרים נשלפו, %d עברו סינון", source.name, len(seen), len(passed))
+    return passed, len(seen)
+
+
+def run_pipeline(sources: dict[str, AffiliateSource], config: dict, output_dir: Path,
+                 top_n: int = 50) -> RunResult:
+    """מריץ את המקורות שקיבל ושומר את top_n המובילים ל-SQLite ול-CSV.
+
+    sources: שם מקור -> מופע מוכן (הבנייה נעשית ב-main כדי שיהיה קל להחליף בבדיקות).
+    לא נכתב פלט אם מקור כלשהו נכשל או החזיר 0 מוצרים, כדי לא לדרוס תוצאות טובות.
+    """
+    opts = {**PIPELINE_DEFAULTS, **(config.get("pipeline") or {})}
+    problems: list[str] = []
+    ranked_all: list[Product] = []
+
+    for name, source in sources.items():
+        source_cfg = config.get("sources", {}).get(name, {})
+        filters = source_cfg.get("filters", {})
+        try:
+            passed, fetched = collect_from_source(source, source_cfg)
+        except Exception as exc:
+            log.exception("המקור %s נכשל", name)
+            problems.append(f"{name}: נכשל ({exc})")
+            continue
+        if fetched == 0:
+            problems.append(f"{name}: החזיר 0 מוצרים")
+            continue
+
+        unique = dedupe(passed, opts["dedupe_title_similarity"], opts["dedupe_price_tolerance"])
+        if len(unique) < len(passed):
+            log.info("%s: אוחדו %d כפילויות", name, len(passed) - len(unique))
+
+        # אימות עמלה למובילים, ואז סינון חוזר: עמלה אמיתית עלולה לרדת מתחת לסף
+        to_verify = rank_products(unique)[: int(opts["verify_commission_top"])]
+        verify_commissions(source, to_verify)
+        verified_ids = {p.id for p in to_verify}
+        final = [p for p in unique if p.id not in verified_ids or not check_filters(p, filters)]
+        if len(final) < len(unique):
+            log.info("%s: %d נפסלו אחרי אימות עמלה", name, len(unique) - len(final))
+        ranked_all.extend(final)
+
+    top = rank_products(ranked_all)[:top_n]
+    result = RunResult(products=top, problems=problems)
+
+    if problems or not top:
+        if not top and not problems:
+            problems.append("אף מוצר לא עבר את הסינון")
+        log.warning("הפלט לא נכתב (התוצאות הקודמות נשמרו): %s", "; ".join(problems))
+        return result
+
+    # לינקי שותפים רק למובילים, כדי לחסוך קריאות API
+    for product in top:
+        if product.affiliate_url:
+            continue
+        try:
+            product.affiliate_url = sources[product.source].generate_link(product) or ""
+        except Exception as exc:
+            log.warning("יצירת לינק נכשלה ל-%s/%s: %s", product.source, product.id, exc)
+
+    run_at = datetime.now().replace(microsecond=0).isoformat()
+    save_sqlite(top, output_dir / "affiliate_finder.db", run_at)
+    csv_path = save_csv(top, output_dir, run_at)
+    log.info("נשמרו %d מוצרים: %s", len(top), csv_path)
+    result.saved = True
+    return result

@@ -1,6 +1,6 @@
-"""טעינת הגדרות: config.yaml, ומפתחות מ-.env / משתני סביבה / options של ה-add-on.
+"""טעינת הגדרות: settings.yaml, ומפתחות מ-.env / משתני סביבה / options של ה-add-on.
 
-מפתחות לעולם לא נשמרים בקוד או ב-config.yaml.
+מפתחות לעולם לא נשמרים בקוד או ב-settings.yaml.
 סדר עדיפויות למפתחות: משתנה סביבה > .env מקומי > /data/options.json (Home Assistant).
 """
 
@@ -23,7 +23,7 @@ CREDENTIAL_KEYS = {
 }
 
 
-def load_config(path: str | Path = "config.yaml") -> dict:
+def load_config(path: str | Path = "settings.yaml") -> dict:
     with open(path, encoding="utf-8") as f:
         return yaml.safe_load(f) or {}
 

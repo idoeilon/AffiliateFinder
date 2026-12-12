@@ -2,3 +2,4 @@
 # סקריפטים שרצים בלינוקס (ה-add-on) חייבים סיומות שורה LF
 *.sh text eol=lf
 Dockerfile text eol=lf
+.githooks/* text eol=lf

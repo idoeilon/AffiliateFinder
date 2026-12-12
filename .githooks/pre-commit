@@ -1,0 +1,15 @@
+#!/bin/sh
+# pre-commit: בונה מחדש את addon/app/ (עותק הקוד ל-add-on) ומוסיף אותו ל-commit,
+# כדי שהקוד ב-add-on תמיד יתאים לקוד בשורש.
+# הפעלה (פעם אחת אחרי clone):  git config core.hooksPath .githooks
+set -e
+cd "$(git rev-parse --show-toplevel)"
+
+if [ -x .venv/Scripts/python.exe ]; then PY=.venv/Scripts/python.exe   # Windows
+elif [ -x .venv/bin/python ]; then PY=.venv/bin/python                 # Linux/Mac
+elif command -v python3 >/dev/null 2>&1; then PY=python3
+else PY=python
+fi
+
+PYTHONIOENCODING=utf-8 "$PY" scripts/build_addon.py >/dev/null
+git add -A addon/app
