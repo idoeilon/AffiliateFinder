@@ -5,7 +5,8 @@
   2. איחוד כפילויות (כותרת דומה + מחיר דומה) - נשאר זה עם הכי הרבה הזמנות
   3. דירוג ראשוני, ואימות עמלה ל-verify_commission_top המובילים מכל מקור
   4. סינון חוזר (עמלה מאומתת יכולה לרדת מתחת לסף) ודירוג סופי
-  5. לינקים ל-top_n ושמירה - רק אם כל המקורות הצליחו והחזירו מוצרים
+  5. בחירת top_n, עם עד max_per_category מכל קטגוריה (לגיוון)
+  6. לינקים ושמירה - רק אם כל המקורות הצליחו והחזירו מוצרים
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ PIPELINE_DEFAULTS = {
     "verify_commission_top": 20,     # לכמה מובילים (מכל מקור) לאמת עמלה
     "dedupe_title_similarity": 0.9,  # דמיון כותרות מנורמלות (0-1) שנחשב כפילות
     "dedupe_price_tolerance": 0.10,  # הפרש מחיר יחסי מקסימלי לכפילות (10%)
+    "max_per_category": 12,          # תקרה לכל קטגוריה ב-top_n (0 = בלי תקרה)
 }
 
 
@@ -127,6 +129,24 @@ def rank_products(products: list[Product]) -> list[Product]:
     return sorted(products, key=lambda p: p.score, reverse=True)
 
 
+def select_top(products: list[Product], top_n: int, max_per_category: int = 0) -> list[Product]:
+    """המובילים לפי score, עם עד max_per_category מכל קטגוריה (של כל מקור).
+
+    0 = בלי תקרה. אם אין מספיק מוצרים בגלל התקרה, חוזרים פחות מ-top_n.
+    """
+    counts: dict[tuple[str, str], int] = {}
+    top: list[Product] = []
+    for product in rank_products(products):
+        if len(top) >= top_n:
+            break
+        key = (product.source, product.category)
+        if max_per_category and counts.get(key, 0) >= max_per_category:
+            continue
+        counts[key] = counts.get(key, 0) + 1
+        top.append(product)
+    return top
+
+
 def verify_commissions(source: AffiliateSource, products: list[Product]) -> None:
     """מעדכן commission_rate לערך האמיתי מהמקור. כשל = נשארת העמלה מהחיפוש."""
     if not products:
@@ -207,7 +227,7 @@ def run_pipeline(sources: dict[str, AffiliateSource], config: dict, output_dir: 
             log.info("%s: %d נפסלו אחרי אימות עמלה", name, len(unique) - len(final))
         ranked_all.extend(final)
 
-    top = rank_products(ranked_all)[:top_n]
+    top = select_top(ranked_all, top_n, int(opts["max_per_category"] or 0))
     result = RunResult(products=top, problems=problems)
 
     if problems or not top:

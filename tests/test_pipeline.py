@@ -6,7 +6,9 @@ import sqlite3
 import pytest
 
 from src.core.models import Product
-from src.core.pipeline import check_filters, dedupe, normalize_title, rank_products, run_pipeline
+from src.core.pipeline import (
+    check_filters, dedupe, normalize_title, rank_products, run_pipeline, select_top,
+)
 from src.sources.mock import MockSource
 
 FILTERS = {
@@ -79,7 +81,9 @@ def test_mock_has_20_products():
 
 
 def test_run_pipeline_with_mock(tmp_path):
-    result = run_pipeline({"mock": MockSource()}, CONFIG, tmp_path, top_n=50)
+    # בלי תקרה לקטגוריה (13 ממוצרי הדמה ב-kitchen); התקרה נבדקת בנפרד
+    config = {**CONFIG, "pipeline": {"max_per_category": 0}}
+    result = run_pipeline({"mock": MockSource()}, config, tmp_path, top_n=50)
     top = result.products
 
     # 5 מוצרים נכשלים בכוונה במקור הדמה
@@ -249,3 +253,35 @@ def test_verify_commission_failure_keeps_search_rates(tmp_path):
     assert result.saved
     assert result.products[0].commission_rate == 7.0
     assert result.products[0].commission_verified is False
+
+
+# ---------- גיוון: max_per_category ----------
+
+def test_select_top_caps_each_category():
+    # 5 מוצרים חזקים ב-a, 3 חלשים ב-b: עם תקרה 2 נכנסים גם מ-b
+    a = [make(id=f"a{i}", category="a", orders=10000 - i) for i in range(5)]
+    b = [make(id=f"b{i}", category="b", orders=600 - i) for i in range(3)]
+    top = select_top(a + b, top_n=4, max_per_category=2)
+    assert [p.id for p in top] == ["a0", "a1", "b0", "b1"]
+
+
+def test_select_top_zero_means_no_cap():
+    products = [make(id=str(i), category="a", orders=1000 + i) for i in range(5)]
+    assert len(select_top(products, top_n=3, max_per_category=0)) == 3
+
+
+def test_select_top_same_category_name_in_different_sources_counted_separately():
+    products = [make(source="s1", id="1", category="k"), make(source="s2", id="2", category="k")]
+    assert len(select_top(products, top_n=10, max_per_category=1)) == 2
+
+
+def test_pipeline_applies_max_per_category(tmp_path):
+    # כותרות שונות, אחרת איחוד הכפילויות מאחד אותם
+    titles = ["spatula", "colander", "whisk", "grater", "ladle", "peeler", "tongs", "sieve"]
+    products = [make(source="fixed", id=f"a{i}", title=titles[i], category="a",
+                     orders=5000 - i) for i in range(4)]
+    products += [make(source="fixed", id=f"b{i}", title=titles[4 + i], category="b",
+                      orders=1000 - i) for i in range(4)]
+    result = run_pipeline({"fixed": FixedSource(products)}, fixed_config(max_per_category=2),
+                          tmp_path, top_n=10)
+    assert [p.id for p in result.products] == ["a0", "a1", "b0", "b1"]

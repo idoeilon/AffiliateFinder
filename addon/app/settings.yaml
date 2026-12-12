@@ -9,6 +9,7 @@ pipeline:
   verify_commission_top: 20     # לכמה מובילים מכל מקור למשוך עמלה אמיתית (productdetail.get)
   dedupe_title_similarity: 0.9  # כותרות מנורמלות דומות לפחות ב-90%...
   dedupe_price_tolerance: 0.10  # ...ומחיר בטווח ±10% = כפילות (נשאר זה עם הכי הרבה הזמנות)
+  max_per_category: 12          # לכל היותר 12 מוצרים מכל קטגוריה ב-top_n, לגיוון (0 = בלי תקרה)
 
 sources:
   # מקור דמה - לבדיקות. --dry-run מריץ אותו גם כשהוא כבוי כאן.
