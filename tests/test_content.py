@@ -38,10 +38,10 @@ HASHTAGS = ["#מטבח", "#טיפים_למטבח", "#סדר_בבית", "#אלי_
             "#organization"]
 
 
-def good_data(price: int = 25) -> dict:
+def good_data(price: int = 25, orders: str = "15,000+ הזמנות בחודש") -> dict:
     return {
         "facebook_post": (f"מי עוד מאבדת את הספוג בכיור כל ערב? 🙋‍♀️ מצאתי מתקן קטן שעושה סדר. "
-                          f"הוזמן יותר מ-15 אלף פעמים בחודש האחרון, 98% פידבק חיובי. "
+                          f"{orders}, 98% פידבק חיובי. "
                           f"₪{price} נכון לעכשיו."),
         "instagram_caption": f"הכיור שלכם יגיד תודה 😅 בערך ₪{price}",
         "instagram_hashtags": list(HASHTAGS),
@@ -49,7 +49,7 @@ def good_data(price: int = 25) -> dict:
         "reel_scenes": [
             {"start_sec": 0, "end_sec": 2, "on_screen_text": "מכירים את זה?", "media": "image_1"},
             {"start_sec": 2, "end_sec": 7, "on_screen_text": "מתקן לספוג", "media": "image_1"},
-            {"start_sec": 7, "end_sec": 12, "on_screen_text": "15 אלף הזמנות", "media": "image_1"},
+            {"start_sec": 7, "end_sec": 12, "on_screen_text": orders, "media": "image_1"},
             {"start_sec": 12, "end_sec": 17, "on_screen_text": "הלינק בביו", "media": "image_1"},
         ],
     }
@@ -355,8 +355,9 @@ def run(products, tmp_path, send=True, client=None, sender=None, now=None, crede
 
 
 def three_categories():
-    return [product(id="a", category="a", orders=9000), product(id="b", category="b", orders=5000),
-            product(id="c", category="c", orders=3000), product(id="d", category="d", orders=1000)]
+    # כולם בטווח "15,000+" כדי שהטקסט של good_data יתאים לכולם
+    return [product(id="a", category="a", orders=15900), product(id="b", category="b", orders=15600),
+            product(id="c", category="c", orders=15300), product(id="d", category="d", orders=15000)]
 
 
 def test_run_content_sends_records_and_respects_cooldown(tmp_path):
@@ -519,6 +520,49 @@ def test_render_reel_end_to_end(tmp_path):
     assert "width=1080" in probe and "height=1920" in probe
     duration = float(probe.split("duration=")[1].split()[0])
     assert 1.9 <= duration <= 2.2
+
+
+@pytest.mark.parametrize("orders,expected", [
+    (15448, "15,000+ הזמנות בחודש"), (3999, "3,000+ הזמנות בחודש"), (1000, "1,000+ הזמנות בחודש"),
+    (999, "900+ הזמנות בחודש"), (650, "600+ הזמנות בחודש"), (100, "100+ הזמנות בחודש"),
+    (85, "85 הזמנות בחודש"), (0, "0 הזמנות בחודש"),
+])
+def test_orders_text_rounds_down(orders, expected):
+    from src.content.text import orders_text
+    assert orders_text(orders) == expected
+
+
+def test_payload_uses_orders_text_only():
+    from src.content.writer import product_payload
+    payload = product_payload(product(), 25)
+    assert payload["orders_text"] == "15,000+ הזמנות בחודש"
+    assert 15448 not in payload.values()
+
+
+@pytest.mark.parametrize("bad", [
+    "15 אלף הזמנות בחודש", "הוזמן 15,448 פעמים", "הוזמן יותר מ-15,000 פעמים", "16,000+ הזמנות",
+    "15448 הזמנות",
+])
+def test_validate_orders_format(bad):
+    data = good_data()
+    data["instagram_caption"] += " " + bad
+    problems = validate(data, 25, {}, orders=15448)
+    assert any(p.startswith("instagram_caption:") for p in problems), problems
+
+
+def test_validate_orders_format_ok_and_on_screen():
+    assert validate(good_data(), 25, {}, orders=15448) == []
+    data = good_data()
+    data["reel_scenes"][2]["on_screen_text"] = "15 אלף הזמנות"
+    assert any(p.startswith("reel_scenes:") for p in validate(data, 25, {}, orders=15448))
+
+
+def test_validate_hook_max_four_words():
+    data = good_data()
+    data["reel_scenes"][0]["on_screen_text"] = "מכירים את זה? 😅 כן"
+    assert validate(data, 25, {}) == []  # 4 מילים, האימוג'י לא נספר
+    data["reel_scenes"][0]["on_screen_text"] = "גם אתם מכירים את זה?"
+    assert any("hook 5 מילים" in p for p in validate(data, 25, {}))
 
 
 def test_clean_screen_text_strips_emoji():

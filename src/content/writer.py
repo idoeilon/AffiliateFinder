@@ -17,6 +17,7 @@ import re
 from dataclasses import dataclass, field
 
 from src.content.fx import to_ils
+from src.content.text import clean_screen_text, orders_number, orders_text
 from src.core.models import Product
 
 log = logging.getLogger(__name__)
@@ -80,6 +81,10 @@ OUTPUT_SCHEMA = {
 _SHEKEL = re.compile(r'₪\s?(\d[\d,]*(?:\.\d+)?)|(\d[\d,]*(?:\.\d+)?)\s?(?:₪|ש"ח|ש״ח|שקלים|שקל)')
 _HEBREW = re.compile(r"[֐-׿]")
 _LATIN = re.compile(r"[A-Za-z]")
+# מספר צמוד ל"הזמנות" ("15,000+ הזמנות", "15 אלף הזמנות") או אחרי "הוזמן" ("הוזמן 15,448 פעמים")
+_ORDERS_MENTION = re.compile(r"(\d[\d,]*\+?)\s*(?:אלף\s*)?הזמנות|הוזמן[^.\n\d]{0,15}(\d[\d,]*\+?)")
+_THOUSANDS_WORD = re.compile(r"\d\s*אלף")
+HOOK_MAX_WORDS = 4
 
 
 class ContentError(RuntimeError):
@@ -145,7 +150,7 @@ def product_payload(product: Product, price_ils: int) -> dict:
         "title": product.title,
         "category": product.category,
         "price_text": price_text(price_ils),
-        "orders_last_30_days": product.orders,
+        "orders_text": orders_text(product.orders),  # הניסוח היחיד המותר למספר ההזמנות
         "positive_feedback_percent": product.positive_rate,
         "available_media": available_media(product),
     }
@@ -185,10 +190,11 @@ def _all_text(data: dict) -> str:
 
 
 def validate(data: dict, price_ils: int, cfg: dict, media: list[str] | None = None,
-             used_today: list[str] | None = None) -> list[str]:
+             used_today: list[str] | None = None, orders: int | None = None) -> list[str]:
     """מחזיר רשימת בעיות (ריקה = הטיוטה עומדת בכללים).
 
-    media = החומרים הזמינים לריל; used_today = ביטויים מוגבלים שכבר הופיעו היום.
+    media = החומרים הזמינים לריל; used_today = ביטויים מוגבלים שכבר הופיעו היום;
+    orders = מספר ההזמנות האמיתי (לבדיקת הפורמט "15,000+ הזמנות בחודש").
     """
     problems: list[str] = []
     scenes = data.get("reel_scenes") or []
@@ -206,6 +212,7 @@ def validate(data: dict, price_ils: int, cfg: dict, media: list[str] | None = No
         for amount in _amounts(text):
             if amount not in (str(price_ils), f"{price_ils}.0", f"{price_ils}.00"):
                 problems.append(f"{name}: מחיר {amount} ש\"ח שונה מהמחיר שנמסר ({price_text(price_ils)})")
+    problems += _validate_orders(texts, orders)
     for name in ("facebook_post", "instagram_caption"):
         if str(price_ils) not in _amounts(texts[name]):
             problems.append(f"{name}: חסר המחיר {price_text(price_ils)}")
@@ -237,10 +244,31 @@ def validate(data: dict, price_ils: int, cfg: dict, media: list[str] | None = No
     return problems
 
 
+def _validate_orders(texts: dict[str, str], orders: int | None) -> list[str]:
+    """מספר ההזמנות רק בפורמט "15,000+ הזמנות בחודש" (מעוגל כלפי מטה)."""
+    if orders is None:
+        return []
+    expected, wanted = orders_number(orders), orders_text(orders)
+    exact_differs = expected.rstrip("+") != f"{orders:,}"
+    problems = []
+    for name, text in texts.items():
+        for a, b in _ORDERS_MENTION.findall(text):
+            if (a or b) != expected:
+                problems.append(f'{name}: מספר הזמנות "{a or b}", צריך בדיוק "{wanted}"')
+        if _THOUSANDS_WORD.search(text):
+            problems.append(f'{name}: "אלף" במילים, צריך בדיוק "{wanted}"')
+        if exact_differs and (f"{orders:,}" in text or str(orders) in text):
+            problems.append(f'{name}: מספר הזמנות מדויק ({orders}), צריך "{wanted}"')
+    return problems
+
+
 def _validate_reel(scenes: list[dict], cfg: dict) -> list[str]:
     if not scenes:
         return ["reel_scenes: אין סצנות"]
     problems = []
+    hook_words = len(clean_screen_text(scenes[0].get("on_screen_text", "")).split())
+    if hook_words > HOOK_MAX_WORDS:
+        problems.append(f"reel_scenes: ה-hook {hook_words} מילים, מותר עד {HOOK_MAX_WORDS}")
     if scenes[0]["start_sec"] != 0 or scenes[0]["end_sec"] > 2:
         problems.append("reel_scenes: ה-hook צריך להתחיל ב-0 ולהיגמר עד שנייה 2")
     for prev, cur in zip(scenes, scenes[1:]):
@@ -331,12 +359,12 @@ def write_draft(client, product: Product, usd_to_ils: float, system_prompt: str,
     avoid = list(used_today or [])
     data = _call(client, system_prompt,
                  user_message(product, price_ils, structure=structure, avoid_phrases=avoid), cfg)
-    problems = validate(data, price_ils, cfg, media, avoid)
+    problems = validate(data, price_ils, cfg, media, avoid, product.orders)
     if problems:
         log.warning("טיוטה ל-%s לא עמדה בכללים, כותבים מחדש: %s", product.id, "; ".join(problems))
         data = _call(client, system_prompt,
                      user_message(product, price_ils, problems, structure, avoid), cfg)
-        problems = validate(data, price_ils, cfg, media, avoid)
+        problems = validate(data, price_ils, cfg, media, avoid, product.orders)
         if problems:
             log.warning("גם הטיוטה החוזרת ל-%s לא עמדה בכללים: %s", product.id, "; ".join(problems))
     if not data.get("instagram_hashtags") or not data.get("reel_scenes"):

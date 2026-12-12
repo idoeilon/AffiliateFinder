@@ -12,6 +12,7 @@ from pathlib import Path
 
 import requests
 
+from src.content.text import orders_text
 from src.content.writer import Draft
 
 log = logging.getLogger(__name__)
@@ -84,7 +85,7 @@ class TelegramSender:
         p = draft.product
         link = p.affiliate_url or p.product_url
         caption = (f"<b>{index}/{total} · {html.escape(p.title[:200])}</b>\n"
-                   f"₪{draft.price_ils} · {p.orders:,} הזמנות · "
+                   f"₪{draft.price_ils} · {orders_text(p.orders)} · "
                    f"{p.positive_rate if p.positive_rate is not None else '-'}% פידבק חיובי\n"
                    f"קטגוריה: {html.escape(p.category)}\n{html.escape(link)}")
         if len(caption) > CAPTION_LIMIT:  # לא חותכים HTML באמצע: כיתוב מינימלי

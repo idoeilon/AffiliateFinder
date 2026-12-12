@@ -13,7 +13,6 @@
 from __future__ import annotations
 
 import logging
-import re
 import shutil
 import subprocess
 import tempfile
@@ -22,6 +21,7 @@ from pathlib import Path
 
 import requests
 
+from src.content.text import clean_screen_text  # noqa: F401 (גם לשימוש חיצוני)
 from src.content.writer import Draft
 
 log = logging.getLogger(__name__)
@@ -44,17 +44,10 @@ MAX_VIDEO_BYTES = 80 * 1024 * 1024
 MAX_IMAGE_BYTES = 15 * 1024 * 1024
 
 
-# אימוג'י וסמלים שאין בפונט העברי (היו מופיעים כריבוע ריק על המסך)
-_EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D\u20E3]")
-
-
 class VideoError(RuntimeError):
     pass
 
 
-def clean_screen_text(text: str) -> str:
-    """מסיר אימוג'י ורווחים כפולים מטקסט למסך."""
-    return " ".join(_EMOJI.sub("", text).split())
 
 
 def find_tool(name: str) -> str:
