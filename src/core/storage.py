@@ -12,7 +12,7 @@ from src.core.models import Product
 PRODUCT_COLUMNS = [
     "source", "id", "title", "price", "currency", "orders", "rating",
     "positive_rate", "commission_rate", "image_url", "product_url",
-    "affiliate_url", "category", "score",
+    "affiliate_url", "category", "est_commission_per_sale", "score",
 ]
 
 SCHEMA = """
@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS products (
     product_url TEXT,
     affiliate_url TEXT,
     category TEXT,
+    est_commission_per_sale REAL,
     score REAL,
     first_seen TEXT,
     last_seen TEXT,
@@ -48,6 +49,14 @@ CREATE TABLE IF NOT EXISTS snapshots (
 """
 
 
+def _add_missing_columns(conn: sqlite3.Connection) -> None:
+    """מיגרציה פשוטה: מוסיף לטבלת products עמודות חדשות ש-DB ישן עוד לא מכיר."""
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(products)")}
+    for col in PRODUCT_COLUMNS:
+        if col not in existing:
+            conn.execute(f"ALTER TABLE products ADD COLUMN {col}")
+
+
 def save_sqlite(products: list[Product], db_path: Path, run_at: str) -> None:
     """upsert לטבלת products (first_seen נשמר) + שורת snapshot לכל מוצר בריצה."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -57,6 +66,7 @@ def save_sqlite(products: list[Product], db_path: Path, run_at: str) -> None:
 
     with sqlite3.connect(db_path) as conn:
         conn.executescript(SCHEMA)
+        _add_missing_columns(conn)
         for rank, p in enumerate(products, start=1):
             row = p.to_dict()
             conn.execute(

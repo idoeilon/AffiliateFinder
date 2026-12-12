@@ -41,14 +41,15 @@ def build_sources(names: list[str], config: dict) -> dict[str, AffiliateSource]:
 
 
 def print_table(products: list[Product], limit: int) -> None:
-    print(f"\nTop {min(limit, len(products))} (score = orders x commission%):")
-    header = f"{'#':>2}  {'title':<38} {'price':>7} {'orders':>7} {'rating':>7} {'comm%':>6} {'score':>9}"
+    print(f"\nTop {min(limit, len(products))} (score = orders x price x commission = est. $ earned):")
+    header = (f"{'#':>2}  {'title':<38} {'price':>7} {'orders':>7} {'rating':>7} {'comm%':>6} "
+              f"{'$/sale':>7} {'score $':>9}")
     print(header)
     print("-" * len(header))
     for i, p in enumerate(products[:limit], start=1):
         quality = f"{p.rating}" if p.rating is not None else f"{p.positive_rate}%"
         print(f"{i:>2}  {p.title[:38]:<38} {p.price:>7.2f} {p.orders:>7} {quality:>7} "
-              f"{p.commission_rate:>6.1f} {p.score:>9,.0f}")
+              f"{p.commission_rate:>6.1f} {p.est_commission_per_sale:>7.3f} {p.score:>9,.2f}")
     print()
 
 

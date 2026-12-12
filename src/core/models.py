@@ -22,11 +22,17 @@ class Product:
     positive_rate: float | None = None   # אחוז פידבק חיובי 0-100 (AliExpress במקום דירוג)
 
     @property
+    def est_commission_per_sale(self) -> float:
+        """עמלה משוערת בדולר למכירה אחת: מחיר × אחוז עמלה."""
+        return (self.price or 0.0) * (self.commission_rate or 0.0) / 100
+
+    @property
     def score(self) -> float:
-        """ציון דירוג: הזמנות × אחוז עמלה."""
-        return self.orders * (self.commission_rate or 0.0)
+        """ציון דירוג = רווח משוער בדולר: הזמנות × מחיר × אחוז עמלה."""
+        return self.orders * self.est_commission_per_sale
 
     def to_dict(self) -> dict:
         data = asdict(self)
-        data["score"] = self.score
+        data["est_commission_per_sale"] = round(self.est_commission_per_sale, 4)
+        data["score"] = round(self.score, 2)
         return data

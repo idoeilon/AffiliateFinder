@@ -49,7 +49,7 @@ def check_filters(product: Product, filters: dict) -> str | None:
 
 
 def rank_products(products: list[Product]) -> list[Product]:
-    """מיון לפי orders × commission, מהגבוה לנמוך."""
+    """מיון לפי רווח משוער (orders × price × commission), מהגבוה לנמוך."""
     return sorted(products, key=lambda p: p.score, reverse=True)
 
 
