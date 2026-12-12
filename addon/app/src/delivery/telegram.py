@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import html
+import json
 import time
 import logging
 from pathlib import Path
@@ -42,6 +43,12 @@ def split_text(text: str, limit: int = CHUNK) -> list[str]:
     return parts
 
 
+def _keyboard(buttons: list[list[tuple[str, str]]]) -> str:
+    return json.dumps({"inline_keyboard": [[{"text": text, "callback_data": data}
+                                            for text, data in row] for row in buttons]},
+                      ensure_ascii=False)
+
+
 class TelegramSender:
     def __init__(self, token: str, chat_id: str, session=None, timeout: float = 60,
                  retry_delay: float = 3):
@@ -54,7 +61,7 @@ class TelegramSender:
         self.retry_delay = retry_delay
         self.sleep = time.sleep
 
-    def _post(self, method: str, payload: dict, files: dict | None):
+    def _post(self, method: str, payload: dict, files: dict | None, timeout: float | None = None):
         """POST עם ניסיון חוזר אחד על timeout/ניתוק. כישלון סופי -> TelegramError."""
         for attempt in (1, 2):
             if files:  # בניסיון חוזר הקובץ נקרא מההתחלה
@@ -63,7 +70,7 @@ class TelegramSender:
             kwargs = {"files": files} if files else {}
             try:
                 return self.session.post(API.format(token=self.token, method=method),
-                                         data=payload, timeout=self.timeout, **kwargs)
+                                         data=payload, timeout=timeout or self.timeout, **kwargs)
             except (requests.Timeout, requests.ConnectionError) as exc:
                 reason = f"{type(exc).__name__}: {exc}".replace(self.token, "***")
                 if attempt == 2:
@@ -73,8 +80,9 @@ class TelegramSender:
                             method, reason, self.retry_delay)
                 self.sleep(self.retry_delay)
 
-    def _call(self, method: str, payload: dict, files: dict | None = None) -> dict:
-        resp = self._post(method, payload, files)
+    def _call(self, method: str, payload: dict, files: dict | None = None,
+              timeout: float | None = None) -> dict:
+        resp = self._post(method, payload, files, timeout)
         try:
             data = resp.json()
         except ValueError:
@@ -83,10 +91,40 @@ class TelegramSender:
             raise TelegramError(f"{method}: {data.get('description', 'שגיאה לא ידועה')}")
         return data
 
-    def send_text(self, text: str) -> None:
-        """הודעה רגילה (HTML). text כבר בפורמט HTML."""
-        self._call("sendMessage", {"chat_id": self.chat_id, "text": text,
-                                   "parse_mode": "HTML", "disable_web_page_preview": "true"})
+    def send_text(self, text: str, buttons: list[list[tuple[str, str]]] | None = None) -> int | None:
+        """הודעה רגילה (HTML). text כבר בפורמט HTML. buttons = שורות של (טקסט, callback_data).
+
+        מחזיר את מזהה ההודעה (לעריכה בהמשך).
+        """
+        payload = {"chat_id": self.chat_id, "text": text,
+                   "parse_mode": "HTML", "disable_web_page_preview": "true"}
+        if buttons is not None:
+            payload["reply_markup"] = _keyboard(buttons)
+        result = self._call("sendMessage", payload).get("result") or {}
+        return result.get("message_id")
+
+    def edit_text(self, message_id: int, text: str,
+                  buttons: list[list[tuple[str, str]]] | None = None) -> None:
+        """מעדכן הודעה קיימת. buttons=None מסיר את הכפתורים."""
+        try:
+            self._call("editMessageText", {"chat_id": self.chat_id, "message_id": message_id,
+                                           "text": text, "parse_mode": "HTML",
+                                           "disable_web_page_preview": "true",
+                                           "reply_markup": _keyboard(buttons or [])})
+        except TelegramError as exc:
+            if "message is not modified" not in str(exc):  # אותו טקסט בדיוק - לא שגיאה
+                raise
+
+    def answer_callback(self, callback_id: str, text: str = "") -> None:
+        """סוגר את "השעון" על הכפתור ומציג הודעה קצרה."""
+        self._call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text[:200]})
+
+    def get_updates(self, offset: int | None, wait: int) -> list[dict]:
+        """long polling: מחכה עד wait שניות ללחיצות חדשות."""
+        payload = {"timeout": wait, "allowed_updates": json.dumps(["callback_query"])}
+        if offset is not None:
+            payload["offset"] = offset
+        return self._call("getUpdates", payload, timeout=wait + 15).get("result") or []
 
     def send_block(self, title: str, text: str) -> None:
         """כותרת + טקסט בבלוק <pre> להעתקה. טקסט ארוך מפוצל לכמה הודעות."""

@@ -35,6 +35,13 @@ content:
   ffmpeg: ffmpeg             # נתיב או שם ב-PATH
   video_keep_days: 14        # ריל ישנים יותר נמחקים (חוסך מקום ב-Pi)
 
+publish:
+  # שלב 3: אישור בטלגרם (✅ פרסם / ❌ דלג) ותור פרסום
+  timezone: Asia/Jerusalem
+  slots: ["12:30", "17:30", "20:30"]   # טיוטה שאושרה נכנסת לסלוט הפנוי הבא
+  approval_hours: 48         # טיוטה שלא אושרה עד אז - פגה
+  poll_seconds: 50           # long polling מול טלגרם
+
 sources:
   # מקור דמה - לבדיקות. --dry-run מריץ אותו גם כשהוא כבוי כאן.
   mock:

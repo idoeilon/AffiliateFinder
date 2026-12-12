@@ -93,6 +93,26 @@ def print_drafts(drafts: list[Draft]) -> None:
     print("=" * 70)
 
 
+def send_approval(sender, db_path: Path, draft: Draft, index: int, total: int,
+                  now: datetime, config: dict) -> None:
+    """רושם את הטיוטה בטבלת drafts ושולח הודעה עם ✅ פרסם / ❌ דלג.
+
+    כשל כאן לא מבטל את הטיוטה שכבר נשלחה - רק לא יהיו לה כפתורים.
+    """
+    from src.delivery.approval_bot import created_now, pending_message
+    from src.publish import queue
+
+    try:
+        settings = queue.publish_settings(config)
+        draft_id = queue.add_draft(db_path, draft, created_now(now, settings["timezone"]))
+        text, buttons = pending_message(queue.get_draft(db_path, draft_id), index, total)
+        message_id = sender.send_text(text, buttons)
+        if message_id:
+            queue.set_message_id(db_path, draft_id, message_id)
+    except Exception:
+        log.exception("הודעת האישור לטיוטה %s נכשלה", draft.product.id)
+
+
 def run_content(products: list[Product], config: dict, db_path: Path, output_dir: Path,
                 credentials: dict, send: bool = True, now: datetime | None = None,
                 client=None, sender=None, fx_session=None) -> list[Draft]:
@@ -156,6 +176,7 @@ def run_content(products: list[Product], config: dict, db_path: Path, output_dir
                 continue
             # נרשם מיד אחרי השליחה, כדי שכשל באמצע לא ימחק את מה שכבר נשלח
             record_posts(db_path, [draft.product], now)
+            send_approval(sender, db_path, draft, i, len(drafts), now, config)
         if failures:
             sender.send_text("❌ <b>טיוטות שנכשלו:</b>\n" + html.escape("\n".join(failures)[:3000]))
 

@@ -73,6 +73,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--list-categories", action="store_true")
     parser.add_argument("--content", action="store_true",
                         help="מחולל התוכן (עם --dry-run: מה-mock, בלי שליחה)")
+    parser.add_argument("--bot", action="store_true",
+                        help="בוט האישור בלבד (כפתורי ✅/❌ בטלגרם), עד Ctrl+C")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
@@ -117,10 +119,25 @@ def main(argv: list[str] | None = None) -> int:
     if args.content:
         return content_command(args.dry_run, job, config, db_path, output_dir)
 
+    if args.bot:
+        bot = build_approval_bot(config, db_path)
+        if not bot:
+            return 1
+        try:
+            bot.run_forever()
+        except KeyboardInterrupt:
+            pass
+        return 0
+
     if args.schedule:
         options = load_ha_options()
         content_enabled = bool(options.get("content_enabled", False))
         log.info("מחולל התוכן: %s", "פעיל" if content_enabled else "כבוי (content_enabled)")
+        if content_enabled:
+            from src.delivery.approval_bot import start_in_thread
+            bot = build_approval_bot(config, db_path)
+            if bot:
+                start_in_thread(bot)
 
         def daily_job() -> RunResult:
             result = job()
@@ -148,6 +165,22 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(f"Output: {output_dir.resolve()}")
     return 0
+
+
+def build_approval_bot(config: dict, db_path: Path):
+    """בוט האישור, או None (עם שגיאה בלוג) אם חסרים פרטי טלגרם."""
+    from src.delivery.approval_bot import ApprovalBot
+    from src.delivery.telegram import TelegramError, TelegramSender
+    from src.publish.queue import publish_settings
+
+    credentials = get_content_credentials()
+    try:
+        sender = TelegramSender(credentials.get("telegram_bot_token", ""),
+                                credentials.get("telegram_chat_id", ""))
+    except TelegramError as exc:
+        log.error("בוט האישור לא הופעל: %s", exc)
+        return None
+    return ApprovalBot(sender, db_path, publish_settings(config))
 
 
 def run_content_safely(products: list[Product], config: dict, db_path: Path,
