@@ -1,0 +1,29 @@
+# סודות - לעולם לא ב-git
+.env
+.env.*
+!.env.example
+options.json
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# פלט ריצות
+output/
+*.db
+*.sqlite
+*.sqlite3
+*.csv
+
+# עותק הקוד שנוצר ל-add-on (scripts/build_addon.py)
+addon/app/
+
+# עורכים ומערכת
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

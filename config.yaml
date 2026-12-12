@@ -1,0 +1,47 @@
+# הגדרות Affiliate Finder.
+# מפתחות API לא נכנסים לכאן! הם ב-.env (מקומי) או ב-options של ה-add-on.
+
+output:
+  dir: output        # ב-add-on נדרס ל-/share/affiliate-finder
+  top_n: 50          # כמה מוצרים מובילים לשמור (ולהם נוצרים לינקים)
+
+sources:
+  # מקור דמה - לבדיקות. --dry-run מריץ אותו גם כשהוא כבוי כאן.
+  mock:
+    enabled: false
+    filters:
+      min_rating: 4.6
+      min_positive_rate: 92
+      min_orders: 500
+      min_commission: 5      # אחוזים
+      min_price: 3           # דולר
+      max_price: 40
+    categories:
+      - name: kitchen
+      - name: home
+
+  aliexpress:
+    enabled: true
+    sign_method: sha256      # sha256 או md5 (אם sha256 נדחה, יש מעבר אוטומטי ל-md5)
+    ship_to_country: IL
+    target_currency: USD
+    target_language: EN
+    endpoint: hotproduct     # hotproduct או product (חיפוש כללי)
+    page_size: 50
+    pages: 2                 # כמה עמודים לכל קטגוריה
+    filters:
+      min_rating: 4.6        # לא בשימוש בפועל: ה-API לא מחזיר דירוג כוכבים
+      min_positive_rate: 92  # אחוז פידבק חיובי (evaluate_rate)
+      min_orders: 500
+      min_commission: 5
+      min_price: 3
+      max_price: 40
+    # מזהי קטגוריות: הרץ `python main.py --list-categories` ועדכן לפי התוצאה.
+    # 15 = Home & Garden (קטגוריית-על). מילות מפתח מצמצמות לנישה.
+    categories:
+      - name: kitchen
+        category_ids: "15"
+        keywords: kitchen gadgets
+      - name: home
+        category_ids: "15"
+        keywords: home organization

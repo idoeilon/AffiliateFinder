@@ -1,0 +1,261 @@
+"""Adapter ל-AliExpress Affiliate API (Open Platform).
+
+Endpoints בשימוש:
+  aliexpress.affiliate.hotproduct.query   - מוצרים חמים לפי קטגוריה/מילות מפתח
+  aliexpress.affiliate.product.query      - חיפוש כללי (חלופה, endpoint: product)
+  aliexpress.affiliate.productdetail.get  - פרטי מוצר ועמלה, כשחסרה עמלה
+  aliexpress.affiliate.link.generate      - יצירת לינק שותפים
+  aliexpress.affiliate.category.get       - רשימת קטגוריות (main.py --list-categories)
+
+חתימה (sign): כל הפרמטרים חוץ מ-sign, ממוינים לפי שם, משורשרים key+value.
+  sha256 (ברירת מחדל): HMAC-SHA256 עם ה-secret
+  md5 (גיבוי):         MD5 על secret + מחרוזת + secret
+  הפלט: hex באותיות גדולות.
+אם הקריאה נכשלת בשגיאת חתימה עם sha256, מנסים שוב אוטומטית עם md5.
+
+הערה: שמות שדות התשובה נלקחו מ-SDKs קיימים ולא אומתו מול התיעוד הרשמי,
+לכן הפענוח סלחני: שדה חסר הופך ל-None ולא מפיל את הריצה.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import logging
+import time
+
+import requests
+
+from src.core.models import Product
+from src.sources.base import AffiliateSource
+
+log = logging.getLogger(__name__)
+
+API_URL = "https://api-sg.aliexpress.com/sync"
+SIGN_METHODS = ("sha256", "md5")
+
+DEFAULTS = {
+    "sign_method": "sha256",
+    "ship_to_country": "IL",
+    "target_currency": "USD",
+    "target_language": "EN",
+    "page_size": 50,
+    "pages": 1,
+    "endpoint": "hotproduct",
+    "sort": "LAST_VOLUME_DESC",
+    "timeout": 20,
+}
+
+# resp_code שאומר "אין תוצאות" - לא שגיאה
+NO_RESULTS_CODE = 405
+
+
+class AliExpressError(Exception):
+    pass
+
+
+# ---------- חתימה ----------
+
+def build_sign_string(params: dict) -> str:
+    """מחרוזת החתימה: key1value1key2value2... ממוין, בלי sign ובלי ערכים ריקים."""
+    return "".join(
+        f"{key}{value}"
+        for key, value in sorted(params.items())
+        if key != "sign" and value is not None and value != ""
+    )
+
+
+def sign_params(params: dict, secret: str, method: str = "sha256") -> str:
+    base = build_sign_string(params)
+    if method == "sha256":
+        digest = hmac.new(secret.encode("utf-8"), base.encode("utf-8"), hashlib.sha256)
+        return digest.hexdigest().upper()
+    if method == "md5":
+        return hashlib.md5(f"{secret}{base}{secret}".encode("utf-8")).hexdigest().upper()
+    raise ValueError(f"sign_method לא נתמך: {method}")
+
+
+def _is_signature_error(code: str, msg: str) -> bool:
+    text = f"{code} {msg}".lower()
+    return "sign" in text  # למשל IncompleteSignature / InvalidSignature
+
+
+# ---------- עזרי פענוח ----------
+
+def _to_float(value) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        return float(str(value).replace("%", "").replace(",", "").strip())
+    except ValueError:
+        return None
+
+
+def _to_int(value) -> int:
+    number = _to_float(value)
+    return int(number) if number is not None else 0
+
+
+def _as_list(value) -> list:
+    """ה-API מחזיר לפעמים רשימה ולפעמים אובייקט בודד."""
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def parse_product(raw: dict, category: str = "") -> Product:
+    """ממיר מוצר גולמי מה-API ל-Product אחיד."""
+    commission = _to_float(raw.get("hot_product_commission_rate")) or _to_float(
+        raw.get("commission_rate")
+    )
+    return Product(
+        source=AliExpressSource.name,
+        id=str(raw.get("product_id", "")),
+        title=raw.get("product_title", "") or "",
+        price=_to_float(raw.get("target_sale_price") or raw.get("sale_price")),
+        currency=raw.get("target_sale_price_currency") or raw.get("sale_price_currency") or "USD",
+        orders=_to_int(raw.get("lastest_volume")),  # כך זה מאוית ב-API
+        rating=None,  # ה-API לא מחזיר דירוג כוכבים
+        commission_rate=commission,
+        image_url=raw.get("product_main_image_url", "") or "",
+        product_url=raw.get("product_detail_url", "") or "",
+        affiliate_url=raw.get("promotion_link", "") or "",
+        category=category,
+        positive_rate=_to_float(raw.get("evaluate_rate")),
+    )
+
+
+# ---------- המקור ----------
+
+class AliExpressSource(AffiliateSource):
+    name = "aliexpress"
+
+    def __init__(self, settings: dict | None = None, credentials: dict | None = None,
+                 session: requests.Session | None = None):
+        super().__init__(settings)
+        self.opts = {**DEFAULTS, **{k: v for k, v in self.settings.items() if v is not None}}
+        creds = credentials or {}
+        self.app_key = creds.get("app_key", "")
+        self.app_secret = creds.get("app_secret", "")
+        self.tracking_id = creds.get("tracking_id", "")
+        missing = [k for k in ("app_key", "app_secret", "tracking_id") if not creds.get(k)]
+        if missing:
+            raise AliExpressError(
+                f"חסרים מפתחות AliExpress: {', '.join(missing)}. "
+                "הגדר אותם ב-.env (מקומי) או ב-options של ה-add-on."
+            )
+        if self.opts["sign_method"] not in SIGN_METHODS:
+            raise AliExpressError(f"sign_method חייב להיות אחד מ-{SIGN_METHODS}")
+        self.sign_method = self.opts["sign_method"]
+        self.session = session or requests.Session()
+
+    # ----- קריאה בסיסית ל-API -----
+
+    def _request(self, method: str, params: dict, sign_method: str) -> dict:
+        all_params = {
+            "app_key": self.app_key,
+            "method": method,
+            "timestamp": str(int(time.time() * 1000)),
+            "sign_method": sign_method,
+            "format": "json",
+            "v": "2.0",
+            **{k: str(v) for k, v in params.items() if v is not None and v != ""},
+        }
+        all_params["sign"] = sign_params(all_params, self.app_secret, sign_method)
+        response = self.session.post(API_URL, data=all_params, timeout=self.opts["timeout"])
+        response.raise_for_status()
+        return response.json()
+
+    def call(self, method: str, params: dict) -> dict:
+        """קורא ל-API ומחזיר את ה-result. מנסה md5 אם sha256 נדחה בשגיאת חתימה."""
+        data = self._request(method, params, self.sign_method)
+        error = data.get("error_response")
+        if error and self.sign_method == "sha256" and _is_signature_error(
+            str(error.get("code", "")), str(error.get("msg", ""))
+        ):
+            log.warning("חתימת sha256 נדחתה, עובר ל-md5")
+            self.sign_method = "md5"
+            data = self._request(method, params, self.sign_method)
+            error = data.get("error_response")
+        if error:
+            raise AliExpressError(f"{method}: {error.get('code')} {error.get('msg')}")
+
+        wrapper = data.get(method.replace(".", "_") + "_response", {})
+        resp = wrapper.get("resp_result", {})
+        code = _to_int(resp.get("resp_code"))
+        if code == NO_RESULTS_CODE:
+            return {}
+        if code and code != 200:
+            raise AliExpressError(f"{method}: {code} {resp.get('resp_msg')}")
+        return resp.get("result") or {}
+
+    def _common_params(self) -> dict:
+        # ship_to_country נשלח בכל קריאה (ברירת מחדל IL)
+        return {
+            "tracking_id": self.tracking_id,
+            "target_currency": self.opts["target_currency"],
+            "target_language": self.opts["target_language"],
+            "ship_to_country": self.opts["ship_to_country"],
+        }
+
+    # ----- הממשק האחיד -----
+
+    def search_products(self, category: dict, filters: dict) -> list[Product]:
+        endpoint = category.get("endpoint", self.opts["endpoint"])
+        method = (
+            "aliexpress.affiliate.hotproduct.query"
+            if endpoint == "hotproduct"
+            else "aliexpress.affiliate.product.query"
+        )
+        products: list[Product] = []
+        for page in range(1, int(self.opts["pages"]) + 1):
+            params = {
+                **self._common_params(),
+                "category_ids": category.get("category_ids"),
+                "keywords": category.get("keywords"),
+                "sort": category.get("sort", self.opts["sort"]),
+                "page_no": page,
+                "page_size": self.opts["page_size"],
+            }
+            result = self.call(method, params)
+            raw_items = _as_list((result.get("products") or {}).get("product"))
+            products.extend(parse_product(raw, category.get("name", "")) for raw in raw_items)
+            total_pages = _to_int(result.get("total_page_no")) or page
+            if not raw_items or page >= total_pages:
+                break
+        log.info("aliexpress/%s: %d מוצרים", category.get("name"), len(products))
+        return products
+
+    def get_commission(self, product: Product) -> float | None:
+        if product.commission_rate is not None:
+            return product.commission_rate
+        result = self.call(
+            "aliexpress.affiliate.productdetail.get",
+            {**self._common_params(), "product_ids": product.id},
+        )
+        items = _as_list((result.get("products") or {}).get("product"))
+        if not items:
+            return None
+        detail = parse_product(items[0])
+        return detail.commission_rate
+
+    def generate_link(self, product: Product) -> str | None:
+        if product.affiliate_url:
+            return product.affiliate_url
+        if not product.product_url:
+            return None
+        result = self.call(
+            "aliexpress.affiliate.link.generate",
+            {
+                "promotion_link_type": 0,  # 0 = לינק רגיל
+                "source_values": product.product_url,
+                "tracking_id": self.tracking_id,
+                "ship_to_country": self.opts["ship_to_country"],
+            },
+        )
+        links = _as_list((result.get("promotion_links") or {}).get("promotion_link"))
+        return links[0].get("promotion_link") if links else None
+
+    def list_categories(self) -> list[dict]:
+        result = self.call("aliexpress.affiliate.category.get", {})
+        return _as_list((result.get("categories") or {}).get("category"))

@@ -1,0 +1,24 @@
+name: Affiliate Finder
+version: "0.1.0"
+slug: affiliate_finder
+description: איתור מוצרים נמכרים מאתרי אפיליאייט ויצירת לינקי שותפים
+arch:
+  - aarch64
+init: false
+startup: application
+boot: auto
+map:
+  - type: share
+    read_only: false
+options:
+  app_key: ""
+  app_secret: ""
+  tracking_id: ""
+  run_time: "06:00"
+  run_on_start: false
+schema:
+  app_key: str
+  app_secret: password
+  tracking_id: str
+  run_time: match(^([01][0-9]|2[0-3]):[0-5][0-9]$)
+  run_on_start: bool

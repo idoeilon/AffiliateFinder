@@ -1,0 +1,56 @@
+"""טעינת הגדרות: config.yaml, ומפתחות מ-.env / משתני סביבה / options של ה-add-on.
+
+מפתחות לעולם לא נשמרים בקוד או ב-config.yaml.
+סדר עדיפויות למפתחות: משתנה סביבה > .env מקומי > /data/options.json (Home Assistant).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import yaml
+
+# ב-Home Assistant ה-Supervisor כותב את ה-options של ה-add-on לקובץ הזה
+HA_OPTIONS_PATH = Path("/data/options.json")
+
+# שם המפתח ב-options של ה-add-on -> שם משתנה הסביבה המקביל
+CREDENTIAL_KEYS = {
+    "app_key": "ALIEXPRESS_APP_KEY",
+    "app_secret": "ALIEXPRESS_APP_SECRET",
+    "tracking_id": "ALIEXPRESS_TRACKING_ID",
+}
+
+
+def load_config(path: str | Path = "config.yaml") -> dict:
+    with open(path, encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
+
+
+def load_dotenv(path: str | Path = ".env") -> None:
+    """טוען KEY=VALUE מקובץ .env למשתני הסביבה (בלי לדרוס ערכים קיימים)."""
+    path = Path(path)
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+def load_ha_options(path: Path = HA_OPTIONS_PATH) -> dict:
+    """קורא את ה-options של ה-add-on, אם רצים בתוך Home Assistant."""
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
+    return {}
+
+
+def get_credentials(options_path: Path = HA_OPTIONS_PATH) -> dict:
+    options = load_ha_options(options_path)
+    return {
+        key: os.environ.get(env_name) or str(options.get(key) or "")
+        for key, env_name in CREDENTIAL_KEYS.items()
+    }
