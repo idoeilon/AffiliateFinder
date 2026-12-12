@@ -5,7 +5,7 @@
   2. איחוד כפילויות (כותרת דומה + מחיר דומה) - נשאר זה עם הכי הרבה הזמנות
   3. דירוג ראשוני, ואימות עמלה ל-verify_commission_top המובילים מכל מקור
   4. סינון חוזר (עמלה מאומתת יכולה לרדת מתחת לסף) ודירוג סופי
-  5. בחירת top_n, עם עד max_per_category מכל קטגוריה (לגיוון)
+  5. בחירת top_n לגיוון: לפחות min_per_category ועד max_per_category מכל קטגוריה
   6. לינקים ושמירה - רק אם כל המקורות הצליחו והחזירו מוצרים
 """
 
@@ -29,6 +29,7 @@ PIPELINE_DEFAULTS = {
     "dedupe_title_similarity": 0.9,  # דמיון כותרות מנורמלות (0-1) שנחשב כפילות
     "dedupe_price_tolerance": 0.10,  # הפרש מחיר יחסי מקסימלי לכפילות (10%)
     "max_per_category": 12,          # תקרה לכל קטגוריה ב-top_n (0 = בלי תקרה)
+    "min_per_category": 0,           # רצפה: מקומות שמורים לכל קטגוריה ב-top_n (0 = בלי)
 }
 
 
@@ -129,22 +130,43 @@ def rank_products(products: list[Product]) -> list[Product]:
     return sorted(products, key=lambda p: p.score, reverse=True)
 
 
-def select_top(products: list[Product], top_n: int, max_per_category: int = 0) -> list[Product]:
-    """המובילים לפי score, עם עד max_per_category מכל קטגוריה (של כל מקור).
+def select_top(products: list[Product], top_n: int, max_per_category: int = 0,
+               min_per_category: int = 0) -> list[Product]:
+    """המובילים לפי score, עם רצפה ותקרה לכל קטגוריה (של כל מקור).
 
-    0 = בלי תקרה. אם אין מספיק מוצרים בגלל התקרה, חוזרים פחות מ-top_n.
+    1. שמירת מקום: ה-min_per_category המובילים מכל קטגוריה נכנסים קודם
+       (אם יש בה פחות מוצרים - כמה שיש).
+    2. השלמה לפי score, עד max_per_category מכל קטגוריה.
+    0 = בלי רצפה / בלי תקרה. אם אין מספיק מוצרים, חוזרים פחות מ-top_n.
     """
+    if max_per_category:
+        min_per_category = min(min_per_category, max_per_category)
+    ranked = rank_products(products)
     counts: dict[tuple[str, str], int] = {}
-    top: list[Product] = []
-    for product in rank_products(products):
-        if len(top) >= top_n:
+    chosen: list[Product] = []
+
+    def key(product: Product) -> tuple[str, str]:
+        return (product.source, product.category)
+
+    if min_per_category:
+        for product in ranked:
+            if counts.get(key(product), 0) < min_per_category:
+                counts[key(product)] = counts.get(key(product), 0) + 1
+                chosen.append(product)
+        # יותר קטגוריות × רצפה מ-top_n: נשארים החזקים מבין השמורים
+        chosen = chosen[:top_n]
+
+    chosen_ids = {id(p) for p in chosen}
+    for product in ranked:
+        if len(chosen) >= top_n:
             break
-        key = (product.source, product.category)
-        if max_per_category and counts.get(key, 0) >= max_per_category:
+        if id(product) in chosen_ids:
             continue
-        counts[key] = counts.get(key, 0) + 1
-        top.append(product)
-    return top
+        if max_per_category and counts.get(key(product), 0) >= max_per_category:
+            continue
+        counts[key(product)] = counts.get(key(product), 0) + 1
+        chosen.append(product)
+    return rank_products(chosen)
 
 
 def verify_commissions(source: AffiliateSource, products: list[Product]) -> None:
@@ -227,7 +249,8 @@ def run_pipeline(sources: dict[str, AffiliateSource], config: dict, output_dir: 
             log.info("%s: %d נפסלו אחרי אימות עמלה", name, len(unique) - len(final))
         ranked_all.extend(final)
 
-    top = select_top(ranked_all, top_n, int(opts["max_per_category"] or 0))
+    top = select_top(ranked_all, top_n, int(opts["max_per_category"] or 0),
+                     int(opts["min_per_category"] or 0))
     result = RunResult(products=top, problems=problems)
 
     if problems or not top:

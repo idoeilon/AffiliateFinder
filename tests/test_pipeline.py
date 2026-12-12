@@ -285,3 +285,28 @@ def test_pipeline_applies_max_per_category(tmp_path):
     result = run_pipeline({"fixed": FixedSource(products)}, fixed_config(max_per_category=2),
                           tmp_path, top_n=10)
     assert [p.id for p in result.products] == ["a0", "a1", "b0", "b1"]
+
+
+def test_select_top_min_reserves_weak_category():
+    # a חזקה מאוד, b חלשה: בלי רצפה b לא נכנסת, עם רצפה 2 היא מקבלת 2 מקומות
+    a = [make(id=f"a{i}", category="a", orders=10000 - i) for i in range(5)]
+    b = [make(id=f"b{i}", category="b", orders=600 - i) for i in range(3)]
+    assert {p.category for p in select_top(a + b, top_n=4)} == {"a"}
+    top = select_top(a + b, top_n=4, min_per_category=2)
+    assert [p.id for p in top] == ["a0", "a1", "b0", "b1"]  # ממוין לפי score
+
+
+def test_select_top_min_with_small_category_fills_rest():
+    a = [make(id=f"a{i}", category="a", orders=10000 - i) for i in range(5)]
+    b = [make(id="b0", category="b", orders=600)]  # רק אחד, רצפה 3
+    top = select_top(a + b, top_n=4, min_per_category=3)
+    assert [p.id for p in top] == ["a0", "a1", "a2", "b0"]
+
+
+def test_select_top_min_capped_by_max_and_top_n():
+    a = [make(id=f"a{i}", category="a", orders=10000 - i) for i in range(5)]
+    b = [make(id=f"b{i}", category="b", orders=600 - i) for i in range(5)]
+    # רצפה 4 גבוהה מהתקרה 2: התקרה קובעת
+    assert len(select_top(a + b, top_n=10, max_per_category=2, min_per_category=4)) == 4
+    # רצפה × קטגוריות > top_n: נשארים החזקים מבין השמורים
+    assert [p.id for p in select_top(a + b, top_n=3, min_per_category=3)] == ["a0", "a1", "a2"]
