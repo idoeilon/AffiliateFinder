@@ -33,7 +33,8 @@ class MetaError(RuntimeError):
 class MetaPublisher:
     def __init__(self, token: str, page_id: str, session=None,
                  sleep: Callable[[float], None] = time.sleep,
-                 poll_interval: float = 5, poll_timeout: float = 600, timeout: float = 120):
+                 poll_interval: float = 5, poll_timeout: float = 600, timeout: float = 120,
+                 retry_delays: tuple[float, ...] = (5, 15, 30)):
         if not token or not page_id:
             raise MetaError("חסרים meta_access_token / facebook_page_id")
         self.token = token
@@ -43,18 +44,36 @@ class MetaPublisher:
         self.poll_interval = poll_interval
         self.poll_timeout = poll_timeout
         self.timeout = timeout
+        self.retry_delays = retry_delays
         self._page_token: str | None = None
 
     # ---------- HTTP ----------
 
     def _request(self, method: str, url: str, token: str, *, auth_scheme: str = "Bearer",
-                 headers: dict | None = None, **kwargs) -> dict:
+                 headers: dict | None = None, rewind=None, **kwargs) -> dict:
+        """בקשה ל-Graph. שגיאת רשת (ניתוק, timeout, אין פורט פנוי) -> עד 3 ניסיונות נוספים.
+
+        rewind = קובץ שצריך לחזור לתחילתו לפני כל ניסיון (העלאת הריל).
+        """
         full = url if url.startswith("http") else f"{GRAPH}/{url.lstrip('/')}"
         all_headers = {"Authorization": f"{auth_scheme} {token}", **(headers or {})}
-        try:
-            resp = self.session.request(method, full, headers=all_headers, timeout=self.timeout, **kwargs)
-        except requests.RequestException as exc:
-            raise MetaError(f"{method} {url.split('?')[0]}: {type(exc).__name__}") from None
+        short = f"{method} {url.split('?')[0]}"
+        attempts = len(self.retry_delays) + 1
+        for attempt in range(1, attempts + 1):
+            if rewind is not None:
+                rewind.seek(0)
+            try:
+                resp = self.session.request(method, full, headers=all_headers, timeout=self.timeout,
+                                            **kwargs)
+                break
+            except requests.RequestException as exc:
+                reason = _network_reason(exc)
+                if attempt == attempts:
+                    raise MetaError(f"{short}: {reason} (אחרי {attempts} ניסיונות)") from None
+                delay = self.retry_delays[attempt - 1]
+                log.warning("Meta %s: ניסיון %d/%d נכשל (%s), מנסים שוב בעוד %g שניות",
+                            short, attempt, attempts, reason, delay)
+                self.sleep(delay)
         try:
             data = resp.json()
         except ValueError:
@@ -93,7 +112,7 @@ class MetaPublisher:
         with open(path, "rb") as f:
             uploaded = self._request("POST", upload_url, token, auth_scheme="OAuth",
                                      headers={"offset": "0", "file_size": str(path.stat().st_size)},
-                                     data=f)
+                                     data=f, rewind=f)
         if not uploaded.get("success"):
             raise MetaError("העלאת הקובץ לא הצליחה")
 
@@ -152,12 +171,38 @@ class MetaPublisher:
         reel = self.publish_reel(video_path, post_text)
         result = {**reel, "comment_id": "", "comment_url": "", "comment_error": ""}
         try:
-            comment = self.comment(reel["video_id"], first_comment)
+            comment = self.first_comment(reel, first_comment)
             result.update(comment_id=comment["comment_id"], comment_url=comment["url"])
         except MetaError as exc:
             log.error("הריל פורסם אבל התגובה הראשונה נכשלה: %s", exc)
             result["comment_error"] = str(exc)
         return result
+
+    def first_comment(self, reel: dict, message: str) -> dict:
+        """תגובה על פוסט הדף של הריל ({page_id}_{post_id}), ואם נכשל - על אובייקט הווידאו.
+
+        תגובה על הווידאו עצמו דורשת pages_read_user_content (נכשל בבדיקה הראשונה).
+        """
+        targets = [f"{self.page_id}_{reel['post_id']}"] if reel.get("post_id") else []
+        targets.append(reel["video_id"])
+        error: MetaError | None = None
+        for target in targets:
+            try:
+                return self.comment(target, message)
+            except MetaError as exc:
+                log.warning("תגובה על %s נכשלה: %s", target, exc)
+                error = exc
+        raise error
+
+
+def _network_reason(exc: Exception) -> str:
+    """סיבה קצרה לשגיאת רשת, בלי URL (שעלול להכיל פרטים רגישים)."""
+    text = str(exc)
+    for marker in ("WinError 10048", "Name or service not known", "getaddrinfo failed",
+                   "Connection refused", "Connection reset", "timed out"):
+        if marker in text:
+            return f"{type(exc).__name__} ({marker})"
+    return type(exc).__name__
 
 
 def absolute_url(url: str) -> str:
@@ -173,8 +218,12 @@ def build_publisher(settings: dict) -> MetaPublisher | None:
     """
     from src.core.settings import load_ha_options
 
-    token = os.environ.get("META_ACCESS_TOKEN") or str(load_ha_options().get("meta_access_token") or "")
-    page_id = str(settings.get("facebook_page_id") or "")
+    options = load_ha_options()
+    if options and not options.get("publish_enabled", False):
+        log.info("פרסום ב-Meta כבוי (publish_enabled ב-add-on)")
+        return None
+    token = os.environ.get("META_ACCESS_TOKEN") or str(options.get("meta_access_token") or "")
+    page_id = str(options.get("meta_page_id") or settings.get("facebook_page_id") or "")
     if not token or not page_id:
         return None
     return MetaPublisher(token.strip(), page_id)

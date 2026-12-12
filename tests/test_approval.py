@@ -246,3 +246,30 @@ def test_run_content_registers_drafts_and_sends_buttons(tmp_path):
     row = queue.get_draft(tmp_path / "db.sqlite", 1)
     assert row["status"] == "pending" and row["telegram_message_id"]
     assert row["created_at"].endswith("+02:00")
+
+
+# ---------- שם קצר בעברית ----------
+
+def test_short_name_saved_and_used_in_messages(tmp_path):
+    from src.delivery.approval_bot import pending_message
+    db = tmp_path / "db.sqlite"
+    draft_id = new_draft(db)
+    row = queue.get_draft(db, draft_id)
+    assert row["short_name"] == "מתקן לספוג לכיור"
+    text = pending_message(row)[0]
+    assert "מתקן לספוג לכיור · ₪25" in text and "Sink Drain Rack" not in text
+
+
+def test_display_name_falls_back_to_category():
+    from src.delivery.approval_bot import display_name
+    assert display_name({"short_name": "", "data": json.dumps({"category": "bakeware"})}) == "מוצר לאפייה"
+    assert display_name({"data": "{}"}) == "מוצר"
+
+
+def test_short_name_validation():
+    from src.content.writer import validate
+    data = good_data()
+    for bad, problem in [("", "חסר"), ("משקל מטבח דיגיטלי מדויק במיוחד", "מילים"),
+                         ("Kitchen Scale", "רק בעברית"), ("מטחנה של פיליפס", "Philips")]:
+        data["short_name"] = bad
+        assert any(problem in p for p in validate(data, 25, {}, title="Scale")), bad

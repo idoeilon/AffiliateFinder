@@ -45,7 +45,7 @@ class FakeGraph:
             return self._resp({"status": status, "id": "V1"})
         if key == ("GET", "V1"):
             return self._resp({"permalink_url": "/reel/V1", "post_id": "P1", "id": "V1"})
-        if key == ("POST", "V1/comments"):
+        if key in (("POST", "V1/comments"), ("POST", "PAGE1_P1/comments")):
             return self._resp({"id": "C1"})
         if key == ("GET", "C1"):
             return self._resp({"permalink_url": "https://www.facebook.com/reel/V1?comment_id=C1"})
@@ -82,7 +82,8 @@ def test_publish_facebook_full_flow(video):
     upload = next(c for c in graph.calls if c["path"].startswith("https://rupload"))
     assert upload["headers"]["Authorization"] == f"OAuth {PAGE_TOKEN}"
     assert upload["headers"]["file_size"] == "2048" and upload["data"] == "<file>"
-    comment = next(c for c in graph.calls if c["path"] == "V1/comments")
+    comment = next(c for c in graph.calls if c["path"].endswith("/comments"))
+    assert comment["path"] == "PAGE1_P1/comments"  # על פוסט הדף, לא על הווידאו
     assert comment["data"] == {"message": "👈 לינק\n#פרסומת"}
 
 
@@ -109,8 +110,17 @@ def test_publish_timeout_raises(video):
         publisher(graph, poll_interval=5, poll_timeout=10).publish_reel(video, "x")
 
 
+def test_comment_falls_back_to_video_object(video):
+    graph = FakeGraph(fail={("POST", "PAGE1_P1/comments"): "Unsupported post request"})
+    result = publisher(graph).publish_facebook(str(video), "x", "y")
+    assert result["comment_id"] == "C1"
+    assert [c["path"] for c in graph.calls if c["path"].endswith("/comments")] == \
+        ["PAGE1_P1/comments", "V1/comments"]
+
+
 def test_comment_failure_keeps_published_reel(video):
-    graph = FakeGraph(fail={("POST", "V1/comments"): "Permissions error"})
+    graph = FakeGraph(fail={("POST", "V1/comments"): "Permissions error",
+                            ("POST", "PAGE1_P1/comments"): "Permissions error"})
     result = publisher(graph).publish_facebook(str(video), "x", "y")
     assert result["url"] and result["comment_id"] == "" and "Permissions error" in result["comment_error"]
 
@@ -156,8 +166,8 @@ class FakePublisher:
                 "comment_url": "" if self.comment_error else "https://www.facebook.com/c/C1",
                 "comment_error": self.comment_error}
 
-    def comment(self, object_id, message):
-        self.calls.append(("comment", object_id, message))
+    def first_comment(self, reel, message):
+        self.calls.append(("comment", reel["post_id"], reel["video_id"], message))
         return {"comment_id": "C2", "url": "https://www.facebook.com/c/C2"}
 
 
@@ -229,7 +239,7 @@ def test_comment_error_offers_recomment(tmp_path):
     bot.poll_once()
     row = queue.get_draft(db, draft_id)
     assert row["fb_comment_id"] == "C2" and row["error"] is None
-    assert pub.calls[-1][0] == "comment" and pub.calls[-1][1] == "V1"
+    assert pub.calls[-1][:3] == ("comment", "P1", "V1")
 
 
 def test_no_publisher_keeps_queue(tmp_path):
@@ -260,3 +270,48 @@ def test_interrupted_publishing_becomes_failed(tmp_path):
     rows = queue.recover_interrupted(db, at(12, 11))
     assert [r["id"] for r in rows] == [draft_id]
     assert "נקטע" in queue.get_draft(db, draft_id)["error"]
+
+
+# ---------- ניסיונות חוזרים על שגיאות רשת ----------
+
+class FlakyGraph(FakeGraph):
+    """ה-upload נכשל בשגיאת רשת בניסיונות הראשונים (כמו מחשב שנגמרו לו הפורטים)."""
+
+    def __init__(self, upload_failures=2):
+        super().__init__()
+        self.upload_failures = upload_failures
+        self.upload_positions = []
+
+    def request(self, method, url, headers=None, timeout=None, params=None, data=None):
+        if url.startswith("https://rupload"):
+            self.upload_positions.append(data.tell())
+            if self.upload_failures:
+                self.upload_failures -= 1
+                raise requests.ConnectionError("[WinError 10048] Only one usage of each socket address")
+        return super().request(method, url, headers, timeout, params, data)
+
+
+def test_upload_retries_network_error_and_rewinds_file(video, caplog):
+    graph = FlakyGraph(upload_failures=2)
+    result = publisher(graph).publish_reel(video, "x")
+    assert result["video_id"] == "V1"
+    assert graph.upload_positions == [0, 0, 0]  # כל ניסיון שולח את הקובץ מההתחלה
+    assert "ניסיון 1/4 נכשל" in caplog.text and "WinError 10048" in caplog.text
+
+
+def test_upload_gives_up_after_all_attempts(video):
+    graph = FlakyGraph(upload_failures=10)
+    with pytest.raises(MetaError, match="אחרי 4 ניסיונות"):
+        publisher(graph).publish_reel(video, "x")
+
+
+def test_build_publisher_respects_addon_options(tmp_path, monkeypatch):
+    import src.publish.meta as meta
+    monkeypatch.setenv("META_ACCESS_TOKEN", "T")
+    monkeypatch.setattr("src.core.settings.load_ha_options", lambda: {"publish_enabled": False})
+    assert meta.build_publisher({"facebook_page_id": "P"}) is None
+    monkeypatch.setattr("src.core.settings.load_ha_options",
+                        lambda: {"publish_enabled": True, "meta_page_id": "FROM_ADDON"})
+    assert meta.build_publisher({"facebook_page_id": "P"}).page_id == "FROM_ADDON"
+    monkeypatch.setattr("src.core.settings.load_ha_options", lambda: {})  # מקומי, בלי add-on
+    assert meta.build_publisher({"facebook_page_id": "P"}).page_id == "P"

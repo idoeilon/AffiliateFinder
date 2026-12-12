@@ -102,6 +102,7 @@ LIMITED_PHRASES = ["נתקלתי", "מה תפס אותי", "שווה הצצה"]
 OUTPUT_SCHEMA = {
     "type": "object",
     "properties": {
+        "short_name": {"type": "string"},  # שם קצר בעברית להודעות בטלגרם
         "facebook_post": {"type": "string"},
         "instagram_caption": {"type": "string"},
         "instagram_hashtags": {"type": "array", "items": {"type": "string"}},
@@ -121,8 +122,8 @@ OUTPUT_SCHEMA = {
             },
         },
     },
-    "required": ["facebook_post", "instagram_caption", "instagram_hashtags", "reel_caption",
-                 "reel_scenes"],
+    "required": ["short_name", "facebook_post", "instagram_caption", "instagram_hashtags",
+                 "reel_caption", "reel_scenes"],
     "additionalProperties": False,
 }
 
@@ -154,6 +155,7 @@ class Draft:
     reel_script: str                      # טקסטים למסך לפי סצנות + איזה חומר להציג
     reel_caption: str                     # כיתוב לריל: טקסט + ביו + האשטגים + גילוי נאות
     facebook_first_comment: str = ""      # התגובה הראשונה בפייסבוק: הלינק + גילוי נאות
+    short_name: str = ""                  # שם קצר בעברית ("משקל מטבח דיגיטלי")
     scenes: list[dict] = field(default_factory=list)   # הסצנות הגולמיות, לרינדור הווידאו
     structure: str = ""                   # מבנה הפוסט שנבחר
     warnings: list[str] = field(default_factory=list)  # כללים שלא עמדו בהם גם אחרי ניסיון חוזר
@@ -167,6 +169,7 @@ class Draft:
             "price_usd": p.price, "price_ils": self.price_ils, "orders": p.orders,
             "positive_rate": p.positive_rate, "image_url": p.image_url,
             "affiliate_url": p.affiliate_url or p.product_url,
+            "short_name": self.short_name,
             "facebook_post": self.facebook_post,
             "facebook_first_comment": self.facebook_first_comment,
             "instagram_caption": self.instagram_caption,
@@ -313,6 +316,7 @@ def validate(data: dict, price_ils: int, cfg: dict, media: list[str] | None = No
         for amount in _amounts(text):
             if amount not in (str(price_ils), f"{price_ils}.0", f"{price_ils}.00"):
                 problems.append(f"{name}: מחיר {amount} ש\"ח שונה מהמחיר שנמסר ({price_text(price_ils)})")
+    problems += _validate_short_name(data.get("short_name", ""), title)
     problems += _validate_orders(texts, orders)
     problems += _validate_terms(texts, data.get("instagram_hashtags") or [], title)
     for name, text in texts.items():
@@ -382,6 +386,23 @@ def _validate_terms(texts: dict[str, str], hashtags: list[str], title: str) -> l
     return problems
 
 
+SHORT_NAME_MAX_WORDS = 4
+
+
+def _validate_short_name(name: str, title: str) -> list[str]:
+    words = name.split()
+    if not words:
+        return ["short_name: חסר שם קצר בעברית"]
+    problems = []
+    if len(words) > SHORT_NAME_MAX_WORDS:
+        problems.append(f"short_name: {len(words)} מילים, מותר עד {SHORT_NAME_MAX_WORDS}")
+    if not _HEBREW.search(name) or _LATIN.search(name):
+        problems.append("short_name: רק בעברית")
+    problems += [p.replace("short_name_check", "short_name")
+                 for p in _validate_terms({"short_name_check": name}, [], title)]
+    return problems
+
+
 def _validate_orders(texts: dict[str, str], orders: int | None) -> list[str]:
     """מספר ההזמנות רק בפורמט "15,000+ הזמנות בחודש" (מעוגל כלפי מטה)."""
     if orders is None:
@@ -448,6 +469,7 @@ def assemble(data: dict, product: Product, price_ils: int, warnings: list[str],
     return Draft(
         product=product,
         price_ils=price_ils,
+        short_name=" ".join(str(data.get("short_name", "")).split()),
         facebook_post=f"{data['facebook_post'].strip()}\n\n{FB_LINK_NOTE}\n{disclosure}",
         facebook_first_comment=f"👈 לפרטים ולהזמנה: {link}\n{disclosure}",
         instagram_caption=(f"{data['instagram_caption'].strip()}\n\n🔗 הלינק בביו\n\n"

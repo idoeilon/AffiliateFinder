@@ -34,8 +34,22 @@ def slot_text(slot: datetime, now: datetime) -> str:
     return f"יום {_DAYS[slot.weekday()]} {slot.day}.{slot.month} ב-{hhmm}"
 
 
+# גיבוי לטיוטות בלי short_name (מלפני שהשדה נוסף)
+CATEGORY_NAMES = {"kitchen_tools": "כלי מטבח", "cookware": "כלי בישול", "bakeware": "מוצר לאפייה",
+                  "coffee_tea": "מוצר לקפה ותה", "kitchen_storage": "אחסון למטבח",
+                  "kitchen_appliances": "מכשיר חשמלי למטבח"}
+
+
+def display_name(row: dict) -> str:
+    """שם קצר בעברית להודעות: short_name, ואם אין - שם הקטגוריה."""
+    if row.get("short_name"):
+        return row["short_name"]
+    category = json.loads(row.get("data") or "{}").get("category", "")
+    return CATEGORY_NAMES.get(category, "מוצר")
+
+
 def _head(row: dict) -> str:
-    return f"{html.escape((row.get('title') or '')[:80])} · ₪{row.get('price_ils')}"
+    return f"{html.escape(display_name(row))} · ₪{row.get('price_ils')}"
 
 
 def track_title(filename: str) -> str:
@@ -221,7 +235,9 @@ class ApprovalBot:
             return "אין חיבור ל-Meta"
         data = json.loads(row.get("data") or "{}")
         try:
-            comment = self.publisher.comment(row["fb_video_id"], data.get("facebook_first_comment", ""))
+            comment = self.publisher.first_comment(
+                {"video_id": row["fb_video_id"], "post_id": row.get("fb_post_id") or ""},
+                data.get("facebook_first_comment", ""))
         except Exception as exc:
             return f"התגובה נכשלה שוב: {str(exc)[:150]}"
         queue.set_comment(self.db_path, row["id"], self.now_fn(), comment["comment_id"], comment["url"])

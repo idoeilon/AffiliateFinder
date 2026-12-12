@@ -1,5 +1,5 @@
 name: Affiliate Finder
-version: "0.8.0"
+version: "0.8.1"
 slug: affiliate_finder
 description: איתור מוצרים נמכרים מאתרי אפיליאייט ויצירת לינקי שותפים
 arch:
@@ -20,6 +20,9 @@ options:
   anthropic_api_key: ""
   telegram_bot_token: ""
   telegram_chat_id: ""
+  publish_enabled: false
+  meta_page_id: ""
+  meta_ig_user_id: ""
   meta_access_token: ""
 schema:
   app_key: str
@@ -31,4 +34,7 @@ schema:
   anthropic_api_key: password
   telegram_bot_token: password
   telegram_chat_id: str
+  publish_enabled: bool
+  meta_page_id: str
+  meta_ig_user_id: str
   meta_access_token: password

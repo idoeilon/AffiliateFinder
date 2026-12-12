@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS drafts (
     data TEXT,
     video_path TEXT,
     music_track TEXT,
+    short_name TEXT,
     telegram_message_id INTEGER,
     scheduled_for TEXT,
     published_at TEXT,
@@ -55,7 +56,7 @@ PUBLISH_DEFAULTS = {
 }
 
 # עמודות שנוספו אחרי הגרסה הראשונה של הטבלה (מיגרציה ל-DB קיים)
-_ADDED_COLUMNS = ["music_track", "fb_video_id", "fb_post_id", "fb_url", "fb_comment_id",
+_ADDED_COLUMNS = ["music_track", "short_name", "fb_video_id", "fb_post_id", "fb_url", "fb_comment_id",
                   "fb_comment_url"]
 
 # סטטוסים שתופסים סלוט
@@ -89,10 +90,11 @@ def add_draft(db_path: Path, draft, created_at: datetime) -> int:
     with _connect(db_path) as conn:
         cur = conn.execute(
             "INSERT INTO drafts (source, product_id, title, price_ils, created_at, status, data,"
-            " video_path, music_track, updated_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
+            " video_path, music_track, short_name, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
             (p.source, p.id, p.title, draft.price_ils, stamp,
              json.dumps(draft.to_dict(), ensure_ascii=False), draft.video_path,
-             draft.music_track, stamp))
+             draft.music_track, draft.short_name, stamp))
         return int(cur.lastrowid)
 
 
