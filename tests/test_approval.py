@@ -99,6 +99,30 @@ def test_approve_assigns_next_free_slot_in_order(tmp_path):
     assert json.loads(row["data"])["facebook_first_comment"]  # הטיוטה המלאה נשמרת לפרסום
 
 
+def test_music_track_saved_and_shown(tmp_path):
+    from src.delivery.approval_bot import pending_message
+    db = tmp_path / "db.sqlite"
+    draft = a_draft()
+    draft.music_track = "freepd_happy_whistling_ukulele.mp3"
+    draft_id = queue.add_draft(db, draft, at(12, 9))
+    row = queue.get_draft(db, draft_id)
+    assert row["music_track"] == "freepd_happy_whistling_ukulele.mp3"
+    assert json.loads(row["data"])["music_track"] == "freepd_happy_whistling_ukulele.mp3"
+    assert "🎵 Happy Whistling Ukulele" in pending_message(row)[0]
+
+
+def test_old_drafts_table_gets_music_column(tmp_path):
+    import sqlite3
+    db = tmp_path / "db.sqlite"
+    with sqlite3.connect(db) as conn:  # טבלה בלי music_track, כמו בגרסה 0.7.0
+        conn.execute("CREATE TABLE drafts (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL,"
+                     " product_id TEXT NOT NULL, title TEXT, price_ils INTEGER, created_at TEXT NOT NULL,"
+                     " status TEXT NOT NULL, data TEXT, video_path TEXT, telegram_message_id INTEGER,"
+                     " scheduled_for TEXT, published_at TEXT, error TEXT, updated_at TEXT)")
+    draft_id = new_draft(db)
+    assert queue.get_draft(db, draft_id)["music_track"] == ""
+
+
 def test_double_click_and_skip_after_approve_do_nothing(tmp_path):
     db = tmp_path / "db.sqlite"
     draft_id = new_draft(db)

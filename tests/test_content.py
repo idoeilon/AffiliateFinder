@@ -609,6 +609,41 @@ def test_render_reel_end_to_end(tmp_path):
     assert 1.9 <= duration <= 2.2
 
 
+def test_render_reel_with_music_has_audio(tmp_path):
+    import subprocess
+    from src.content.video import render_reel
+    draft = write_draft(FakeClient(response(good_data())), product(image_url=""), RATE, PROMPT, CFG)
+    draft.scenes = [{"start_sec": 0, "end_sec": 2, "on_screen_text": "מכירים?", "media": "image_1"},
+                    {"start_sec": 2, "end_sec": 3, "on_screen_text": "הלינק בביו", "media": "image_1"}]
+    track = ROOT / "assets" / "music" / "freepd_funshine.mp3"
+    out = render_reel(draft, tmp_path / "reel.mp4", ROOT / "assets" / "fonts" / "Heebo.ttf",
+                      music=track, music_offset=10)
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
+                            "stream=codec_type,codec_name:format=duration", "-of", "default=nw=1", str(out)],
+                           capture_output=True, text=True).stdout
+    assert "codec_type=audio" in probe and "codec_name=aac" in probe
+    assert 2.9 <= float(probe.split("duration=")[1].split()[0]) <= 3.2
+
+
+def test_pick_music_different_tracks_and_rotates_by_day(tmp_path):
+    from src.content.video import pick_music
+    for name in "abcde":
+        (tmp_path / f"{name}.mp3").write_bytes(b"x")
+    day = datetime(2026, 12, 12)
+    today = [p.name for p in pick_music(tmp_path, 3, day)]
+    assert len(set(today)) == 3
+    assert today != [p.name for p in pick_music(tmp_path, 3, day + timedelta(days=1))]
+    assert pick_music(tmp_path / "missing", 3, day) == []
+
+
+def test_music_folder_has_tracks_and_credits():
+    folder = ROOT / "assets" / "music"
+    tracks = sorted(folder.glob("*.mp3"))
+    assert len(tracks) == 10
+    credits = (folder / "credits.txt").read_text(encoding="utf-8")
+    assert "CC0 1.0" in credits and all(t.name in credits for t in tracks)
+
+
 @pytest.mark.parametrize("orders,expected", [
     (15448, "15,000+ הזמנות בחודש"), (3999, "3,000+ הזמנות בחודש"), (1000, "1,000+ הזמנות בחודש"),
     (999, "900+ הזמנות בחודש"), (650, "600+ הזמנות בחודש"), (100, "100+ הזמנות בחודש"),

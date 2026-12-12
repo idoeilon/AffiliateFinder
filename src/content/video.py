@@ -297,9 +297,33 @@ def scene_filter(is_image: bool, duration: float, full_frame: bool = False) -> s
     )
 
 
+def pick_music(folder: Path, count: int, day) -> list[Path]:
+    """שיר שונה לכל ריל ביום (כל עוד יש מספיק שירים), ונקודת ההתחלה זזה מיום ליום.
+
+    תיקייה חסרה או ריקה = בלי מוזיקה.
+    """
+    tracks = sorted(Path(folder).glob("*.mp3")) if folder and Path(folder).is_dir() else []
+    if not tracks:
+        return []
+    start = (day.toordinal() * count) % len(tracks)
+    return [tracks[(start + i) % len(tracks)] for i in range(count)]
+
+
+def music_filter(offset: float, total: float) -> str:
+    """קטע מהשיר באורך הריל: fade קצר בהתחלה ובסוף, ועוצמה אחידה (loudnorm)."""
+    fade_out = max(0.0, total - 1.5)
+    return (f"[1:a]atrim=start={offset:.2f},asetpts=PTS-STARTPTS,"
+            f"afade=t=in:d=0.5,afade=t=out:st={fade_out:.2f}:d=1.5,"
+            f"loudnorm=I=-16:TP=-1.5:LRA=11,aresample=44100[a]")
+
+
 def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ffmpeg",
-                session=None, preset: str = "veryfast") -> Path:
-    """מרנדר את הריל של טיוטה אחת. זורק VideoError אם אין ffmpeg או שהרינדור נכשל."""
+                session=None, preset: str = "veryfast", music: Path | None = None,
+                music_offset: float = 0.0) -> Path:
+    """מרנדר את הריל של טיוטה אחת. זורק VideoError אם אין ffmpeg או שהרינדור נכשל.
+
+    music = קובץ שיר לרקע (או None = בלי אודיו); music_offset = מאיזו שנייה בשיר להתחיל.
+    """
     ffmpeg_bin = find_tool(ffmpeg)
     ffprobe_bin = shutil.which("ffprobe") or shutil.which(str(Path(ffmpeg_bin).with_name("ffprobe")))
     scenes = draft.scenes
@@ -344,8 +368,16 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
 
         listing = folder / "segments.txt"
         listing.write_text("".join(f"file '{s.as_posix()}'\n" for s in segments), encoding="utf-8")
-        _run([ffmpeg_bin, "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(listing),
-              "-c", "copy", "-movflags", "+faststart", str(out_path)])
+        concat = [ffmpeg_bin, "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(listing)]
+        if music:
+            total = float(scenes[-1]["end_sec"])
+            _run([*concat, "-i", str(music),
+                  "-filter_complex", music_filter(music_offset, total),
+                  "-map", "0:v", "-map", "[a]", "-c:v", "copy",
+                  "-c:a", "aac", "-b:a", "128k", "-ac", "2",
+                  "-t", f"{total:g}", "-movflags", "+faststart", str(out_path)])
+        else:
+            _run([*concat, "-c", "copy", "-movflags", "+faststart", str(out_path)])
 
     log.info("ריל נוצר: %s (%.0f שניות רינדור)", out_path, time.monotonic() - started)
     return out_path

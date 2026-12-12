@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS drafts (
     status TEXT NOT NULL,
     data TEXT,
     video_path TEXT,
+    music_track TEXT,
     telegram_message_id INTEGER,
     scheduled_for TEXT,
     published_at TEXT,
@@ -62,6 +63,10 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     conn.executescript(DRAFTS_SCHEMA)
+    # DB מגרסה קודמת: מוסיפים עמודות שנוספו מאז
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(drafts)")}
+    if "music_track" not in columns:
+        conn.execute("ALTER TABLE drafts ADD COLUMN music_track TEXT")
     return conn
 
 
@@ -72,9 +77,10 @@ def add_draft(db_path: Path, draft, created_at: datetime) -> int:
     with _connect(db_path) as conn:
         cur = conn.execute(
             "INSERT INTO drafts (source, product_id, title, price_ils, created_at, status, data,"
-            " video_path, updated_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)",
+            " video_path, music_track, updated_at) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
             (p.source, p.id, p.title, draft.price_ils, stamp,
-             json.dumps(draft.to_dict(), ensure_ascii=False), draft.video_path, stamp))
+             json.dumps(draft.to_dict(), ensure_ascii=False), draft.video_path,
+             draft.music_track, stamp))
         return int(cur.lastrowid)
 
 

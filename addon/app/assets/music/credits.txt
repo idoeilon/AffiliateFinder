@@ -1,0 +1,72 @@
+Background music for Noa's reels
+================================
+
+All tracks come from FreePD.com (closed in 2025). The files were downloaded from the
+Internet Archive's Wayback Machine copy of https://freepd.com/music/<Title>.mp3.
+
+License, as stated on the FreePD home page (archived 2024-12-31,
+https://web.archive.org/web/20241231185827/https://freepd.com/):
+  "This music is all licensed CC0 1.0 Universal Public Domain Dedication."
+  "No Attribution - Copyright Free*"  (* "to the extent that the law allows")
+  Each track page: "This music is available for commercial and non-commercial purposes."
+CC0 1.0: https://creativecommons.org/publicdomain/zero/1.0/
+No attribution is required. Credits are kept here for traceability.
+
+The files here are 45-second excerpts of each track (the most energetic part, found by
+loudness), mono 128 kbps, 1s fade-in and 2s fade-out. The excerpt times are listed per track.
+
+Category pages (archived):
+  Upbeat: https://web.archive.org/web/20250106221458/https://freepd.com/upbeat.php
+  World:  https://web.archive.org/web/20250914185222/https://freepd.com/world.php
+
+---------------------------------------------------------------------------------
+freepd_fresh_focus.mp3   (excerpt: 1:05-1:50 of the original)
+  Title: Fresh Focus | Artist: Kevin MacLeod | Category: Upbeat | 2:04
+  FreePD description: "Bright and airy."
+  Mood: light, bright modern pop
+
+freepd_happy_whistling_ukulele.mp3   (excerpt: 0:33-1:18 of the original)
+  Title: Happy Whistling Ukulele | Artist: Rafael Krux | Category: Upbeat | 2:03
+  FreePD description: "Happy, positive and cheerful track featuring ukulele, light percussion and uplifting vibe."
+  Mood: cheerful ukulele + whistling
+
+freepd_ukulele_song.mp3   (excerpt: 0:39-1:24 of the original)
+  Title: Ukulele Song | Artist: Rafael Krux | Category: Upbeat | 2:18
+  FreePD description: "Upbeat, cheerful and positive track featuring ukulele and light percussion."
+  Mood: upbeat ukulele
+
+freepd_advertime.mp3   (excerpt: 0:51-1:36 of the original)
+  Title: Advertime | Artist: Rafael Krux | Category: Upbeat | 2:14
+  FreePD description: "Uplifting, positive and light track made with acoustic guitars, piano and light percussion. Perfect for commercials, advertising or generally happy moments."
+  Mood: light acoustic, commercial-style
+  Note: downloaded from the 2024 Wayback copy (the 2025 copy was the closure page).
+
+freepd_city_sunshine.mp3   (excerpt: 2:13-2:58 of the original)
+  Title: City Sunshine | Artist: Kevin MacLeod | Category: Upbeat | 3:05
+  FreePD description: "Not your average corporate piece! The occasionally off-beat bass makes this is an excellent piece to add energy to your project."
+  Mood: energetic, light funk bass
+
+freepd_funshine.mp3   (excerpt: 0:17-1:02 of the original)
+  Title: Funshine | Artist: Kevin MacLeod | Category: Upbeat | 2:45
+  FreePD description: "Moog and Ukulele."
+  Mood: playful synth + ukulele
+
+freepd_pickled_pink.mp3   (excerpt: 0:50-1:35 of the original)
+  Title: Pickled Pink | Artist: Kevin MacLeod | Category: Upbeat | 2:55
+  FreePD description: "It is a lovely ukulele tune, though. I also likes the flutes!"
+  Mood: sweet ukulele + flutes
+
+freepd_and_just_like_that.mp3   (excerpt: 0:49-1:34 of the original)
+  Title: And Just Like That | Artist: Bryan Teoh | Category: Upbeat | 1:54
+  FreePD description: "Fun, shiny, clean toddler and playful puppies in joy-mode."
+  Mood: fun, shiny, playful
+
+freepd_village_tarantella.mp3   (excerpt: 0:08-0:53 of the original)
+  Title: Village Tarantella | Artist: Kevin MacLeod | Category: World | 0:53
+  FreePD description: "Happy happy loop! ... Bright/Upbeat/Italian"
+  Mood: Italian tarantella, kitchen/trattoria feel
+
+freepd_modern_island_jam.mp3   (excerpt: 0:18-1:03 of the original)
+  Title: Modern Island Jam | Artist: Kevin MacLeod | Category: World | 3:08
+  FreePD description: "Washing and 80s-like. Crazy bass."
+  Mood: tropical, 80s groove

@@ -37,9 +37,16 @@ def _head(row: dict) -> str:
     return f"{html.escape((row.get('title') or '')[:80])} · ₪{row.get('price_ils')}"
 
 
+def track_title(filename: str) -> str:
+    """freepd_happy_whistling_ukulele.mp3 -> Happy Whistling Ukulele"""
+    stem = Path(filename).stem.removeprefix("freepd_")
+    return stem.replace("_", " ").title()
+
+
 def pending_message(row: dict, index: int | None = None, total: int | None = None):
     label = f"טיוטה {index}/{total}" if index else "טיוטה"
-    text = f"🗳️ <b>{label}</b> · {_head(row)}\nלפרסם כ-Reel בפייסבוק ובאינסטגרם?"
+    music = f"\n🎵 {html.escape(track_title(row['music_track']))}" if row.get("music_track") else ""
+    text = f"🗳️ <b>{label}</b> · {_head(row)}{music}\nלפרסם כ-Reel בפייסבוק ובאינסטגרם?"
     return text, [[("✅ פרסם", f"pub:{row['id']}"), ("❌ דלג", f"skip:{row['id']}")]]
 
 

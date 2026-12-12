@@ -30,6 +30,7 @@ CONTENT_DEFAULTS = {
     "font_file": "assets/fonts/Heebo.ttf",
     "ffmpeg": "ffmpeg",
     "video_keep_days": 14,
+    "music_dir": "assets/music",   # ריק/חסר = ריל בלי אודיו
 }
 
 
@@ -47,16 +48,26 @@ def _phrases_in(draft: Draft, phrases: list[str]) -> list[str]:
 
 def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetime) -> None:
     """מרנדר ריל לכל טיוטה. כשל ברינדור לא מפיל את התוכן: הטיוטה נשלחת בלי סרטון."""
-    from src.content.video import VideoError, cleanup_videos, render_reel
+    from src.content.video import VideoError, cleanup_videos, pick_music, render_reel
 
     folder = output_dir / "content" / "videos"
     removed = cleanup_videos(folder, int(cfg["video_keep_days"]))
     if removed:
         log.info("נמחקו %d ריל ישנים", removed)
-    for draft in drafts:
+    tracks = pick_music(Path(cfg["music_dir"]) if cfg.get("music_dir") else None, len(drafts), now)
+    if not tracks:
+        log.info("אין שירים ב-%s - הריל ייצא בלי אודיו", cfg.get("music_dir"))
+    for i, draft in enumerate(drafts):
         out = folder / f"{now.strftime('%Y%m%d_%H%M%S')}_{draft.product.id}.mp4"
+        track = tracks[i] if tracks else None
+        # כל ריל מתחיל מנקודה אחרת בקטע של 45 שניות (הריל עד 20 שניות)
+        offset = float(((now.toordinal() + i) * 7) % 20)
         try:
-            draft.video_path = str(render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"]))
+            draft.video_path = str(render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"],
+                                               music=track, music_offset=offset))
+            draft.music_track = track.name if track else ""
+            if track:
+                log.info("ריל %s: מוזיקה %s מ-%gs", draft.product.id, track.name, offset)
         except (VideoError, OSError) as exc:
             log.warning("רינדור הריל נכשל ל-%s: %s", draft.product.id, exc)
 

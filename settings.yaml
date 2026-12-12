@@ -29,11 +29,14 @@ content:
   post_structures: [question, story, three_reasons, price_compare, surprising_fact]
   # ביטויים שמותרים לכל היותר פעם אחת בכל הטיוטות של יום
   limited_phrases: [נתקלתי, מה תפס אותי, שווה הצצה]
-  # ריל אוטומטי (ffmpeg): 1080x1920, בלי אודיו
+  # ריל אוטומטי (ffmpeg): 1080x1920, עם מוזיקת רקע (music_dir)
   video_enabled: true
   font_file: assets/fonts/Heebo.ttf
   ffmpeg: ffmpeg             # נתיב או שם ב-PATH
   video_keep_days: 14        # ריל ישנים יותר נמחקים (חוסך מקום ב-Pi)
+  # מוזיקת רקע: קטעי MP3 של 45 שניות (CC0, פרטים ב-credits.txt). שיר שונה לכל ריל ביום.
+  # השיר של כל ריל נשמר בטבלת drafts (music_track). תיקייה ריקה = בלי אודיו.
+  music_dir: assets/music
 
 publish:
   # שלב 3: אישור בטלגרם (✅ פרסם / ❌ דלג) ותור פרסום

@@ -158,6 +158,7 @@ class Draft:
     structure: str = ""                   # מבנה הפוסט שנבחר
     warnings: list[str] = field(default_factory=list)  # כללים שלא עמדו בהם גם אחרי ניסיון חוזר
     video_path: str = ""                  # הריל המרונדר (אם נוצר)
+    music_track: str = ""                 # קובץ השיר ברקע הריל (למקרה ש-Meta תשתיק/תחסום)
 
     def to_dict(self) -> dict:
         p = self.product
@@ -174,6 +175,7 @@ class Draft:
             "reel_caption": self.reel_caption,
             "reel_scenes": self.scenes,
             "video_path": self.video_path,
+            "music_track": self.music_track,
             "warnings": self.warnings,
         }
 
