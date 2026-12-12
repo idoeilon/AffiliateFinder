@@ -27,6 +27,10 @@ class AffiliateSource(ABC):
     def get_commission(self, product: Product) -> float | None:
         """אחוז העמלה של המוצר (7.5 = 7.5%), או None אם לא ידוע."""
 
+    def get_commissions(self, products: list[Product]) -> dict[str, float | None]:
+        """עמלה מאומתת לכמה מוצרים: מזהה -> אחוז. מקור עם API קבוצתי יכול לדרוס את זה."""
+        return {p.id: self.get_commission(p) for p in products}
+
     @abstractmethod
     def generate_link(self, product: Product) -> str | None:
         """יוצר לינק שותפים למוצר, או None אם נכשל."""

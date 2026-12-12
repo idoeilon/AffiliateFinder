@@ -12,7 +12,7 @@ from src.core.models import Product
 PRODUCT_COLUMNS = [
     "source", "id", "title", "price", "currency", "orders", "rating",
     "positive_rate", "commission_rate", "image_url", "product_url",
-    "affiliate_url", "category", "est_commission_per_sale", "score",
+    "affiliate_url", "category", "commission_verified", "est_commission_per_sale", "score",
 ]
 
 SCHEMA = """
@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS products (
     product_url TEXT,
     affiliate_url TEXT,
     category TEXT,
+    commission_verified INTEGER,
     est_commission_per_sale REAL,
     score REAL,
     first_seen TEXT,

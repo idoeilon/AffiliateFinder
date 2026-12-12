@@ -136,9 +136,32 @@ def test_missing_credentials_raises():
         AliExpressSource({}, credentials={"app_key": "x"})
 
 
+NO_FALLBACK = {"fallback_min_results": 0}
+
+
+def product_response(method: str, *products: dict) -> dict:
+    """תשובת API עם רשימת מוצרים, למתודה נתונה."""
+    return {method.replace(".", "_") + "_response": {"resp_result": {
+        "resp_code": 200, "result": {"products": {"product": list(products)}}}}}
+
+
+def raw(pid, title="Item", price="10.00", volume=1000, commission="7.0%", hot=None):
+    item = {"product_id": pid, "product_title": title, "target_sale_price": price,
+            "lastest_volume": volume, "evaluate_rate": "95.0%", "commission_rate": commission,
+            "product_detail_url": f"https://www.aliexpress.com/item/{pid}.html"}
+    if hot is not None:
+        item["hot_product_commission_rate"] = hot
+    return item
+
+
+HOT = "aliexpress.affiliate.hotproduct.query"
+PRODUCT = "aliexpress.affiliate.product.query"
+DETAIL = "aliexpress.affiliate.productdetail.get"
+
+
 def test_search_sends_signed_request_with_ship_to_il():
     session = FakeSession(HOT_RESPONSE)
-    source = AliExpressSource({}, credentials=CREDS, session=session)
+    source = AliExpressSource(NO_FALLBACK, credentials=CREDS, session=session)
     products = source.search_products({"name": "kitchen", "category_ids": "15"}, {})
 
     assert len(products) == 1
@@ -153,7 +176,7 @@ def test_search_sends_signed_request_with_ship_to_il():
 def test_falls_back_to_md5_on_signature_error():
     error = {"error_response": {"code": "IncompleteSignature", "msg": "The request signature does not conform"}}
     session = FakeSession(error, HOT_RESPONSE)
-    source = AliExpressSource({}, credentials=CREDS, session=session)
+    source = AliExpressSource(NO_FALLBACK, credentials=CREDS, session=session)
     products = source.search_products({"name": "kitchen"}, {})
 
     assert len(products) == 1
@@ -163,7 +186,7 @@ def test_falls_back_to_md5_on_signature_error():
 
 def test_api_error_raises():
     session = FakeSession({"error_response": {"code": "InvalidApiKey", "msg": "bad key"}})
-    source = AliExpressSource({}, credentials=CREDS, session=session)
+    source = AliExpressSource({"endpoint": "product"}, credentials=CREDS, session=session)
     with pytest.raises(AliExpressError):
         source.search_products({"name": "kitchen"}, {})
 
@@ -171,8 +194,67 @@ def test_api_error_raises():
 def test_no_results_code_returns_empty():
     payload = {"aliexpress_affiliate_hotproduct_query_response": {
         "resp_result": {"resp_code": 405, "resp_msg": "No results"}}}
-    source = AliExpressSource({}, credentials=CREDS, session=FakeSession(payload))
+    source = AliExpressSource(NO_FALLBACK, credentials=CREDS, session=FakeSession(payload))
     assert source.search_products({"name": "kitchen"}, {}) == []
+
+
+# ---------- hotproduct ראשי, product.query גיבוי ----------
+
+def test_hotproduct_enough_results_no_fallback():
+    session = FakeSession(product_response(HOT, raw(1), raw(2)))
+    source = AliExpressSource({"fallback_min_results": 2}, credentials=CREDS, session=session)
+    assert [p.id for p in source.search_products({"name": "k"}, {})] == ["1", "2"]
+    assert len(session.calls) == 1
+
+
+def test_hotproduct_few_results_fills_from_product_query():
+    session = FakeSession(product_response(HOT, raw(1)), product_response(PRODUCT, raw(1), raw(2)))
+    source = AliExpressSource({"fallback_min_results": 5}, credentials=CREDS, session=session)
+    products = source.search_products({"name": "k"}, {})
+
+    assert [p.id for p in products] == ["1", "2"]  # מזהה 1 לא כפול
+    assert [c["method"] for c in session.calls] == [HOT, PRODUCT]
+    assert session.calls[1]["ship_to_country"] == "IL"
+
+
+def test_hotproduct_permission_denied_skips_it_for_next_categories():
+    denied = {"error_response": {"code": "InsufficientPermission",
+                                 "msg": "App does not have permission to access this api"}}
+    session = FakeSession(denied, product_response(PRODUCT, raw(1)), product_response(PRODUCT, raw(2)))
+    source = AliExpressSource({}, credentials=CREDS, session=session)
+
+    assert [p.id for p in source.search_products({"name": "a"}, {})] == ["1"]
+    assert [p.id for p in source.search_products({"name": "b"}, {})] == ["2"]
+    assert [c["method"] for c in session.calls] == [HOT, PRODUCT, PRODUCT]
+
+
+def test_pagination_fetches_next_page_when_full():
+    session = FakeSession(product_response(PRODUCT, raw(1)), product_response(PRODUCT, raw(2)))
+    source = AliExpressSource({"endpoint": "product", "page_size": 1, "pages": 2},
+                              credentials=CREDS, session=session)
+    assert [p.id for p in source.search_products({"name": "k"}, {})] == ["1", "2"]
+    assert [c["page_no"] for c in session.calls] == ["1", "2"]
+
+
+def test_pagination_stops_on_partial_page():
+    session = FakeSession(product_response(PRODUCT, raw(1)))
+    source = AliExpressSource({"endpoint": "product", "page_size": 50, "pages": 3},
+                              credentials=CREDS, session=session)
+    assert len(source.search_products({"name": "k"}, {})) == 1
+    assert len(session.calls) == 1
+
+
+# ---------- אימות עמלה ----------
+
+def test_get_commissions_batch_prefers_hot_rate():
+    session = FakeSession(product_response(DETAIL, raw(1, hot="12.0%"), raw(2, commission="4.5%")))
+    source = AliExpressSource({}, credentials=CREDS, session=session)
+    products = [parse_product(raw(1)), parse_product(raw(2))]
+
+    assert source.get_commissions(products) == {"1": 12.0, "2": 4.5}
+    assert len(session.calls) == 1
+    assert session.calls[0]["product_ids"] == "1,2"
+    assert session.calls[0]["ship_to_country"] == "IL"
 
 
 def test_generate_link_calls_api_with_ship_to_il():

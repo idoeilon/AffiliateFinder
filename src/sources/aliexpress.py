@@ -1,9 +1,9 @@
 """Adapter ל-AliExpress Affiliate API (Open Platform).
 
 Endpoints בשימוש:
-  aliexpress.affiliate.hotproduct.query   - מוצרים חמים לפי קטגוריה/מילות מפתח
-  aliexpress.affiliate.product.query      - חיפוש כללי (חלופה, endpoint: product)
-  aliexpress.affiliate.productdetail.get  - פרטי מוצר ועמלה, כשחסרה עמלה
+  aliexpress.affiliate.hotproduct.query   - מוצרים חמים (מקור ראשי)
+  aliexpress.affiliate.product.query      - חיפוש כללי (גיבוי כשחוזרות מעט תוצאות)
+  aliexpress.affiliate.productdetail.get  - עמלה אמיתית למובילים (get_commissions)
   aliexpress.affiliate.link.generate      - יצירת לינק שותפים
   aliexpress.affiliate.category.get       - רשימת קטגוריות (main.py --list-categories)
 
@@ -42,9 +42,17 @@ DEFAULTS = {
     "page_size": 50,
     "pages": 1,
     "endpoint": "hotproduct",
+    "fallback_min_results": 20,  # פחות מזה מ-hotproduct -> משלימים מ-product.query
     "sort": "LAST_VOLUME_DESC",
     "timeout": 20,
 }
+
+ENDPOINT_METHODS = {
+    "hotproduct": "aliexpress.affiliate.hotproduct.query",
+    "product": "aliexpress.affiliate.product.query",
+}
+
+DETAIL_BATCH = 20  # כמה מזהים לשלוח בקריאת productdetail.get אחת
 
 # resp_code שאומר "אין תוצאות" - לא שגיאה
 NO_RESULTS_CODE = 405
@@ -146,8 +154,11 @@ class AliExpressSource(AffiliateSource):
             )
         if self.opts["sign_method"] not in SIGN_METHODS:
             raise AliExpressError(f"sign_method חייב להיות אחד מ-{SIGN_METHODS}")
+        if self.opts["endpoint"] not in ENDPOINT_METHODS:
+            raise AliExpressError(f"endpoint חייב להיות אחד מ-{tuple(ENDPOINT_METHODS)}")
         self.sign_method = self.opts["sign_method"]
         self.session = session or requests.Session()
+        self._hotproduct_denied = False
 
     # ----- קריאה בסיסית ל-API -----
 
@@ -200,13 +211,10 @@ class AliExpressSource(AffiliateSource):
 
     # ----- הממשק האחיד -----
 
-    def search_products(self, category: dict, filters: dict) -> list[Product]:
-        endpoint = category.get("endpoint", self.opts["endpoint"])
-        method = (
-            "aliexpress.affiliate.hotproduct.query"
-            if endpoint == "hotproduct"
-            else "aliexpress.affiliate.product.query"
-        )
+    def _search_endpoint(self, endpoint: str, category: dict) -> list[Product]:
+        """שולף עמודים מ-endpoint אחד (hotproduct / product)."""
+        method = ENDPOINT_METHODS[endpoint]
+        page_size = int(self.opts["page_size"])
         products: list[Product] = []
         for page in range(1, int(self.opts["pages"]) + 1):
             params = {
@@ -215,29 +223,58 @@ class AliExpressSource(AffiliateSource):
                 "keywords": category.get("keywords"),
                 "sort": category.get("sort", self.opts["sort"]),
                 "page_no": page,
-                "page_size": self.opts["page_size"],
+                "page_size": page_size,
             }
             result = self.call(method, params)
             raw_items = _as_list((result.get("products") or {}).get("product"))
             products.extend(parse_product(raw, category.get("name", "")) for raw in raw_items)
-            total_pages = _to_int(result.get("total_page_no")) or page
-            if not raw_items or page >= total_pages:
+            if len(raw_items) < page_size:  # עמוד חלקי = אין עוד
                 break
-        log.info("aliexpress/%s: %d מוצרים", category.get("name"), len(products))
         return products
 
+    def search_products(self, category: dict, filters: dict) -> list[Product]:
+        """hotproduct כמקור ראשי; product.query כגיבוי אם חזרו פחות מ-fallback_min_results."""
+        name = category.get("name", "")
+        primary = category.get("endpoint", self.opts["endpoint"])
+        products: list[Product] = []
+
+        if primary == "hotproduct" and not self._hotproduct_denied:
+            try:
+                products = self._search_endpoint("hotproduct", category)
+            except AliExpressError as exc:
+                if "InsufficientPermission" in str(exc):
+                    # אין טעם לנסות שוב בקטגוריות הבאות באותה ריצה
+                    self._hotproduct_denied = True
+                log.warning("hotproduct.query נכשל ל-%s: %s", name, exc)
+        elif primary == "product":
+            products = self._search_endpoint("product", category)
+
+        min_results = int(self.opts["fallback_min_results"])
+        if primary == "hotproduct" and len(products) < min_results:
+            log.warning("aliexpress/%s: hotproduct החזיר %d (< %d), משלים מ-product.query",
+                        name, len(products), min_results)
+            known = {p.id for p in products}
+            products += [p for p in self._search_endpoint("product", category) if p.id not in known]
+
+        log.info("aliexpress/%s: %d מוצרים", name, len(products))
+        return products
+
+    def get_commissions(self, products: list[Product]) -> dict[str, float | None]:
+        """עמלה אמיתית מ-productdetail.get, בקריאה אחת לכל קבוצה של עד 20 מוצרים."""
+        rates: dict[str, float | None] = {}
+        for start in range(0, len(products), DETAIL_BATCH):
+            batch = products[start:start + DETAIL_BATCH]
+            result = self.call(
+                "aliexpress.affiliate.productdetail.get",
+                {**self._common_params(), "product_ids": ",".join(p.id for p in batch)},
+            )
+            for raw in _as_list((result.get("products") or {}).get("product")):
+                # parse_product מעדיף hot_product_commission_rate אם קיים
+                rates[str(raw.get("product_id"))] = parse_product(raw).commission_rate
+        return rates
+
     def get_commission(self, product: Product) -> float | None:
-        if product.commission_rate is not None:
-            return product.commission_rate
-        result = self.call(
-            "aliexpress.affiliate.productdetail.get",
-            {**self._common_params(), "product_ids": product.id},
-        )
-        items = _as_list((result.get("products") or {}).get("product"))
-        if not items:
-            return None
-        detail = parse_product(items[0])
-        return detail.commission_rate
+        return self.get_commissions([product]).get(product.id)
 
     def generate_link(self, product: Product) -> str | None:
         if product.affiliate_url:

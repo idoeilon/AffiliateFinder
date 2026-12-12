@@ -6,7 +6,7 @@ import sqlite3
 import pytest
 
 from src.core.models import Product
-from src.core.pipeline import check_filters, rank_products, run_pipeline
+from src.core.pipeline import check_filters, dedupe, normalize_title, rank_products, run_pipeline
 from src.sources.mock import MockSource
 
 FILTERS = {
@@ -79,9 +79,11 @@ def test_mock_has_20_products():
 
 
 def test_run_pipeline_with_mock(tmp_path):
-    top = run_pipeline({"mock": MockSource()}, CONFIG, tmp_path, top_n=50)
+    result = run_pipeline({"mock": MockSource()}, CONFIG, tmp_path, top_n=50)
+    top = result.products
 
     # 5 מוצרים נכשלים בכוונה במקור הדמה
+    assert result.saved and not result.problems
     assert len(top) == 15
     assert [p.score for p in top] == sorted((p.score for p in top), reverse=True)
     # מקצף החלב: 15,600 × $6.99 × 9% ≈ $9,813.96
@@ -121,12 +123,129 @@ def test_run_pipeline_twice_keeps_first_seen(tmp_path):
         assert conn.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0] == 6
 
 
-def test_failing_source_does_not_crash(tmp_path):
+class FixedSource(MockSource):
+    """מקור בדיקה שמחזיר רשימת מוצרים קבועה ועמלות 'אמיתיות' לפי מילון."""
+    name = "fixed"
+
+    def __init__(self, products, true_rates=None):
+        super().__init__()
+        self.products = products
+        self.true_rates = true_rates or {}
+        self.verified_ids = []
+
+    def search_products(self, category, filters):
+        return [Product(**{**p.__dict__}) for p in self.products]
+
+    def get_commissions(self, products):
+        self.verified_ids = [p.id for p in products]
+        return {p.id: self.true_rates.get(p.id, p.commission_rate) for p in products}
+
+
+def fixed_config(**pipeline):
+    return {"sources": {"fixed": {"filters": FILTERS}}, "pipeline": pipeline}
+
+
+# ---------- מקור שנכשל / ריק: לא נכתב פלט ----------
+
+def test_failing_source_writes_no_output(tmp_path):
     class Broken(MockSource):
         name = "broken"
 
         def search_products(self, category, filters):
             raise RuntimeError("boom")
 
-    top = run_pipeline({"broken": Broken(), "mock": MockSource()}, CONFIG, tmp_path)
-    assert len(top) == 15
+    result = run_pipeline({"broken": Broken(), "mock": MockSource()}, CONFIG, tmp_path)
+    assert not result.saved
+    assert any("broken" in p for p in result.problems)
+    assert not (tmp_path / "latest.csv").exists()
+    assert not (tmp_path / "affiliate_finder.db").exists()
+
+
+def test_empty_source_writes_no_output_and_keeps_previous(tmp_path):
+    run_pipeline({"mock": MockSource()}, CONFIG, tmp_path)
+    before = (tmp_path / "latest.csv").read_text(encoding="utf-8-sig")
+
+    result = run_pipeline({"fixed": FixedSource([])}, fixed_config(), tmp_path)
+    assert not result.saved
+    assert result.problems == ["fixed: החזיר 0 מוצרים"]
+    assert (tmp_path / "latest.csv").read_text(encoding="utf-8-sig") == before
+
+
+def test_nothing_passed_filters_writes_no_output(tmp_path):
+    result = run_pipeline({"fixed": FixedSource([make(price=100)])}, fixed_config(), tmp_path)
+    assert not result.saved and result.problems
+    assert not (tmp_path / "latest.csv").exists()
+
+
+# ---------- exclude_keywords ----------
+
+def test_exclude_keywords_whole_words_only():
+    filters = {**FILTERS, "exclude_keywords": ["car", "auto", "shoes"]}
+    assert check_filters(make(title="Microfiber Car Cleaning Towels"), filters)
+    assert check_filters(make(title="Shoe rack for shoes"), filters)
+    # גבולות מילה: לא פוסל carbon / automatic / Cardamom
+    assert check_filters(make(title="Carbon Steel Wok"), filters) is None
+    assert check_filters(make(title="Automatic Mosquito Swatter"), filters) is None
+    assert check_filters(make(title="Cardamom Grinder"), filters) is None
+
+
+# ---------- כפילויות ----------
+
+def test_normalize_title():
+    assert normalize_title("  TIMEMORE Basic-3, Coffee Scale!! ") == "timemore basic 3 coffee scale"
+
+
+def test_dedupe_keeps_most_orders():
+    a = make(id="a", title="TIMEMORE Basic 3 Black Mirror Coffee Scale", price=37.89, orders=8678)
+    b = make(id="b", title="TIMEMORE Basic 3 Black Mirror Coffee Scale ", price=35.50, orders=8611)
+    c = make(id="c", title="Silicone Spatula Set 5pcs", price=6.0, orders=500)
+    assert sorted(p.id for p in dedupe([b, c, a])) == ["a", "c"]
+
+
+def test_dedupe_requires_similar_price():
+    a = make(id="a", title="Coffee Scale Pro", price=10.0, orders=900)
+    b = make(id="b", title="Coffee Scale Pro", price=12.0, orders=100)  # 20% הפרש
+    assert len(dedupe([a, b])) == 2
+
+
+def test_dedupe_requires_similar_title():
+    a = make(id="a", title="Coffee Scale", price=10.0)
+    b = make(id="b", title="Garlic Press", price=10.0)
+    assert len(dedupe([a, b])) == 2
+
+
+def test_pipeline_dedupes(tmp_path):
+    products = [make(id="a", title="Kitchen Scale 5kg", orders=900),
+                make(id="b", title="Kitchen Scale 5KG!", orders=1200)]
+    result = run_pipeline({"fixed": FixedSource(products)}, fixed_config(), tmp_path)
+    assert [p.id for p in result.products] == ["b"]
+
+
+# ---------- אימות עמלה ל-Top N ----------
+
+def test_verify_commission_updates_and_reranks(tmp_path):
+    products = [
+        make(id="a", title="Alpha Pan", orders=3000, commission_rate=7.0),  # 2100$
+        make(id="b", title="Bravo Pot", orders=2000, commission_rate=7.0),  # 1400$
+        make(id="c", title="Charlie Mold", orders=1000, commission_rate=7.0),  # 700$
+    ]
+    # עמלה אמיתית: b קופץ ל-15% (3000$), a יורד ל-3% (מתחת לסף 5% -> נפסל)
+    source = FixedSource(products, true_rates={"a": 3.0, "b": 15.0})
+    result = run_pipeline({"fixed": source}, fixed_config(verify_commission_top=2), tmp_path)
+
+    assert source.verified_ids == ["a", "b"]  # רק ה-Top 2 אומתו
+    assert [p.id for p in result.products] == ["b", "c"]
+    assert result.products[0].commission_rate == 15.0
+    assert result.products[0].commission_verified is True
+    assert result.products[1].commission_verified is False
+
+
+def test_verify_commission_failure_keeps_search_rates(tmp_path):
+    class FailingVerify(FixedSource):
+        def get_commissions(self, products):
+            raise RuntimeError("api down")
+
+    result = run_pipeline({"fixed": FailingVerify([make(id="a")])}, fixed_config(), tmp_path)
+    assert result.saved
+    assert result.products[0].commission_rate == 7.0
+    assert result.products[0].commission_verified is False

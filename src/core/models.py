@@ -20,6 +20,7 @@ class Product:
     affiliate_url: str = ""              # לינק שותפים (ריק עד שנוצר)
     category: str = ""
     positive_rate: float | None = None   # אחוז פידבק חיובי 0-100 (AliExpress במקום דירוג)
+    commission_verified: bool = False    # האם העמלה אומתה מול פרטי המוצר (ולא רק מהחיפוש)
 
     @property
     def est_commission_per_sale(self) -> float:

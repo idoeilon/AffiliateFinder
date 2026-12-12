@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 from src.core.models import Product
-from src.core.pipeline import run_pipeline
+from src.core.pipeline import RunResult, run_pipeline
 from src.core.scheduler import run_daily
 from src.core.settings import get_credentials, load_config, load_dotenv, load_ha_options
 from src.sources import SOURCE_REGISTRY
@@ -42,14 +42,17 @@ def build_sources(names: list[str], config: dict) -> dict[str, AffiliateSource]:
 
 def print_table(products: list[Product], limit: int) -> None:
     print(f"\nTop {min(limit, len(products))} (score = orders x price x commission = est. $ earned):")
-    header = (f"{'#':>2}  {'title':<38} {'price':>7} {'orders':>7} {'rating':>7} {'comm%':>6} "
+    header = (f"{'#':>2}  {'title':<38} {'price':>7} {'orders':>7} {'rating':>7} {'comm%':>7} "
               f"{'$/sale':>7} {'score $':>9}")
     print(header)
     print("-" * len(header))
     for i, p in enumerate(products[:limit], start=1):
         quality = f"{p.rating}" if p.rating is not None else f"{p.positive_rate}%"
+        mark = " " if p.commission_verified else "*"
         print(f"{i:>2}  {p.title[:38]:<38} {p.price:>7.2f} {p.orders:>7} {quality:>7} "
-              f"{p.commission_rate:>6.1f} {p.est_commission_per_sale:>7.3f} {p.score:>9,.2f}")
+              f"{p.commission_rate:>6.1f}{mark} {p.est_commission_per_sale:>7.3f} {p.score:>9,.2f}")
+    if any(not p.commission_verified for p in products[:limit]):
+        print("* = commission from search results, not verified via product details")
     print()
 
 
@@ -96,7 +99,7 @@ def main(argv: list[str] | None = None) -> int:
         log.error("אין מקורות פעילים ב-config.yaml")
         return 1
 
-    def job() -> list[Product]:
+    def job() -> RunResult:
         # בונים מקורות מחדש בכל ריצה, כדי לקלוט שינויי מפתחות
         sources = build_sources(names, config)
         return run_pipeline(sources, config, output_dir, top_n)
@@ -110,8 +113,16 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    products = job()
-    print_table(products, args.top)
+    result = job()
+    if result.products:
+        print_table(result.products, args.top)
+    if not result.saved:
+        print("=" * 70)
+        print("WARNING: no output written - previous results in", output_dir.resolve(), "kept.")
+        for problem in result.problems:
+            print("  -", problem)
+        print("=" * 70)
+        return 1
     print(f"Output: {output_dir.resolve()}")
     return 0
 
