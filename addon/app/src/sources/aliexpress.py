@@ -212,24 +212,36 @@ class AliExpressSource(AffiliateSource):
     # ----- הממשק האחיד -----
 
     def _search_endpoint(self, endpoint: str, category: dict) -> list[Product]:
-        """שולף עמודים מ-endpoint אחד (hotproduct / product)."""
+        """שולף עמודים מ-endpoint אחד (hotproduct / product).
+
+        keywords יכול להיות מחרוזת אחת או רשימה. ברשימה כל ביטוי הוא חיפוש נפרד
+        (ביטוי אחד ארוך היה מצמצם את התוצאות במקום להרחיב), והתוצאות מאוחדות לפי id.
+        """
         method = ENDPOINT_METHODS[endpoint]
         page_size = int(self.opts["page_size"])
+        keywords = category.get("keywords")
+        phrases = keywords if isinstance(keywords, list) else [keywords]
         products: list[Product] = []
-        for page in range(1, int(self.opts["pages"]) + 1):
-            params = {
-                **self._common_params(),
-                "category_ids": category.get("category_ids"),
-                "keywords": category.get("keywords"),
-                "sort": category.get("sort", self.opts["sort"]),
-                "page_no": page,
-                "page_size": page_size,
-            }
-            result = self.call(method, params)
-            raw_items = _as_list((result.get("products") or {}).get("product"))
-            products.extend(parse_product(raw, category.get("name", "")) for raw in raw_items)
-            if len(raw_items) < page_size:  # עמוד חלקי = אין עוד
-                break
+        seen: set[str] = set()
+        for phrase in phrases:
+            for page in range(1, int(self.opts["pages"]) + 1):
+                params = {
+                    **self._common_params(),
+                    "category_ids": category.get("category_ids"),
+                    "keywords": phrase,
+                    "sort": category.get("sort", self.opts["sort"]),
+                    "page_no": page,
+                    "page_size": page_size,
+                }
+                result = self.call(method, params)
+                raw_items = _as_list((result.get("products") or {}).get("product"))
+                for raw in raw_items:
+                    product = parse_product(raw, category.get("name", ""))
+                    if product.id not in seen:
+                        seen.add(product.id)
+                        products.append(product)
+                if len(raw_items) < page_size:  # עמוד חלקי = אין עוד
+                    break
         return products
 
     def search_products(self, category: dict, filters: dict) -> list[Product]:

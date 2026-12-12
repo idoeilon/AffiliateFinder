@@ -244,6 +244,23 @@ def test_pagination_stops_on_partial_page():
     assert len(session.calls) == 1
 
 
+def test_keywords_list_runs_query_per_phrase_and_dedupes():
+    session = FakeSession(product_response(PRODUCT, raw(1), raw(2)),
+                          product_response(PRODUCT, raw(2), raw(3)))
+    source = AliExpressSource({"endpoint": "product"}, credentials=CREDS, session=session)
+    products = source.search_products({"name": "k", "keywords": ["cake pan", "muffin"]}, {})
+
+    assert [p.id for p in products] == ["1", "2", "3"]  # 2 לא כפול
+    assert [c["keywords"] for c in session.calls] == ["cake pan", "muffin"]
+
+
+def test_keywords_string_is_single_query():
+    session = FakeSession(product_response(PRODUCT, raw(1)))
+    source = AliExpressSource({"endpoint": "product"}, credentials=CREDS, session=session)
+    source.search_products({"name": "k", "keywords": "coffee tea"}, {})
+    assert [c["keywords"] for c in session.calls] == ["coffee tea"]
+
+
 # ---------- אימות עמלה ----------
 
 def test_get_commissions_batch_prefers_hot_rate():

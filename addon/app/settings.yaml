@@ -62,12 +62,13 @@ sources:
       - name: kitchen_tools
         category_ids: "200000920"
         keywords: kitchen tools gadgets
+      # keywords כרשימה = חיפוש נפרד לכל ביטוי, התוצאות מאוחדות
       - name: cookware
         category_ids: "200000920"
-        keywords: cookware pan pot
+        keywords: [pan, pot, wok, frying]
       - name: bakeware
         category_ids: "200000920"
-        keywords: baking bakeware mold
+        keywords: [baking, cake pan, muffin, silicone mold, cookie cutter, pastry]
       - name: coffee_tea
         category_ids: "200000920"
         keywords: coffee tea
