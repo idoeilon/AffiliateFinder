@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import html
+import time
 import logging
 from pathlib import Path
 
@@ -42,18 +43,38 @@ def split_text(text: str, limit: int = CHUNK) -> list[str]:
 
 
 class TelegramSender:
-    def __init__(self, token: str, chat_id: str, session=None, timeout: float = 30):
+    def __init__(self, token: str, chat_id: str, session=None, timeout: float = 60,
+                 retry_delay: float = 3):
         if not token or not chat_id:
             raise TelegramError("חסרים telegram_bot_token / telegram_chat_id")
         self.token = token
         self.chat_id = str(chat_id)
         self.session = session or requests.Session()
         self.timeout = timeout
+        self.retry_delay = retry_delay
+        self.sleep = time.sleep
+
+    def _post(self, method: str, payload: dict, files: dict | None):
+        """POST עם ניסיון חוזר אחד על timeout/ניתוק. כישלון סופי -> TelegramError."""
+        for attempt in (1, 2):
+            if files:  # בניסיון חוזר הקובץ נקרא מההתחלה
+                for item in files.values():
+                    item[1].seek(0)
+            kwargs = {"files": files} if files else {}
+            try:
+                return self.session.post(API.format(token=self.token, method=method),
+                                         data=payload, timeout=self.timeout, **kwargs)
+            except (requests.Timeout, requests.ConnectionError) as exc:
+                reason = f"{type(exc).__name__}: {exc}".replace(self.token, "***")
+                if attempt == 2:
+                    log.error("טלגרם %s: ניסיון 2/2 נכשל (%s)", method, reason)
+                    raise TelegramError(f"{method}: {type(exc).__name__}") from None
+                log.warning("טלגרם %s: ניסיון 1/2 נכשל (%s), מנסים שוב בעוד %g שניות",
+                            method, reason, self.retry_delay)
+                self.sleep(self.retry_delay)
 
     def _call(self, method: str, payload: dict, files: dict | None = None) -> dict:
-        kwargs = {"files": files} if files else {}
-        resp = self.session.post(API.format(token=self.token, method=method),
-                                 data=payload, timeout=self.timeout, **kwargs)
+        resp = self._post(method, payload, files)
         try:
             data = resp.json()
         except ValueError:

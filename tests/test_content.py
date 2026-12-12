@@ -69,17 +69,23 @@ class FakeClient:
 
     def _create(self, **kwargs):
         self.calls.append(kwargs)
-        return self.responses.pop(0)
+        item = self.responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
 
 
 class FakeTelegramSession:
-    def __init__(self, fail_photo: bool = False):
+    def __init__(self, fail_photo: bool = False, errors: dict | None = None):
         self.calls = []
         self.fail_photo = fail_photo
+        self.errors = errors or {}  # שיטה -> רשימת חריגות שייזרקו בקריאות הראשונות
 
     def post(self, url, data, timeout, files=None):
         method = url.rsplit("/", 1)[1]
         self.calls.append((method, data))
+        if self.errors.get(method):
+            raise self.errors[method].pop(0)
         if files:
             self.files = {k: v[0] for k, v in files.items()}
         ok = not (self.fail_photo and method == "sendPhoto")
@@ -421,6 +427,83 @@ def test_one_failed_draft_does_not_stop_others(tmp_path):
     assert "נכשלו" in session.calls[-1][1]["text"]
 
 
+def claude_timeout():
+    import anthropic
+    import httpx2
+    return anthropic.APITimeoutError(request=httpx2.Request("POST", "https://api.anthropic.com/v1/messages"))
+
+
+def test_make_client_timeout_and_no_sdk_retries():
+    client = make_client("sk-test")
+    assert client.timeout == 120 and client.max_retries == 0
+
+
+def test_claude_retry_logs_reason(monkeypatch, caplog):
+    import src.content.writer as writer
+    monkeypatch.setattr(writer, "CLAUDE_RETRY_DELAYS", [0, 0])
+    caplog.set_level("INFO")
+    client = FakeClient(claude_timeout(), response(good_data()))
+    draft = write_draft(client, product(), RATE, PROMPT, CFG)
+    assert draft.warnings == [] and len(client.calls) == 2
+    assert "ניסיון 1/3 נכשל" in caplog.text and "APITimeoutError" in caplog.text
+    assert "הצליח בניסיון 2/3" in caplog.text
+
+
+def test_claude_gives_up_after_three_attempts(monkeypatch, caplog):
+    import anthropic
+    import src.content.writer as writer
+    monkeypatch.setattr(writer, "CLAUDE_RETRY_DELAYS", [0, 0])
+    client = FakeClient(claude_timeout(), claude_timeout(), claude_timeout())
+    with pytest.raises(anthropic.APITimeoutError):
+        write_draft(client, product(), RATE, PROMPT, CFG)
+    assert len(client.calls) == 3 and "ניסיון 3/3 נכשל" in caplog.text
+
+
+def test_claude_does_not_retry_bad_request():
+    client = FakeClient(ValueError("bad"))
+    with pytest.raises(ValueError):
+        write_draft(client, product(), RATE, PROMPT, CFG)
+    assert len(client.calls) == 1
+
+
+def test_telegram_retries_timeout_once(caplog):
+    import requests
+    session = FakeTelegramSession(errors={"sendMessage": [requests.ReadTimeout("slow")]})
+    sender = TelegramSender("SECRET", "1", session=session)
+    sender.sleep = lambda s: None
+    sender.send_text("hi")
+    assert [m for m, _ in session.calls] == ["sendMessage", "sendMessage"]
+    assert "ניסיון 1/2 נכשל" in caplog.text and "SECRET" not in caplog.text
+
+
+def test_telegram_photo_timeout_falls_back_to_text():
+    import requests
+    session = FakeTelegramSession(errors={"sendPhoto": [requests.ReadTimeout("a"), requests.ReadTimeout("b")]})
+    sender = TelegramSender("T", "1", session=session)
+    sender.sleep = lambda s: None
+    draft = write_draft(FakeClient(response(good_data())), product(), RATE, PROMPT, CFG)
+    sender.send_draft(draft, 1, 1)
+    methods = [m for m, _ in session.calls]
+    assert methods[:3] == ["sendPhoto", "sendPhoto", "sendMessage"]
+
+
+def test_send_failure_does_not_stop_other_drafts(tmp_path):
+    class FlakySender(TelegramSender):
+        def send_draft(self, draft, index, total):
+            if draft.product.id == "a":
+                raise RuntimeError("telegram down")
+            super().send_draft(draft, index, total)
+
+    session = FakeTelegramSession()
+    client = FakeClient(response(good_data()), response(good_data()), response(good_data()))
+    drafts = run(three_categories(), tmp_path, client=client, sender=FlakySender("T", "1", session=session))
+    assert len(drafts) == 3
+    posted = recently_posted(tmp_path / "db.sqlite", 30, datetime(2026, 12, 12, 7, 0))
+    assert {pid for _, pid in posted} == {"b", "c"}  # a לא נשלחה, אז לא נרשמה
+    last = session.calls[-1][1]["text"]
+    assert "a: שליחה לטלגרם נכשלה" in last and "drafts_" in last
+
+
 def test_load_latest_top_from_pipeline_db(tmp_path):
     config = {"sources": {"mock": {"filters": {"min_orders": 500}, "categories": [{"name": "kitchen"}]}},
               "pipeline": {"max_per_category": 0}}
@@ -596,6 +679,13 @@ def test_validate_no_false_brand_matches():
     data = good_data()
     data["facebook_post"] += " לבוש נקי, מבושל טוב, Bosching"  # לא מותגים
     assert validate(data, 25, {}, title="Pan") == []
+
+
+def test_validate_english_term_in_parens():
+    data = good_data()
+    data["facebook_post"] += " מנגנון טחינה קוני (burr) "
+    problems = validate(data, 25, {})
+    assert any("(burr)" in p for p in problems) and any("טחינה אחידה" in p for p in problems)
 
 
 def test_validate_rejects_links_in_texts():

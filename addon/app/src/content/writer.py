@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 
 from src.content.fx import to_ils
@@ -26,6 +27,9 @@ DEFAULT_MODEL = "claude-opus-5-5"
 MAX_TOKENS = 16000
 # fallback בצד השרת: אם המודל מסרב (סיווג בטיחות), השרת מריץ את אותה בקשה על מודל גיבוי
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+# טיוטה לוקחת בדרך כלל 20-30 שניות. חיבור תקוע נחתך אחרי 2 דקות ומנסים שוב.
+CLAUDE_TIMEOUT = 120
+CLAUDE_RETRY_DELAYS = [5, 15]  # המתנה לפני ניסיון 2 ו-3
 
 # גילוי נאות: שורה אחת בסוף כל טקסט. {store} = שם החנות של המוצר
 DISCLOSURE = "#פרסומת | קישור שותפים {store} · נועה היא דמות AI"
@@ -56,6 +60,7 @@ WRONG_TERMS = {
     "מטגן אוויר": "איירפרייר", "מטגן בלי שמן": "איירפרייר",
     "תנור טוסטר": "טוסטר אובן", "מגהץ קיטור": "מגהץ אדים", "מצנם": "טוסטר",
     "מקצפת חלב": "מקציף חלב", "מטחנת פולי קפה": "מטחנת קפה",
+    "טחינה קוני": "טחינה אחידה", "טחינה קונית": "טחינה אחידה",
 }
 
 # מותגים: אסורים אלא אם הם בכותרת המוצר עצמה. שם -> כתיבים לבדיקה.
@@ -131,6 +136,8 @@ _THOUSANDS_WORD = re.compile(r"\d\s*אלף")
 HOOK_MAX_WORDS = 4
 # הפניה ללינק בפוסט הפייסבוק (הלינק עצמו בתגובה הראשונה)
 FB_LINK_NOTE = "הלינק בתגובה הראשונה 👇"
+# מונח באנגלית בסוגריים, כמו "מנגנון טחינה קוני (burr)" - נשמע כמו תרגום
+_ENGLISH_IN_PARENS = re.compile(r"\(\s*[A-Za-z][A-Za-z0-9 .'/\-]*\)")
 _URL = re.compile(r"https?://|www\.|\.com\b|s\.click", re.IGNORECASE)
 
 
@@ -176,7 +183,48 @@ def make_client(api_key: str):
     if not api_key:
         raise ContentError("חסר מפתח ל-Claude API (NOA_ANTHROPIC_KEY ב-.env או anthropic_api_key ב-add-on)")
     import anthropic  # ייבוא כאן, כדי שהאיתור יעבוד גם בלי החבילה
-    return anthropic.Anthropic(api_key=api_key)
+    # max_retries=0: את הניסיונות החוזרים עושים ב-_create, כדי לרשום ללוג את הסיבה של כל כישלון
+    return anthropic.Anthropic(api_key=api_key, timeout=CLAUDE_TIMEOUT, max_retries=0)
+
+
+def _is_retryable(exc: Exception) -> bool:
+    """שגיאות זמניות: timeout, ניתוק, עומס (429/529) ושגיאות שרת."""
+    try:
+        import anthropic
+    except ImportError:
+        return False
+    if isinstance(exc, anthropic.APIConnectionError):  # כולל APITimeoutError
+        return True
+    status = getattr(exc, "status_code", None)
+    return isinstance(exc, anthropic.APIStatusError) and (status in (408, 409, 429) or status >= 500)
+
+
+def _failure_reason(exc: Exception) -> str:
+    status = getattr(exc, "status_code", None)
+    return f"{type(exc).__name__}{f' {status}' if status else ''}: {exc}"
+
+
+def _create(client, sleep=time.sleep, **kwargs):
+    """קריאה ל-Claude עם עד 3 ניסיונות; כל כישלון נרשם ללוג עם הסיבה."""
+    attempts = len(CLAUDE_RETRY_DELAYS) + 1
+    for attempt in range(1, attempts + 1):
+        started = time.monotonic()
+        try:
+            response = client.beta.messages.create(**kwargs)
+        except Exception as exc:
+            elapsed = time.monotonic() - started
+            if not _is_retryable(exc) or attempt == attempts:
+                log.error("Claude: ניסיון %d/%d נכשל אחרי %.0f שניות (%s)",
+                          attempt, attempts, elapsed, _failure_reason(exc))
+                raise
+            delay = CLAUDE_RETRY_DELAYS[attempt - 1]
+            log.warning("Claude: ניסיון %d/%d נכשל אחרי %.0f שניות (%s), מנסים שוב בעוד %d שניות",
+                        attempt, attempts, elapsed, _failure_reason(exc), delay)
+            sleep(delay)
+            continue
+        if attempt > 1:
+            log.info("Claude: הצליח בניסיון %d/%d", attempt, attempts)
+        return response
 
 
 def price_text(price_ils: int) -> str:
@@ -266,6 +314,9 @@ def validate(data: dict, price_ils: int, cfg: dict, media: list[str] | None = No
     problems += _validate_orders(texts, orders)
     problems += _validate_terms(texts, data.get("instagram_hashtags") or [], title)
     for name, text in texts.items():
+        if _ENGLISH_IN_PARENS.search(text):
+            problems.append(f"{name}: מונח באנגלית בסוגריים {_ENGLISH_IN_PARENS.search(text).group()}"
+                            " - להסביר בעברית פשוטה מה זה נותן")
         if _URL.search(text):
             problems.append(f"{name}: אסור לינק בטקסט (הקוד מוסיף אותו)")
     for name in ("facebook_post", "instagram_caption"):
@@ -410,8 +461,9 @@ def assemble(data: dict, product: Product, price_ils: int, warnings: list[str],
 
 # ---------- קריאה ל-Claude ----------
 
-def _call(client, system_prompt: str, message: str, cfg: dict) -> dict:
-    response = client.beta.messages.create(
+def _call(client, system_prompt: str, message: str, cfg: dict, sleep=time.sleep) -> dict:
+    response = _create(
+        client, sleep,
         model=cfg.get("model", DEFAULT_MODEL),
         max_tokens=MAX_TOKENS,
         betas=[FALLBACK_BETA],

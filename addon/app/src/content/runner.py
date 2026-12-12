@@ -147,7 +147,13 @@ def run_content(products: list[Product], config: dict, db_path: Path, output_dir
         sender.send_text(f"🍳 <b>{len(drafts)} טיוטות של נועה להיום</b>\n"
                          f"שער דולר: {rate:.3f} ({html.escape(rate_source)})")
         for i, draft in enumerate(drafts, start=1):
-            sender.send_draft(draft, i, len(drafts))
+            try:
+                sender.send_draft(draft, i, len(drafts))
+            except Exception as exc:  # טיוטה שלא נשלחה לא עוצרת את השאר, ולא נרשמת כפורסמה
+                log.exception("שליחת טיוטה %s לטלגרם נכשלה", draft.product.id)
+                failures.append(f"{draft.product.id}: שליחה לטלגרם נכשלה ({exc}), "
+                                f"הטיוטה שמורה ב-{path.name}")
+                continue
             # נרשם מיד אחרי השליחה, כדי שכשל באמצע לא ימחק את מה שכבר נשלח
             record_posts(db_path, [draft.product], now)
         if failures:
