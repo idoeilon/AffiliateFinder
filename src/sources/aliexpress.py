@@ -60,6 +60,17 @@ DETAIL_BATCH = 20  # כמה מזהים לשלוח בקריאת productdetail.get
 NO_RESULTS_CODE = 405
 
 
+def is_short_link(url: str) -> bool:
+    return "s.click.aliexpress.com/e/" in (url or "")
+
+
+def clean_product_url(product: Product) -> str:
+    """כתובת מוצר בלי פרמטרי מעקב: https://www.aliexpress.com/item/<id>.html"""
+    if product.id:
+        return f"https://www.aliexpress.com/item/{product.id}.html"
+    return (product.product_url or "").split("?")[0]
+
+
 class AliExpressError(Exception):
     pass
 
@@ -323,21 +334,35 @@ class AliExpressSource(AffiliateSource):
         return self.get_commissions([product]).get(product.id)
 
     def generate_link(self, product: Product) -> str | None:
-        if product.affiliate_url:
+        """לינק שותפים קצר (s.click.aliexpress.com/e/_xxx).
+
+        ה-promotion_link שמגיע מחיפוש המוצרים הוא בפורמט הארוך (/s/..., מאות תווים).
+        link.generate מחזיר את הקצר כשמעבירים לו כתובת מוצר נקייה, בלי פרמטרים.
+        אם הקריאה נכשלת או לא מחזירה לינק - נשארים עם הלינק הארוך.
+        """
+        if is_short_link(product.affiliate_url):
             return product.affiliate_url
-        if not product.product_url:
-            return None
-        result = self.call(
-            "aliexpress.affiliate.link.generate",
-            {
-                "promotion_link_type": 0,  # 0 = לינק רגיל
-                "source_values": product.product_url,
-                "tracking_id": self.tracking_id,
-                "ship_to_country": self.opts["ship_to_country"],
-            },
-        )
+        source_url = clean_product_url(product)
+        if not source_url:
+            return product.affiliate_url or None
+        try:
+            result = self.call(
+                "aliexpress.affiliate.link.generate",
+                {
+                    "promotion_link_type": 0,  # 0 = לינק רגיל
+                    "source_values": source_url,
+                    "tracking_id": self.tracking_id,
+                    "ship_to_country": self.opts["ship_to_country"],
+                },
+            )
+        except (AliExpressError, requests.RequestException) as exc:
+            if not product.affiliate_url:
+                raise
+            log.warning("לינק קצר נכשל ל-%s (%s), משתמשים בלינק הארוך", product.id, exc)
+            return product.affiliate_url
         links = _as_list((result.get("promotion_links") or {}).get("promotion_link"))
-        return links[0].get("promotion_link") if links else None
+        link = links[0].get("promotion_link") if links else None
+        return link or product.affiliate_url or None
 
     def list_categories(self) -> list[dict]:
         result = self.call("aliexpress.affiliate.category.get", {})

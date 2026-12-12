@@ -49,6 +49,44 @@ BANNED_PHRASES = [
     "reviews say", "customers say",
 ]
 
+# מונחים: תרגום מילולי/אקדמי -> מה שישראלים אומרים באמת (המילון המלא ב-prompts/noa.md).
+# רק צירופים שאין להם משמעות אחרת, כדי לא לפסול טקסט תקין.
+WRONG_TERMS = {
+    "סיר אוויר": "איירפרייר", "סיר טיגון באוויר": "איירפרייר", "מטגנת אוויר": "איירפרייר",
+    "מטגן אוויר": "איירפרייר", "מטגן בלי שמן": "איירפרייר",
+    "תנור טוסטר": "טוסטר אובן", "מגהץ קיטור": "מגהץ אדים", "מצנם": "טוסטר",
+    "מקצפת חלב": "מקציף חלב", "מטחנת פולי קפה": "מטחנת קפה",
+}
+
+# מותגים: אסורים אלא אם הם בכותרת המוצר עצמה. שם -> כתיבים לבדיקה.
+# לטינית נבדקת כמילה שלמה; בעברית רק כתיבים שלא מתנגשים במילים רגילות.
+BRANDS = {
+    "Ninja": ["ninja", "נינג'ה", "נינג׳ה", "נינגה"],
+    "Philips": ["philips", "פיליפס"],
+    "Tefal": ["tefal", "טפאל"],
+    "Nespresso": ["nespresso", "נספרסו"],
+    "Kenwood": ["kenwood", "קנווד"],
+    "KitchenAid": ["kitchenaid", "קיצ'נאייד", "קיצ׳נאייד"],
+    "Bosch": ["bosch"],
+    "Braun": ["braun", "בראון"],
+    "De'Longhi": ["delonghi", "de'longhi", "de longhi", "דלונגי", "דה לונגי"],
+    "Xiaomi": ["xiaomi", "שיאומי"],
+    "Dyson": ["dyson", "דייסון"],
+    "Moulinex": ["moulinex", "מולינקס"],
+    "Russell Hobbs": ["russell hobbs", "ראסל הובס"],
+    "Breville": ["breville", "ברוויל"],
+    "Cosori": ["cosori", "קוסורי"],
+    "Instant Pot": ["instant pot", "אינסטנט פוט"],
+    "Smeg": ["smeg", "סמג"],
+    "Tupperware": ["tupperware", "טאפרוור", "טפרוור"],
+    "Pyrex": ["pyrex", "פיירקס"],
+    "IKEA": ["ikea", "איקאה"],
+    "Nutribullet": ["nutribullet", "נוטריבולט"],
+    "SodaStream": ["sodastream", "סודהסטרים", "סודה סטרים"],
+    "Le Creuset": ["le creuset", "לה קרוזה"],
+    "Joseph Joseph": ["joseph joseph", "ג'וזף ג'וזף"],
+}
+
 # מבני פוסט (התיאור המלא ב-prompts/noa.md). כל מוצר ביום מקבל מבנה אחר.
 POST_STRUCTURES = ["question", "story", "three_reasons", "price_compare", "surprising_fact"]
 
@@ -91,6 +129,9 @@ _LATIN = re.compile(r"[A-Za-z]")
 _ORDERS_MENTION = re.compile(r"(\d[\d,]*\+?)\s*(?:אלף\s*)?הזמנות|הוזמן[^.\n\d]{0,15}(\d[\d,]*\+?)")
 _THOUSANDS_WORD = re.compile(r"\d\s*אלף")
 HOOK_MAX_WORDS = 4
+# הפניה ללינק בפוסט הפייסבוק (הלינק עצמו בתגובה הראשונה)
+FB_LINK_NOTE = "הלינק בתגובה הראשונה 👇"
+_URL = re.compile(r"https?://|www\.|\.com\b|s\.click", re.IGNORECASE)
 
 
 class ContentError(RuntimeError):
@@ -105,6 +146,7 @@ class Draft:
     instagram_caption: str
     reel_script: str                      # טקסטים למסך לפי סצנות + איזה חומר להציג
     reel_caption: str                     # כיתוב לריל: טקסט + ביו + האשטגים + גילוי נאות
+    facebook_first_comment: str = ""      # התגובה הראשונה בפייסבוק: הלינק + גילוי נאות
     scenes: list[dict] = field(default_factory=list)   # הסצנות הגולמיות, לרינדור הווידאו
     structure: str = ""                   # מבנה הפוסט שנבחר
     warnings: list[str] = field(default_factory=list)  # כללים שלא עמדו בהם גם אחרי ניסיון חוזר
@@ -118,6 +160,7 @@ class Draft:
             "positive_rate": p.positive_rate, "image_url": p.image_url,
             "affiliate_url": p.affiliate_url or p.product_url,
             "facebook_post": self.facebook_post,
+            "facebook_first_comment": self.facebook_first_comment,
             "instagram_caption": self.instagram_caption,
             "post_structure": self.structure,
             "reel_script": self.reel_script,
@@ -196,11 +239,13 @@ def _all_text(data: dict) -> str:
 
 
 def validate(data: dict, price_ils: int, cfg: dict, media: list[str] | None = None,
-             used_today: list[str] | None = None, orders: int | None = None) -> list[str]:
+             used_today: list[str] | None = None, orders: int | None = None,
+             title: str = "") -> list[str]:
     """מחזיר רשימת בעיות (ריקה = הטיוטה עומדת בכללים).
 
     media = החומרים הזמינים לריל; used_today = ביטויים מוגבלים שכבר הופיעו היום;
-    orders = מספר ההזמנות האמיתי (לבדיקת הפורמט "15,000+ הזמנות בחודש").
+    orders = מספר ההזמנות האמיתי (לבדיקת הפורמט "15,000+ הזמנות בחודש");
+    title = כותרת המוצר (מותג מותר רק אם הוא מופיע בה).
     """
     problems: list[str] = []
     scenes = data.get("reel_scenes") or []
@@ -219,6 +264,10 @@ def validate(data: dict, price_ils: int, cfg: dict, media: list[str] | None = No
             if amount not in (str(price_ils), f"{price_ils}.0", f"{price_ils}.00"):
                 problems.append(f"{name}: מחיר {amount} ש\"ח שונה מהמחיר שנמסר ({price_text(price_ils)})")
     problems += _validate_orders(texts, orders)
+    problems += _validate_terms(texts, data.get("instagram_hashtags") or [], title)
+    for name, text in texts.items():
+        if _URL.search(text):
+            problems.append(f"{name}: אסור לינק בטקסט (הקוד מוסיף אותו)")
     for name in ("facebook_post", "instagram_caption"):
         if str(price_ils) not in _amounts(texts[name]):
             problems.append(f"{name}: חסר המחיר {price_text(price_ils)}")
@@ -247,6 +296,36 @@ def validate(data: dict, price_ils: int, cfg: dict, media: list[str] | None = No
         bad_media = sorted({s.get("media") for s in scenes} - set(media))
         if bad_media:
             problems.append(f"reel_scenes: חומר לא קיים {bad_media}, זמינים: {media}")
+    return problems
+
+
+def _brand_pattern(spelling: str) -> re.Pattern:
+    if _LATIN.search(spelling):
+        return re.compile(rf"(?<![a-z]){re.escape(spelling)}(?![a-z])", re.IGNORECASE)
+    # בעברית: מותרות אותיות שימוש לפני (ו/ה/ב/ל/מ/ש/כ), ואחרי - לא אות עברית
+    return re.compile(rf"(?<![א-ת])[ובהלמשכ]{{0,2}}{re.escape(spelling)}(?![א-ת])")
+
+
+def find_brands(text: str, title: str = "") -> list[str]:
+    """מותגים שמופיעים בטקסט ולא בכותרת המוצר."""
+    found = []
+    for brand, spellings in BRANDS.items():
+        if any(_brand_pattern(s).search(title) for s in spellings):
+            continue  # המותג בכותרת - מותר
+        if any(_brand_pattern(s).search(text) for s in spellings):
+            found.append(brand)
+    return found
+
+
+def _validate_terms(texts: dict[str, str], hashtags: list[str], title: str) -> list[str]:
+    problems = []
+    for name, text in {**texts, "instagram_hashtags": " ".join(hashtags)}.items():
+        plain = text.replace("_", " ")  # #סיר_אוויר נבדק כמו "סיר אוויר"
+        for wrong, right in WRONG_TERMS.items():
+            if wrong in plain:
+                problems.append(f'{name}: "{wrong}" - בישראל אומרים "{right}"')
+        for brand in find_brands(plain, title):
+            problems.append(f"{name}: שם מותג {brand} שלא מופיע בכותרת המוצר")
     return problems
 
 
@@ -316,7 +395,8 @@ def assemble(data: dict, product: Product, price_ils: int, warnings: list[str],
     return Draft(
         product=product,
         price_ils=price_ils,
-        facebook_post=f"{data['facebook_post'].strip()}\n\n👈 לפרטים: {link}\n\n{disclosure}",
+        facebook_post=f"{data['facebook_post'].strip()}\n\n{FB_LINK_NOTE}\n{disclosure}",
+        facebook_first_comment=f"👈 לפרטים ולהזמנה: {link}\n{disclosure}",
         instagram_caption=(f"{data['instagram_caption'].strip()}\n\n🔗 הלינק בביו\n\n"
                            f"{hashtags}\n{disclosure}"),
         reel_script=format_reel(data["reel_scenes"]),
@@ -366,12 +446,12 @@ def write_draft(client, product: Product, usd_to_ils: float, system_prompt: str,
     avoid = list(used_today or [])
     data = _call(client, system_prompt,
                  user_message(product, price_ils, structure=structure, avoid_phrases=avoid), cfg)
-    problems = validate(data, price_ils, cfg, media, avoid, product.orders)
+    problems = validate(data, price_ils, cfg, media, avoid, product.orders, product.title)
     if problems:
         log.warning("טיוטה ל-%s לא עמדה בכללים, כותבים מחדש: %s", product.id, "; ".join(problems))
         data = _call(client, system_prompt,
                      user_message(product, price_ils, problems, structure, avoid), cfg)
-        problems = validate(data, price_ils, cfg, media, avoid, product.orders)
+        problems = validate(data, price_ils, cfg, media, avoid, product.orders, product.title)
         if problems:
             log.warning("גם הטיוטה החוזרת ל-%s לא עמדה בכללים: %s", product.id, "; ".join(problems))
     if not data.get("instagram_hashtags") or not data.get("reel_scenes"):

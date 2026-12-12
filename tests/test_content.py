@@ -234,7 +234,10 @@ def test_write_draft_request_and_assembly():
     for text in (draft.facebook_post, draft.instagram_caption, draft.reel_caption):
         assert text.endswith("\n#פרסומת | קישור שותפים AliExpress · נועה היא דמות AI")  # שורה אחת בסוף
     assert "#פרסומת" not in draft.reel_script  # הריל עצמו: רק טקסטים למסך
-    assert "https://s.click.example/1" in draft.facebook_post
+    assert "https://" not in draft.facebook_post  # בלי לינק בגוף הפוסט
+    assert draft.facebook_post.endswith("הלינק בתגובה הראשונה 👇\n#פרסומת | קישור שותפים AliExpress · נועה היא דמות AI")
+    assert draft.facebook_first_comment == ("👈 לפרטים ולהזמנה: https://s.click.example/1\n"
+                                            "#פרסומת | קישור שותפים AliExpress · נועה היא דמות AI")
     assert "הלינק בביו" in draft.instagram_caption and "#kitchenhacks" in draft.instagram_caption
     assert "https://" not in draft.instagram_caption
     assert "הלינק בביו" in draft.reel_caption and "#kitchenhacks" in draft.reel_caption
@@ -296,15 +299,16 @@ def test_telegram_sends_photo_blocks_and_video(tmp_path):
     TelegramSender("TOKEN", "123", session=session).send_draft(draft, 1, 3)
 
     methods = [m for m, _ in session.calls]
-    assert methods == ["sendPhoto", "sendMessage", "sendMessage", "sendVideo"]
+    assert methods == ["sendPhoto", "sendMessage", "sendMessage", "sendMessage", "sendVideo"]
     assert session.calls[-1][1]["caption"] == draft.reel_caption
     assert session.files == {"video": "reel.mp4"}
     photo = session.calls[0][1]
     assert photo["chat_id"] == "123" and photo["photo"] == "https://img.example/1.jpg"
     assert "Rack &lt;Pro&gt; &amp; Co" in photo["caption"] and "₪25" in photo["caption"]
-    blocks = [data["text"] for _, data in session.calls[1:3]]
+    blocks = [data["text"] for _, data in session.calls[1:4]]
     assert all("<pre>" in b and b.endswith("</pre>") for b in blocks)
-    assert "פייסבוק" in blocks[0] and "אינסטגרם" in blocks[1]
+    assert "פייסבוק" in blocks[0] and "תגובה ראשונה" in blocks[1] and "אינסטגרם" in blocks[2]
+    assert "s.click.example/1" in blocks[1]
 
 
 def test_telegram_without_video_sends_reel_texts_as_blocks():
@@ -319,7 +323,7 @@ def test_telegram_photo_failure_falls_back_to_text():
     session = FakeTelegramSession(fail_photo=True)
     draft = write_draft(FakeClient(response(good_data())), product(), RATE, PROMPT, CFG)
     TelegramSender("TOKEN", "123", session=session).send_draft(draft, 1, 1)
-    assert [m for m, _ in session.calls] == ["sendPhoto"] + ["sendMessage"] * 5
+    assert [m for m, _ in session.calls] == ["sendPhoto"] + ["sendMessage"] * 6
 
 
 def test_telegram_warnings_sent_separately():
@@ -563,6 +567,41 @@ def test_validate_hook_max_four_words():
     assert validate(data, 25, {}) == []  # 4 מילים, האימוג'י לא נספר
     data["reel_scenes"][0]["on_screen_text"] = "גם אתם מכירים את זה?"
     assert any("hook 5 מילים" in p for p in validate(data, 25, {}))
+
+
+@pytest.mark.parametrize("text,problem", [
+    ("סיר אוויר שחוסך זמן", "בישראל אומרים \"איירפרייר\""),
+    ("מגהץ קיטור קטן", "מגהץ אדים"),
+    ("כמו של Ninja בחצי מחיר", "Ninja"),
+    ("כמו של נינג'ה בחצי מחיר", "Ninja"),
+    ("ופיליפס עולה פי 3", "Philips"),
+])
+def test_validate_terms_and_brands(text, problem):
+    data = good_data()
+    data["instagram_caption"] += " " + text
+    assert any(problem in p for p in validate(data, 25, {}, title="Sink Drain Rack"))
+
+
+def test_validate_brand_hashtag_and_title_exception():
+    data = good_data()
+    data["instagram_hashtags"] = data["instagram_hashtags"][:-1] + ["#tefal"]
+    assert any("Tefal" in p for p in validate(data, 25, {}, title="Pan"))
+    assert validate(data, 25, {}, title="Tefal Compatible Pan Lid") == []
+    data = good_data()
+    data["instagram_caption"] += " #סיר_אוויר"
+    assert any("איירפרייר" in p for p in validate(data, 25, {}))
+
+
+def test_validate_no_false_brand_matches():
+    data = good_data()
+    data["facebook_post"] += " לבוש נקי, מבושל טוב, Bosching"  # לא מותגים
+    assert validate(data, 25, {}, title="Pan") == []
+
+
+def test_validate_rejects_links_in_texts():
+    data = good_data()
+    data["facebook_post"] += " https://s.click.aliexpress.com/e/_abc"
+    assert any("אסור לינק" in p for p in validate(data, 25, {}))
 
 
 def test_clean_screen_text_strips_emoji():

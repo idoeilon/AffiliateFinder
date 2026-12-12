@@ -259,10 +259,9 @@ def run_pipeline(sources: dict[str, AffiliateSource], config: dict, output_dir: 
         log.warning("הפלט לא נכתב (התוצאות הקודמות נשמרו): %s", "; ".join(problems))
         return result
 
-    # לינקי שותפים רק למובילים, כדי לחסוך קריאות API
+    # לינקי שותפים רק למובילים, כדי לחסוך קריאות API.
+    # גם למוצר שכבר הגיע עם לינק: המקור יכול להחליף אותו בלינק קצר.
     for product in top:
-        if product.affiliate_url:
-            continue
         try:
             product.affiliate_url = sources[product.source].generate_link(product) or ""
         except Exception as exc:

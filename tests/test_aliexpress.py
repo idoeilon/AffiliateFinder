@@ -286,6 +286,30 @@ def test_generate_link_calls_api_with_ship_to_il():
     assert sent["source_values"] == "https://www.aliexpress.com/item/1.html"
 
 
+def test_generate_link_replaces_long_link_with_short():
+    session = FakeSession(LINK_RESPONSE)
+    source = AliExpressSource({}, credentials=CREDS, session=session)
+    product = parse_product({"product_id": 7, "promotion_link": "https://s.click.aliexpress.com/s/LONG",
+                             "product_detail_url": "https://www.aliexpress.com/item/7.html?pdp_npi=x"})
+    assert source.generate_link(product) == "https://s.click.aliexpress.com/e/_new"
+    assert session.calls[0]["source_values"] == "https://www.aliexpress.com/item/7.html"  # בלי פרמטרים
+
+
+def test_generate_link_keeps_short_link_without_call():
+    session = FakeSession(LINK_RESPONSE)
+    source = AliExpressSource({}, credentials=CREDS, session=session)
+    product = parse_product({"product_id": 7, "promotion_link": "https://s.click.aliexpress.com/e/_have"})
+    assert source.generate_link(product) == "https://s.click.aliexpress.com/e/_have"
+    assert session.calls == []
+
+
+def test_generate_link_falls_back_to_long_link_on_error():
+    session = FakeSession({"error_response": {"code": "Boom", "msg": "fail"}})
+    source = AliExpressSource({}, credentials=CREDS, session=session)
+    product = parse_product({"product_id": 7, "promotion_link": "https://s.click.aliexpress.com/s/LONG"})
+    assert source.generate_link(product) == "https://s.click.aliexpress.com/s/LONG"
+
+
 def test_parse_product_video_and_small_images():
     p = parse_product({"product_id": 1, "product_main_image_url": "https://img/main.jpg",
                        "product_video_url": "https://video/1.mp4",

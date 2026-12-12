@@ -103,6 +103,8 @@ class TelegramSender:
             self.send_text("⚠️ <b>לבדוק לפני פרסום</b> (הטיוטה לא עמדה בכללים):\n"
                            + html.escape("\n".join(draft.warnings)[:3000]))
         self.send_block("📘 פייסבוק", draft.facebook_post)
+        if draft.facebook_first_comment:
+            self.send_block("💬 תגובה ראשונה בפייסבוק", draft.facebook_first_comment)
         self.send_block("📸 אינסטגרם", draft.instagram_caption)
         sent_video = False
         if draft.video_path:
