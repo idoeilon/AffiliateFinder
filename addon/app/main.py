@@ -180,7 +180,14 @@ def build_approval_bot(config: dict, db_path: Path):
     except TelegramError as exc:
         log.error("בוט האישור לא הופעל: %s", exc)
         return None
-    return ApprovalBot(sender, db_path, publish_settings(config))
+    from src.publish.meta import MetaError, build_publisher
+    settings = publish_settings(config)
+    try:
+        publisher = build_publisher(settings)
+    except MetaError as exc:
+        log.error("פרסום ב-Meta כבוי: %s", exc)
+        publisher = None
+    return ApprovalBot(sender, db_path, settings, publisher=publisher)
 
 
 def run_content_safely(products: list[Product], config: dict, db_path: Path,

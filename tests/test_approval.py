@@ -165,7 +165,8 @@ def test_bot_approve_edits_message_and_answers(tmp_path):
     assert bot.offset == 2
     edit = session.of("editMessageText")[0]
     assert edit["message_id"] == 55 and "בתור לפרסום" in edit["text"] and "היום ב-12:30" in edit["text"]
-    assert json.loads(edit["reply_markup"])["inline_keyboard"][0][0]["callback_data"] == f"undo:{draft_id}"
+    buttons = json.loads(edit["reply_markup"])["inline_keyboard"][0]
+    assert [b["callback_data"] for b in buttons] == [f"now:{draft_id}", f"undo:{draft_id}"]
     assert "בתור" in session.of("answerCallbackQuery")[0]["text"]
     assert queue.get_draft(db, draft_id)["status"] == "queued"
 

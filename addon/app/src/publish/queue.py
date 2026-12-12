@@ -5,7 +5,9 @@
   queued    - אושרה ושובצה לסלוט פרסום (scheduled_for)
   skipped   - דולגה
   expired   - לא אושרה תוך approval_hours
-  published / failed - בשלבים הבאים (פרסום ב-Meta)
+  publishing - בתהליך פרסום ב-Meta
+  published - פורסמה (fb_url / fb_comment_url)
+  failed    - הפרסום נכשל (error), אפשר לנסות שוב
 
 כל מעבר סטטוס הוא UPDATE עם תנאי על הסטטוס הנוכחי, כך שלחיצה כפולה
 או עדכון שמגיע פעמיים מטלגרם לא משנים כלום בפעם השנייה.
@@ -35,7 +37,12 @@ CREATE TABLE IF NOT EXISTS drafts (
     scheduled_for TEXT,
     published_at TEXT,
     error TEXT,
-    updated_at TEXT
+    updated_at TEXT,
+    fb_video_id TEXT,
+    fb_post_id TEXT,
+    fb_url TEXT,
+    fb_comment_id TEXT,
+    fb_comment_url TEXT
 );
 CREATE INDEX IF NOT EXISTS drafts_status ON drafts(status);
 """
@@ -46,6 +53,10 @@ PUBLISH_DEFAULTS = {
     "approval_hours": 48,
     "poll_seconds": 50,
 }
+
+# עמודות שנוספו אחרי הגרסה הראשונה של הטבלה (מיגרציה ל-DB קיים)
+_ADDED_COLUMNS = ["music_track", "fb_video_id", "fb_post_id", "fb_url", "fb_comment_id",
+                  "fb_comment_url"]
 
 # סטטוסים שתופסים סלוט
 _SLOT_TAKEN = ("queued", "publishing", "published")
@@ -65,8 +76,9 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     conn.executescript(DRAFTS_SCHEMA)
     # DB מגרסה קודמת: מוסיפים עמודות שנוספו מאז
     columns = {row[1] for row in conn.execute("PRAGMA table_info(drafts)")}
-    if "music_track" not in columns:
-        conn.execute("ALTER TABLE drafts ADD COLUMN music_track TEXT")
+    for column in _ADDED_COLUMNS:
+        if column not in columns:
+            conn.execute(f"ALTER TABLE drafts ADD COLUMN {column} TEXT")
     return conn
 
 
@@ -155,3 +167,63 @@ def expire_pending(db_path: Path, now: datetime, hours: float) -> list[dict]:
                 transition(db_path, row["id"], ("pending",), "expired", now):
             expired.append(row)
     return expired
+
+
+def stamp(now: datetime) -> str:
+    return now.isoformat(timespec="seconds")
+
+
+def publish_now(db_path: Path, draft_id: int, now: datetime) -> bool:
+    """"🚀 פרסם עכשיו": טיוטה שבתור עוברת לזמן הנוכחי (הסלוט שלה מתפנה)."""
+    return transition(db_path, draft_id, ("queued",), "queued", now, scheduled_for=stamp(now))
+
+
+def retry(db_path: Path, draft_id: int, now: datetime) -> bool:
+    """"🔁 נסה שוב" אחרי כישלון: חוזרת לתור, לפרסום מיידי."""
+    return transition(db_path, draft_id, ("failed",), "queued", now,
+                      scheduled_for=stamp(now), error=None)
+
+
+def due(db_path: Path, now: datetime) -> list[dict]:
+    """טיוטות בתור שהגיע זמנן, לפי הסדר."""
+    with _connect(db_path) as conn:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM drafts WHERE status = 'queued' AND scheduled_for IS NOT NULL"
+            " ORDER BY scheduled_for, id")]
+    return [r for r in rows if datetime.fromisoformat(r["scheduled_for"]) <= now]
+
+
+def start_publishing(db_path: Path, draft_id: int, now: datetime) -> bool:
+    """queued -> publishing. False = מישהו אחר כבר התחיל (או שבוטלה בינתיים)."""
+    return transition(db_path, draft_id, ("queued",), "publishing", now)
+
+
+def mark_published(db_path: Path, draft_id: int, now: datetime, result: dict) -> None:
+    transition(db_path, draft_id, ("publishing",), "published", now,
+               published_at=stamp(now), error=result.get("comment_error") or None,
+               fb_video_id=result.get("video_id"), fb_post_id=result.get("post_id"),
+               fb_url=result.get("url"), fb_comment_id=result.get("comment_id") or None,
+               fb_comment_url=result.get("comment_url") or None)
+
+
+def mark_failed(db_path: Path, draft_id: int, now: datetime, error: str) -> None:
+    transition(db_path, draft_id, ("publishing",), "failed", now, error=error[:1000])
+
+
+def set_comment(db_path: Path, draft_id: int, now: datetime, comment_id: str, url: str) -> bool:
+    """תגובה ראשונה שנוספה בניסיון חוזר, אחרי שהריל כבר פורסם."""
+    return transition(db_path, draft_id, ("published",), "published", now,
+                      fb_comment_id=comment_id, fb_comment_url=url or None, error=None)
+
+
+def recover_interrupted(db_path: Path, now: datetime) -> list[dict]:
+    """בעליית הבוט: טיוטה שנתקעה ב-publishing (התהליך נעצר באמצע) -> failed.
+
+    לא מנסים שוב אוטומטית, כי ייתכן שהריל כבר עלה - בודקים בדף ואז 🔁.
+    """
+    with _connect(db_path) as conn:
+        rows = [dict(r) for r in conn.execute("SELECT * FROM drafts WHERE status = 'publishing'")]
+    for row in rows:
+        transition(db_path, row["id"], ("publishing",), "failed", now,
+                   error="הפרסום נקטע באמצע (הבוט הופעל מחדש). לבדוק בדף אם הריל עלה לפני ניסיון חוזר.")
+    return rows

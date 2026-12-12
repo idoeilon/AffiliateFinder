@@ -1,4 +1,4 @@
-"""בוט האישור: כפתורי ✅ פרסם / ❌ דלג בטלגרם, ותור הפרסום.
+"""בוט האישור: כפתורי ✅ פרסם / ❌ דלג בטלגרם, תור הפרסום והפרסום עצמו.
 
 הבוט מושך לחיצות ב-getUpdates (long polling), כך שלא צריך כתובת ציבורית
 או פורט פתוח ב-Home Assistant. רק לחיצות מה-chat_id שהוגדר מטופלות.
@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import html
+import json
 import logging
 import threading
 import time
@@ -46,13 +47,45 @@ def track_title(filename: str) -> str:
 def pending_message(row: dict, index: int | None = None, total: int | None = None):
     label = f"טיוטה {index}/{total}" if index else "טיוטה"
     music = f"\n🎵 {html.escape(track_title(row['music_track']))}" if row.get("music_track") else ""
-    text = f"🗳️ <b>{label}</b> · {_head(row)}{music}\nלפרסם כ-Reel בפייסבוק ובאינסטגרם?"
+    text = f"🗳️ <b>{label}</b> · {_head(row)}{music}\nלפרסם כ-Reel?"
     return text, [[("✅ פרסם", f"pub:{row['id']}"), ("❌ דלג", f"skip:{row['id']}")]]
 
 
 def queued_message(row: dict, slot: datetime, now: datetime):
     text = f"⏳ <b>בתור לפרסום</b> · {slot_text(slot, now)}\n{_head(row)}"
-    return text, [[("↩️ ביטול", f"undo:{row['id']}")]]
+    return text, [[("🚀 פרסם עכשיו", f"now:{row['id']}"), ("↩️ ביטול", f"undo:{row['id']}")]]
+
+
+def publishing_message(row: dict):
+    return f"🚀 <b>מפרסם עכשיו...</b>\n{_head(row)}", None
+
+
+def published_message(row: dict, result: dict, now: datetime):
+    text = f"✅ <b>פורסם</b> · {now.strftime('%H:%M')}\n{_head(row)}"
+    if result.get("comment_error"):
+        return (text + "\n⚠️ התגובה הראשונה לא נוספה",
+                [[("💬 הוסף תגובה שוב", f"recomment:{row['id']}")]])
+    return text, None
+
+
+def failed_message(row: dict, error: str):
+    return (f"❌ <b>הפרסום נכשל</b>\n{_head(row)}\n<code>{html.escape(error[:300])}</code>",
+            [[("🔁 נסה שוב", f"retry:{row['id']}")]])
+
+
+def links_message(row: dict, result: dict) -> str:
+    """הודעה נפרדת אחרי פרסום, עם לינקים לבדיקה."""
+    lines = [f"📘 <b>פורסם בפייסבוק</b> · {_head(row)}",
+             f"🎬 הריל: {html.escape(result.get('url') or '-')}"]
+    if result.get("comment_url"):
+        lines.append(f"💬 התגובה הראשונה: {html.escape(result['comment_url'])}")
+    elif result.get("comment_error"):
+        lines.append(f"⚠️ התגובה הראשונה נכשלה: {html.escape(result['comment_error'][:300])}")
+    elif result.get("comment_id"):
+        lines.append("💬 התגובה הראשונה נוספה (בלי לינק ישיר)")
+    if row.get("music_track"):
+        lines.append(f"🎵 {html.escape(track_title(row['music_track']))}")
+    return "\n".join(lines)
 
 
 def skipped_message(row: dict):
@@ -65,10 +98,12 @@ def expired_message(row: dict, hours: float):
 
 class ApprovalBot:
     def __init__(self, sender: TelegramSender, db_path: Path, settings: dict,
-                 now_fn: Callable[[], datetime] | None = None):
+                 now_fn: Callable[[], datetime] | None = None, publisher=None):
         self.sender = sender
         self.db_path = db_path
         self.settings = settings
+        self.publisher = publisher  # MetaPublisher, או None = טיוטות שאושרו נשארות בתור
+        self._warned_no_publisher = False
         self.now_fn = now_fn or (lambda: queue.local_now(settings["timezone"]))
         self.offset: int | None = None
 
@@ -109,6 +144,20 @@ class ApprovalBot:
             log.info("טיוטה %d (%s) דולגה", draft_id, row["product_id"])
             self._edit(row, *skipped_message(row))
             return "❌ דולג"
+        if action == "now":
+            if not queue.publish_now(self.db_path, draft_id, now):
+                return f"אפשר לפרסם עכשיו רק טיוטה שבתור ({row['status']})"
+            if not self.publisher:
+                return "אין חיבור ל-Meta (META_ACCESS_TOKEN) - הטיוטה תחכה בתור"
+            log.info("טיוטה %d (%s): פרסם עכשיו", draft_id, row["product_id"])
+            return "🚀 מפרסם עכשיו, זה לוקח כדקה-שתיים"
+        if action == "retry":
+            if not queue.retry(self.db_path, draft_id, now):
+                return f"אין מה לנסות שוב ({row['status']})"
+            self._edit(row, *publishing_message(row))
+            return "🔁 מנסים שוב"
+        if action == "recomment":
+            return self.retry_comment(row)
         if action == "undo":
             if not queue.unqueue(self.db_path, draft_id, now):
                 return f"אי אפשר לבטל ({row['status']})"
@@ -119,7 +168,73 @@ class ApprovalBot:
 
     def _edit(self, row: dict, text: str, buttons) -> None:
         if row.get("telegram_message_id"):
-            self.sender.edit_text(row["telegram_message_id"], text, buttons)
+            try:
+                self.sender.edit_text(row["telegram_message_id"], text, buttons)
+            except Exception:  # הודעה שלא התעדכנה לא עוצרת פרסום
+                log.exception("עדכון הודעה בטלגרם נכשל לטיוטה %s", row.get("id"))
+
+    # ---------- פרסום ----------
+
+    def publish_due(self) -> int:
+        """מפרסם טיוטות שהגיע זמנן (סלוט, או "פרסם עכשיו"), אחת אחרי השנייה."""
+        now = self.now_fn()
+        rows = queue.due(self.db_path, now)
+        if not rows:
+            return 0
+        if not self.publisher:
+            if not self._warned_no_publisher:
+                log.warning("יש %d טיוטות שהגיע זמנן, אבל אין META_ACCESS_TOKEN / facebook_page_id",
+                            len(rows))
+                self._warned_no_publisher = True
+            return 0
+        done = 0
+        for row in rows:
+            if queue.start_publishing(self.db_path, row["id"], self.now_fn()):
+                self.publish_one(row)
+                done += 1
+        return done
+
+    def publish_one(self, row: dict) -> None:
+        self._edit(row, *publishing_message(row))
+        data = json.loads(row.get("data") or "{}")
+        try:
+            result = self.publisher.publish_facebook(row.get("video_path") or "",
+                                                     data.get("facebook_post", ""),
+                                                     data.get("facebook_first_comment", ""))
+        except Exception as exc:
+            error = str(exc) or type(exc).__name__
+            log.error("פרסום טיוטה %d (%s) נכשל: %s", row["id"], row["product_id"], error)
+            queue.mark_failed(self.db_path, row["id"], self.now_fn(), error)
+            self._edit(row, *failed_message(row, error))
+            self._notify(f"❌ <b>הפרסום נכשל</b> · {_head(row)}\n<code>{html.escape(error[:500])}</code>")
+            return
+        now = self.now_fn()
+        queue.mark_published(self.db_path, row["id"], now, result)
+        log.info("טיוטה %d (%s) פורסמה: %s", row["id"], row["product_id"], result.get("url"))
+        self._edit(row, *published_message(row, result, now))
+        self._notify(links_message(row, result))
+
+    def retry_comment(self, row: dict) -> str:
+        if row["status"] != "published" or row.get("fb_comment_id") or not row.get("fb_video_id"):
+            return "אין תגובה להוסיף"
+        if not self.publisher:
+            return "אין חיבור ל-Meta"
+        data = json.loads(row.get("data") or "{}")
+        try:
+            comment = self.publisher.comment(row["fb_video_id"], data.get("facebook_first_comment", ""))
+        except Exception as exc:
+            return f"התגובה נכשלה שוב: {str(exc)[:150]}"
+        queue.set_comment(self.db_path, row["id"], self.now_fn(), comment["comment_id"], comment["url"])
+        result = {"url": row.get("fb_url"), "comment_url": comment["url"], "comment_id": comment["comment_id"]}
+        self._edit(row, *published_message(row, result, self.now_fn()))
+        self._notify(links_message(row, result))
+        return "💬 התגובה נוספה"
+
+    def _notify(self, text: str) -> None:
+        try:
+            self.sender.send_text(text)
+        except Exception:
+            log.exception("הודעה לטלגרם נכשלה")
 
     # ---------- תפוגה ----------
 
@@ -150,12 +265,17 @@ class ApprovalBot:
     def run_forever(self, stop: threading.Event | None = None,
                     sleep: Callable[[float], None] = time.sleep) -> None:
         stop = stop or threading.Event()
-        log.info("בוט האישור פועל (סלוטים: %s, %s)", ", ".join(self.settings["slots"]),
-                 self.settings["timezone"])
+        log.info("בוט האישור פועל (סלוטים: %s, %s, פרסום: %s)", ", ".join(self.settings["slots"]),
+                 self.settings["timezone"], "פייסבוק" if self.publisher else "כבוי - אין טוקן")
+        for row in queue.recover_interrupted(self.db_path, self.now_fn()):
+            log.warning("טיוטה %d נקטעה באמצע פרסום - סומנה כנכשלה", row["id"])
+            self._edit(row, *failed_message(row, "הפרסום נקטע באמצע. לבדוק בדף לפני ניסיון חוזר."))
         while not stop.is_set():
             try:
                 self.expire()
+                self.publish_due()
                 self.poll_once()
+                self.publish_due()  # "פרסם עכשיו" שנלחץ הרגע - בלי לחכות לסבב הבא
             except Exception:
                 log.exception("שגיאה בבוט האישור, ממשיכים בעוד 10 שניות")
                 sleep(10)
