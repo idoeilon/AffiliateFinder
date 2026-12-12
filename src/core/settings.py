@@ -48,9 +48,24 @@ def load_ha_options(path: Path = HA_OPTIONS_PATH) -> dict:
     return {}
 
 
-def get_credentials(options_path: Path = HA_OPTIONS_PATH) -> dict:
+# מפתחות מחולל התוכן. המפתח ל-Claude נקרא NOA_ANTHROPIC_KEY בכוונה (ולא בשם
+# הסטנדרטי של ה-SDK), כדי לא להתנגש בהתחברות של Claude Code על אותו מחשב.
+# הקוד מעביר אותו ישירות ל-Anthropic(api_key=...) ולא מגדיר שום משתנה סביבה.
+CONTENT_CREDENTIAL_KEYS = {
+    "anthropic_api_key": "NOA_ANTHROPIC_KEY",
+    "telegram_bot_token": "TELEGRAM_BOT_TOKEN",
+    "telegram_chat_id": "TELEGRAM_CHAT_ID",
+}
+
+
+def get_credentials(options_path: Path = HA_OPTIONS_PATH,
+                    keys: dict[str, str] = CREDENTIAL_KEYS) -> dict:
     options = load_ha_options(options_path)
     return {
         key: os.environ.get(env_name) or str(options.get(key) or "")
-        for key, env_name in CREDENTIAL_KEYS.items()
+        for key, env_name in keys.items()
     }
+
+
+def get_content_credentials(options_path: Path = HA_OPTIONS_PATH) -> dict:
+    return get_credentials(options_path, CONTENT_CREDENTIAL_KEYS)

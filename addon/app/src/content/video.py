@@ -1,0 +1,371 @@
+"""ריל אוטומטי: ffmpeg מרכיב סרטון 1080x1920 מחומרי המוצר, עם טקסט עברי על המסך.
+
+- רקע לכל סצנה: קטע מסרטון המוצר, או תמונה עם zoom עדין. המוצר במרכז,
+  ומאחוריו אותו חומר מוגדל ומטושטש (כדי למלא מסך אנכי בלי לחתוך את המוצר).
+- הטקסט מצויר כ-PNG שקוף עם Pillow ו-python-bidi (עברית RTL, גם עם מספרים),
+  על רקע חצי שקוף, ומונח מעל הסרטון. לא תלוי ב-fribidi של ffmpeg.
+- סצנה ראשונה (hook): טקסט גדול למעלה, בסגנון הבולט של המחיר. סצנה אחרונה: מחיר גדול.
+- safe zone: כל הטקסטים בין 15% ל-70% מגובה הפריים, ו-12% מכל צד
+  (מימין יושבים כפתורי הפלטפורמה; משמאל אותו מרווח כדי שהטקסט יישאר ממורכז).
+- בלי אודיו: המוזיקה מתווספת בהעלאה לרשת.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+import requests
+
+from src.content.writer import Draft
+
+log = logging.getLogger(__name__)
+
+W, H, FPS = 1080, 1920, 30
+ZOOM = 0.08               # zoom עדין: עד 8% לאורך סצנה
+# safe zone: מחוץ לו הרשתות מציגות שם משתמש, כיתוב וכפתורים
+SAFE_TOP = round(H * 0.15)       # 288
+SAFE_BOTTOM = round(H * 0.70)    # 1344
+SAFE_X = round(W * 0.12)         # 130 מכל צד
+MAX_BOX_WIDTH = W - 2 * SAFE_X   # 820
+BLOCK_GAP = 40                   # מרווח בין בלוק המחיר לבלוק הטקסט
+
+TEXT_SIZE = 84
+HOOK_SIZE = round(TEXT_SIZE * 1.5)  # 126
+PRICE_SIZE = 230
+HIGHLIGHT = (255, 214, 74)          # צהוב: המחיר וה-hook
+HIGHLIGHT_BOX = (0, 0, 0, 170)
+MAX_VIDEO_BYTES = 80 * 1024 * 1024
+MAX_IMAGE_BYTES = 15 * 1024 * 1024
+
+
+# אימוג'י וסמלים שאין בפונט העברי (היו מופיעים כריבוע ריק על המסך)
+_EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D\u20E3]")
+
+
+class VideoError(RuntimeError):
+    pass
+
+
+def clean_screen_text(text: str) -> str:
+    """מסיר אימוג'י ורווחים כפולים מטקסט למסך."""
+    return " ".join(_EMOJI.sub("", text).split())
+
+
+def find_tool(name: str) -> str:
+    path = shutil.which(name)
+    if not path:
+        raise VideoError(f"{name} לא מותקן (או לא ב-PATH)")
+    return path
+
+
+# ---------- הורדת חומרים ----------
+
+def _download(url: str, dest: Path, limit: int, session=None) -> Path | None:
+    session = session or requests
+    try:
+        with session.get(url, timeout=30, stream=True) as resp:
+            resp.raise_for_status()
+            size = 0
+            with open(dest, "wb") as f:
+                for chunk in resp.iter_content(64 * 1024):
+                    size += len(chunk)
+                    if size > limit:
+                        raise VideoError(f"קובץ גדול מדי: {url}")
+                    f.write(chunk)
+        return dest
+    except Exception as exc:
+        log.warning("הורדה נכשלה (%s): %s", url, exc)
+        dest.unlink(missing_ok=True)
+        return None
+
+
+def _normalize_image(path: Path) -> Path | None:
+    """פותח עם Pillow (גם בודק שזו באמת תמונה) ושומר כ-JPEG רגיל ל-ffmpeg."""
+    from PIL import Image
+    try:
+        with Image.open(path) as img:
+            out = path.with_suffix(".norm.jpg")
+            img.convert("RGB").save(out, "JPEG", quality=92)
+            return out
+    except Exception as exc:
+        log.warning("תמונה לא תקינה (%s): %s", path.name, exc)
+        return None
+
+
+def _gradient_background(path: Path) -> Path:
+    """רקע גיבוי כשאין שום חומר: מעבר צבעים חם."""
+    from PIL import Image
+    top, bottom = (58, 38, 32), (196, 120, 70)
+    img = Image.new("RGB", (W, H))
+    for y in range(H):
+        r = y / (H - 1)
+        color = tuple(round(a + (b - a) * r) for a, b in zip(top, bottom))
+        img.paste(color, (0, y, W, y + 1))
+    img.save(path, "JPEG", quality=92)
+    return path
+
+
+def collect_media(draft: Draft, folder: Path, session=None) -> dict[str, Path]:
+    """מוריד את חומרי המוצר. מחזיר {"video": ..., "image_1": ..., ...} רק למה שהצליח."""
+    product = draft.product
+    media: dict[str, Path] = {}
+    if product.video_url:
+        video = _download(product.video_url, folder / "video.mp4", MAX_VIDEO_BYTES, session)
+        if video:
+            media["video"] = video
+    for i, url in enumerate(product.media_images(), start=1):
+        raw = _download(url, folder / f"image_{i}.img", MAX_IMAGE_BYTES, session)
+        image = _normalize_image(raw) if raw else None
+        if image:
+            media[f"image_{i}"] = image
+    if not media:
+        log.warning("אין חומרים זמינים ל-%s, משתמשים ברקע גיבוי", product.id)
+        media["image_1"] = _gradient_background(folder / "background.jpg")
+    return media
+
+
+def resolve_media(scenes: list[dict], media: dict[str, Path]) -> list[str]:
+    """לכל סצנה: החומר שהמודל ביקש אם קיים, אחרת סרטון, אחרת תמונות לפי הסבב."""
+    images = [k for k in media if k.startswith("image_")]
+    resolved = []
+    for i, scene in enumerate(scenes):
+        wanted = scene.get("media", "")
+        if wanted in media:
+            resolved.append(wanted)
+        elif "video" in media:
+            resolved.append("video")
+        else:
+            resolved.append(images[i % len(images)])
+    return resolved
+
+
+# ---------- טקסט ----------
+
+def _font(font_path: Path, size: int, weight: str = "Bold"):
+    from PIL import ImageFont
+    # BASIC: בלי raqm, אחרת סדר האותיות יתהפך פעמיים (python-bidi כבר הפך)
+    font = ImageFont.truetype(str(font_path), size, layout_engine=ImageFont.Layout.BASIC)
+    try:
+        font.set_variation_by_name(weight)
+    except Exception:
+        pass  # פונט לא משתנה
+    return font
+
+
+def _visual(text: str) -> str:
+    """סדר תצוגה של טקסט עברי (RTL) כולל מספרים ואנגלית."""
+    try:
+        from bidi import get_display
+    except ImportError:  # גרסאות ישנות
+        from bidi.algorithm import get_display
+    return get_display(text, base_dir="R")
+
+
+def wrap_text(text: str, font, max_width: int) -> list[str]:
+    """שבירת שורות לוגית (לפני היפוך ה-RTL), לפי רוחב בפיקסלים."""
+    lines: list[str] = []
+    current = ""
+    for word in text.split():
+        candidate = f"{current} {word}".strip()
+        if current and font.getlength(candidate) > max_width:
+            lines.append(current)
+            current = word
+        else:
+            current = candidate
+    if current:
+        lines.append(current)
+    return lines
+
+
+class _Block:
+    """בלוק טקסט מדוד: שורות (בסדר תצוגה), פונט, צבעים ומידות כולל הריפוד."""
+
+    def __init__(self, lines: list[str], font, color=(255, 255, 255), box=(0, 0, 0, 150),
+                 pad_x: int = 44, pad_y: int = 30, gap: int = 14):
+        self.lines = [_visual(line) for line in lines]
+        self.font, self.color, self.box = font, color, box
+        self.pad_x, self.pad_y, self.gap = pad_x, pad_y, gap
+        ascent, descent = font.getmetrics()
+        self.line_h = ascent + descent
+        self.text_w = max(font.getlength(v) for v in self.lines)
+        self.width = int(self.text_w) + 2 * pad_x
+        self.height = self.line_h * len(self.lines) + gap * (len(self.lines) - 1) + 2 * pad_y
+
+    def draw(self, draw, top: int) -> None:
+        cx = W // 2
+        # קואורדינטות הסיום של Pillow כוללות את הפיקסל האחרון, לכן 1-
+        draw.rounded_rectangle((cx - self.width // 2, top, cx + self.width // 2 - 1,
+                                top + self.height - 1), radius=36, fill=self.box)
+        for i, line in enumerate(self.lines):
+            y = top + self.pad_y + i * (self.line_h + self.gap)
+            draw.text((cx, y), line, font=self.font, fill=self.color, anchor="ma",
+                      stroke_width=2, stroke_fill=(0, 0, 0, 200))
+
+
+def _fit(text: str, font_path: Path, size: int, min_size: int, weight: str = "Bold",
+         max_lines: int = 3, **style) -> _Block:
+    """הפונט הכי גדול (עד size) שבו הטקסט נכנס לרוחב ה-safe zone בלי יותר מ-max_lines שורות."""
+    pad_x = style.get("pad_x", 44)
+    while True:
+        font = _font(font_path, size, weight)
+        lines = wrap_text(text, font, MAX_BOX_WIDTH - 2 * pad_x)
+        fits = len(lines) <= max_lines and all(
+            font.getlength(line) <= MAX_BOX_WIDTH - 2 * pad_x for line in lines)
+        if fits or size <= min_size:
+            return _Block(lines, font, **style)
+        size -= 6
+
+
+def render_overlay(text: str, font_path: Path, out: Path, price: str | None = None,
+                   hook: bool = False) -> Path:
+    """PNG שקוף בגודל המסך, כל הטקסט בתוך ה-safe zone.
+
+    רגיל: בלוק הטקסט צמוד לתחתית ה-safe zone (מתחת למוצר).
+    hook: טקסט גדול פי 1.5 בצהוב, צמוד לראש ה-safe zone.
+    price: מחיר גדול באמצע המקום שנשאר מעל בלוק הטקסט.
+    """
+    from PIL import Image, ImageDraw
+    img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    text = clean_screen_text(text)
+    space_top, space_bottom = SAFE_TOP, SAFE_BOTTOM  # המקום שנשאר למחיר
+
+    if text and hook:
+        block = _fit(text, font_path, HOOK_SIZE, 72, "Black", color=HIGHLIGHT, box=HIGHLIGHT_BOX,
+                     pad_x=48, pad_y=24)
+        block.draw(draw, SAFE_TOP)
+        space_top = SAFE_TOP + block.height + BLOCK_GAP
+    elif text:
+        block = _fit(text, font_path, TEXT_SIZE, 56)
+        top = SAFE_BOTTOM - block.height
+        block.draw(draw, top)
+        space_bottom = top - BLOCK_GAP
+
+    if price:
+        size = PRICE_SIZE
+        block = _fit(price, font_path, size, 90, "Black", max_lines=1, color=HIGHLIGHT,
+                     box=HIGHLIGHT_BOX, pad_x=60, pad_y=10)
+        while block.height > space_bottom - space_top and size > 90:  # לא נכנס: מקטינים
+            size -= 20
+            block = _fit(price, font_path, size, 90, "Black", max_lines=1, color=HIGHLIGHT,
+                         box=HIGHLIGHT_BOX, pad_x=60, pad_y=10)
+        top = space_top + max(0, (space_bottom - space_top - block.height) // 2)
+        block.draw(draw, top)
+    img.save(out)
+    return out
+
+
+# ---------- ffmpeg ----------
+
+def _run(cmd: list[str]) -> None:
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if result.returncode != 0:
+        raise VideoError(f"ffmpeg נכשל: {result.stderr[-1500:]}")
+
+
+def _probe_duration(ffprobe: str | None, path: Path) -> float:
+    if not ffprobe:
+        return 0.0
+    result = subprocess.run([ffprobe, "-v", "error", "-show_entries", "format=duration",
+                             "-of", "csv=p=0", str(path)], capture_output=True, text=True)
+    try:
+        return float(result.stdout.strip())
+    except ValueError:
+        return 0.0
+
+
+def scene_filter(is_image: bool, duration: float, full_frame: bool = False) -> str:
+    """רקע מטושטש + המוצר במרכז (+ zoom לתמונות) + שכבת הטקסט.
+
+    full_frame = רקע הגיבוי: ממלא את כל המסך, בלי שכבת "מוצר" באמצע.
+    """
+    frames = max(1, round(duration * FPS))
+    zoom = (f",scale=w='trunc({W}*(1+{ZOOM}*n/{frames})/2)*2':h=-2:eval=frame,crop={W}:{H}"
+            if is_image else "")
+    if full_frame:
+        return (f"[0:v]fps={FPS},scale={W}:{H},setsar=1{zoom}[base];"
+                f"[1:v]format=rgba,fade=in:st=0:d=0.3:alpha=1[txt];"
+                f"[base][txt]overlay=0:0,format=yuv420p[out]")
+    return (
+        f"[0:v]fps={FPS},split[a][b];"
+        # רקע: מקטינים, מטשטשים ומגדילים בחזרה (זול גם על Raspberry Pi)
+        f"[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
+        f"boxblur=10:2,scale={W}:{H},eq=brightness=-0.10[bg];"
+        f"[b]scale={W - 80}:{H - 520}:force_original_aspect_ratio=decrease[fg];"
+        f"[bg][fg]overlay=(W-w)/2:(H-h)/2-140,setsar=1{zoom}[base];"
+        f"[1:v]format=rgba,fade=in:st=0:d=0.3:alpha=1[txt];"
+        f"[base][txt]overlay=0:0,format=yuv420p[out]"
+    )
+
+
+def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ffmpeg",
+                session=None, preset: str = "veryfast") -> Path:
+    """מרנדר את הריל של טיוטה אחת. זורק VideoError אם אין ffmpeg או שהרינדור נכשל."""
+    ffmpeg_bin = find_tool(ffmpeg)
+    ffprobe_bin = shutil.which("ffprobe") or shutil.which(str(Path(ffmpeg_bin).with_name("ffprobe")))
+    scenes = draft.scenes
+    if not scenes:
+        raise VideoError("אין סצנות לריל")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    started = time.monotonic()
+
+    with tempfile.TemporaryDirectory(prefix="reel_") as tmp:
+        folder = Path(tmp)
+        media = collect_media(draft, folder, session)
+        chosen = resolve_media(scenes, media)
+        video_len = _probe_duration(ffprobe_bin, media["video"]) if "video" in media else 0.0
+        video_uses = 0
+        segments: list[Path] = []
+
+        for i, (scene, key) in enumerate(zip(scenes, chosen)):
+            duration = max(1, int(scene["end_sec"]) - int(scene["start_sec"]))
+            last = i == len(scenes) - 1
+            overlay = render_overlay(scene.get("on_screen_text", ""), font_path,
+                                     folder / f"text_{i}.png",
+                                     price=f"₪{draft.price_ils}" if last else None,
+                                     hook=i == 0)
+            source = media[key]
+            if key == "video":
+                # כל סצנה מקטע אחר של הסרטון; סרטון קצר מסתובב בלולאה
+                offset = (video_uses * 3.0) % max(1.0, video_len - duration) if video_len > duration else 0
+                video_uses += 1
+                inputs = ["-stream_loop", "-1", "-ss", f"{offset:.2f}", "-t", str(duration), "-i", str(source)]
+            else:
+                inputs = ["-loop", "1", "-framerate", str(FPS), "-t", str(duration), "-i", str(source)]
+            segment = folder / f"seg_{i}.mp4"
+            _run([ffmpeg_bin, "-y", "-v", "error", *inputs,
+                  "-loop", "1", "-framerate", str(FPS), "-t", str(duration), "-i", str(overlay),
+                  "-filter_complex",
+                  scene_filter(key != "video", duration, full_frame=source.name == "background.jpg"),
+                  "-map", "[out]",
+                  "-t", str(duration), "-r", str(FPS), "-an",
+                  "-c:v", "libx264", "-preset", preset, "-crf", "22", "-pix_fmt", "yuv420p",
+                  str(segment)])
+            segments.append(segment)
+
+        listing = folder / "segments.txt"
+        listing.write_text("".join(f"file '{s.as_posix()}'\n" for s in segments), encoding="utf-8")
+        _run([ffmpeg_bin, "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(listing),
+              "-c", "copy", "-movflags", "+faststart", str(out_path)])
+
+    log.info("ריל נוצר: %s (%.0f שניות רינדור)", out_path, time.monotonic() - started)
+    return out_path
+
+
+def cleanup_videos(folder: Path, keep_days: int, now: float | None = None) -> int:
+    """מוחק ריל ישנים, כדי שהדיסק של ה-Pi לא יתמלא. מחזיר כמה נמחקו."""
+    if not folder.exists() or keep_days <= 0:
+        return 0
+    cutoff = (now or time.time()) - keep_days * 86400
+    removed = 0
+    for path in folder.glob("*.mp4"):
+        if path.stat().st_mtime < cutoff:
+            path.unlink()
+            removed += 1
+    return removed

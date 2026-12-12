@@ -12,6 +12,29 @@ pipeline:
   max_per_category: 12          # לכל היותר 12 מוצרים מכל קטגוריה ב-top_n, לגיוון (0 = בלי תקרה)
   min_per_category: 3           # לפחות 3 מכל קטגוריה (אם עברו סינון), גם אם ה-score נמוך (0 = בלי)
 
+content:
+  # מחולל התוכן "נועה מהמטבח". רץ אחרי האיתור היומי אם content_enabled ב-add-on,
+  # או ידנית: python main.py --content  (--dry-run = מה-mock, בלי שליחה)
+  model: claude-opus-5-5
+  effort: medium             # low / medium / high
+  posts_per_day: 3
+  cooldown_days: 30          # מוצר שפורסם לא חוזר לפני שעברו X ימים
+  usd_to_ils: 3.3            # גיבוי, אם המשיכה מבנק ישראל נכשלת
+  prompt_file: prompts/noa.md
+  hashtags_min: 10
+  hashtags_max: 15
+  reel_min_seconds: 15
+  reel_max_seconds: 20
+  # מבני פוסט - כל מוצר ביום מקבל מבנה אחר (התיאורים ב-prompts/noa.md)
+  post_structures: [question, story, three_reasons, price_compare, surprising_fact]
+  # ביטויים שמותרים לכל היותר פעם אחת בכל הטיוטות של יום
+  limited_phrases: [נתקלתי, מה תפס אותי, שווה הצצה]
+  # ריל אוטומטי (ffmpeg): 1080x1920, בלי אודיו
+  video_enabled: true
+  font_file: assets/fonts/Heebo.ttf
+  ffmpeg: ffmpeg             # נתיב או שם ב-PATH
+  video_keep_days: 14        # ריל ישנים יותר נמחקים (חוסך מקום ב-Pi)
+
 sources:
   # מקור דמה - לבדיקות. --dry-run מריץ אותו גם כשהוא כבוי כאן.
   mock:

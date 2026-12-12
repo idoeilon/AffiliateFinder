@@ -1,0 +1,158 @@
+"""תזמור מחולל התוכן: בחירה → שער → כתיבה → ריל → שמירה → טלגרם → רישום ב-posts."""
+
+from __future__ import annotations
+
+import html
+import json
+import logging
+from datetime import datetime
+from pathlib import Path
+
+from src.content.fx import get_usd_to_ils, to_ils
+from src.content.selector import select_for_content
+from src.content.writer import (
+    LIMITED_PHRASES, POST_STRUCTURES, ContentError, Draft, make_client, user_message, write_draft,
+)
+from src.core.models import Product
+from src.core.storage import record_posts, recently_posted
+from src.delivery.telegram import TelegramSender
+
+log = logging.getLogger(__name__)
+
+CONTENT_DEFAULTS = {
+    "posts_per_day": 3,
+    "cooldown_days": 30,
+    "usd_to_ils": 3.3,
+    "prompt_file": "prompts/noa.md",
+    "post_structures": POST_STRUCTURES,
+    "limited_phrases": LIMITED_PHRASES,
+    "video_enabled": True,
+    "font_file": "assets/fonts/Heebo.ttf",
+    "ffmpeg": "ffmpeg",
+    "video_keep_days": 14,
+}
+
+
+def structures_for_day(count: int, structures: list[str], day: datetime) -> list[str]:
+    """מבנה שונה לכל מוצר ביום, ונקודת ההתחלה זזה מיום ליום."""
+    start = day.toordinal() % len(structures)
+    return [structures[(start + i) % len(structures)] for i in range(count)]
+
+
+def _phrases_in(draft: Draft, phrases: list[str]) -> list[str]:
+    text = " ".join([draft.facebook_post, draft.instagram_caption, draft.reel_caption,
+                     draft.reel_script])
+    return [p for p in phrases if p in text]
+
+
+def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetime) -> None:
+    """מרנדר ריל לכל טיוטה. כשל ברינדור לא מפיל את התוכן: הטיוטה נשלחת בלי סרטון."""
+    from src.content.video import VideoError, cleanup_videos, render_reel
+
+    folder = output_dir / "content" / "videos"
+    removed = cleanup_videos(folder, int(cfg["video_keep_days"]))
+    if removed:
+        log.info("נמחקו %d ריל ישנים", removed)
+    for draft in drafts:
+        out = folder / f"{now.strftime('%Y%m%d_%H%M%S')}_{draft.product.id}.mp4"
+        try:
+            draft.video_path = str(render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"]))
+        except (VideoError, OSError) as exc:
+            log.warning("רינדור הריל נכשל ל-%s: %s", draft.product.id, exc)
+
+
+def load_prompt(path: str | Path) -> str:
+    return Path(path).read_text(encoding="utf-8")
+
+
+def save_drafts(drafts: list[Draft], output_dir: Path, now: datetime, rate: float,
+                rate_source: str) -> Path:
+    folder = output_dir / "content"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"drafts_{now.strftime('%Y%m%d_%H%M%S')}.json"
+    payload = {"created_at": now.isoformat(timespec="seconds"), "usd_to_ils": rate,
+               "usd_to_ils_source": rate_source, "drafts": [d.to_dict() for d in drafts]}
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+def print_drafts(drafts: list[Draft]) -> None:
+    if not drafts:
+        return
+    for i, d in enumerate(drafts, start=1):
+        p = d.product
+        print("=" * 70)
+        print(f"{i}/{len(drafts)}  {p.title}  [{p.category}]  ₪{d.price_ils}  ({p.orders} הזמנות)")
+        if d.warnings:
+            print("⚠️  לבדוק:", "; ".join(d.warnings))
+        print(f"מבנה: {d.structure}")
+        for title, text in (("פייסבוק", d.facebook_post), ("אינסטגרם", d.instagram_caption),
+                            ("ריל: טקסטים למסך", d.reel_script), ("ריל: כיתוב", d.reel_caption)):
+            print(f"\n--- {title} ---\n{text}")
+        print(f"\n--- ריל: קובץ ---\n{d.video_path or '(לא נוצר)'}")
+    print("=" * 70)
+
+
+def run_content(products: list[Product], config: dict, db_path: Path, output_dir: Path,
+                credentials: dict, send: bool = True, now: datetime | None = None,
+                client=None, sender=None, fx_session=None) -> list[Draft]:
+    """מריץ את מחולל התוכן על הטופ שהתקבל. send=False = טיוטות בלבד, בלי טלגרם ובלי posts."""
+    cfg = {**CONTENT_DEFAULTS, **(config.get("content") or {})}
+    now = now or datetime.now()
+
+    exclude = recently_posted(db_path, int(cfg["cooldown_days"]), now)
+    chosen = select_for_content(products, int(cfg["posts_per_day"]), exclude)
+    if not chosen:
+        log.warning("אין מוצרים זמינים לתוכן (כולם פורסמו ב-%s הימים האחרונים?)", cfg["cooldown_days"])
+        return []
+    log.info("נבחרו לתוכן: %s", ", ".join(f"{p.id} [{p.category}]" for p in chosen))
+
+    rate, rate_source = get_usd_to_ils(float(cfg["usd_to_ils"]), session=fx_session)
+    system_prompt = load_prompt(cfg["prompt_file"])
+
+    if client is None and not credentials.get("anthropic_api_key"):
+        if send:
+            raise ContentError("חסר מפתח ל-Claude API (NOA_ANTHROPIC_KEY / anthropic_api_key)")
+        # dry-run בלי מפתח: מציגים מה היה נשלח למודל, בלי לקרוא ל-API
+        print("אין NOA_ANTHROPIC_KEY ב-.env, לכן לא נקרא Claude. זה מה שהיה נשלח:\n")
+        print(f"--- system ({cfg['prompt_file']}) ---\n{system_prompt}")
+        for p in chosen:
+            print(f"--- user ---\n{user_message(p, to_ils(p.price, rate))}\n")
+        return []
+
+    client = client or make_client(credentials["anthropic_api_key"])
+    drafts: list[Draft] = []
+    failures: list[str] = []
+    structures = structures_for_day(len(chosen), list(cfg["post_structures"]), now)
+    used_today: list[str] = []  # ביטויים מוגבלים שכבר הופיעו בטיוטות של היום
+    for product, structure in zip(chosen, structures):
+        try:
+            draft = write_draft(client, product, rate, system_prompt, cfg, structure, used_today)
+            drafts.append(draft)
+            used_today += [p for p in _phrases_in(draft, cfg["limited_phrases"]) if p not in used_today]
+        except Exception as exc:  # מוצר אחד שנכשל לא עוצר את השאר
+            log.exception("כתיבת טיוטה נכשלה ל-%s", product.id)
+            failures.append(f"{product.id}: {exc}")
+
+    if drafts and cfg["video_enabled"]:
+        render_videos(drafts, cfg, output_dir, now)
+
+    if drafts:
+        path = save_drafts(drafts, output_dir, now, rate, rate_source)
+        log.info("נשמרו %d טיוטות: %s", len(drafts), path)
+
+    if send:
+        sender = sender or TelegramSender(credentials.get("telegram_bot_token", ""),
+                                          credentials.get("telegram_chat_id", ""))
+        sender.send_text(f"🍳 <b>{len(drafts)} טיוטות של נועה להיום</b>\n"
+                         f"שער דולר: {rate:.3f} ({html.escape(rate_source)})")
+        for i, draft in enumerate(drafts, start=1):
+            sender.send_draft(draft, i, len(drafts))
+            # נרשם מיד אחרי השליחה, כדי שכשל באמצע לא ימחק את מה שכבר נשלח
+            record_posts(db_path, [draft.product], now)
+        if failures:
+            sender.send_text("❌ <b>טיוטות שנכשלו:</b>\n" + html.escape("\n".join(failures)[:3000]))
+
+    if not drafts and failures:
+        raise ContentError("כל הטיוטות נכשלו: " + "; ".join(failures))
+    return drafts

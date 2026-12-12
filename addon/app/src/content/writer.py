@@ -1,0 +1,345 @@
+"""כתיבת טיוטות עם Claude API: פוסט לפייסבוק, כיתוב לאינסטגרם, ריל (טקסטים למסך + כיתוב).
+
+- פלט מובנה (JSON schema), כך שהתשובה תמיד JSON תקין עם השדות הנכונים.
+- כללי האמת נבדקים גם בקוד (ביטויים אסורים, מחיר, האשטגים, אורך הריל).
+  טיוטה שנכשלה נכתבת מחדש פעם אחת; אם שוב נכשלה - נשלחת עם סימון אזהרה.
+- הקישור/ההפניה לביו וגילוי הנאות מתווספים ע"י הקוד, אף פעם לא ע"י המודל.
+- גיוון: לכל מוצר ביום מבנה פוסט אחר, וביטויים חוזרים מוגבלים לפעם אחת ביום.
+- המפתח מועבר ישירות ל-Anthropic(api_key=...). לא משתמשים במשתני הסביבה
+  הסטנדרטיים של ה-SDK, כדי לא להתנגש בהתחברות של Claude Code.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from dataclasses import dataclass, field
+
+from src.content.fx import to_ils
+from src.core.models import Product
+
+log = logging.getLogger(__name__)
+
+DEFAULT_MODEL = "claude-opus-5-5"
+MAX_TOKENS = 16000
+# fallback בצד השרת: אם המודל מסרב (סיווג בטיחות), השרת מריץ את אותה בקשה על מודל גיבוי
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
+
+DISCLOSURE = ("גילוי נאות: הקישור הוא קישור שותפים. אם תקנו דרכו נקבל עמלה קטנה, "
+              "בלי תוספת מחיר עבורכם. נועה היא דמות AI.")
+
+# ביטויים שאסור שיופיעו: טענה לשימוש אישי במוצר, או ציטוט/תיאור של ביקורות.
+# בדיקה כמחרוזת (לא מילה שלמה), כך ש"קניתי" תופס גם "שקניתי" ו"וקניתי".
+BANNED_PHRASES = [
+    # שימוש אישי
+    "קניתי", "ניסיתי", "הזמנתי", "השתמשתי", "קיבלתי את", "הגיע אליי", "הגיע אלי",
+    "אצלי במטבח", "אצלי בבית", "יש לי את", "יש לי כזה", "אני משתמשת", "אני משתמש",
+    "בדקתי בעצמי", "מניסיון אישי", "מהניסיון שלי", "החזקתי",
+    # ביקורות
+    "בביקורות", "ביקורות כותבים", "הביקורות אומרות", "לקוחות כותבים", "לקוחות אומרים",
+    "קונים כותבים", "קונים אומרים", "מישהי כתבה", "מישהו כתב", "כתבו בביקורת",
+    "reviews say", "customers say",
+]
+
+# מבני פוסט (התיאור המלא ב-prompts/noa.md). כל מוצר ביום מקבל מבנה אחר.
+POST_STRUCTURES = ["question", "story", "three_reasons", "price_compare", "surprising_fact"]
+
+# ביטויים שמותרים לכל היותר פעם אחת בכל הטיוטות של יום אחד
+LIMITED_PHRASES = ["נתקלתי", "מה תפס אותי", "שווה הצצה"]
+
+# סכמת הפלט המובנה. מגבלות כמותיות (מספר האשטגים, שניות) נבדקות בקוד.
+OUTPUT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "facebook_post": {"type": "string"},
+        "instagram_caption": {"type": "string"},
+        "instagram_hashtags": {"type": "array", "items": {"type": "string"}},
+        "reel_caption": {"type": "string"},
+        "reel_scenes": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "start_sec": {"type": "integer"},
+                    "end_sec": {"type": "integer"},
+                    "on_screen_text": {"type": "string"},
+                    "media": {"type": "string"},  # "video" או "image_N" מתוך available_media
+                },
+                "required": ["start_sec", "end_sec", "on_screen_text", "media"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["facebook_post", "instagram_caption", "instagram_hashtags", "reel_caption",
+                 "reel_scenes"],
+    "additionalProperties": False,
+}
+
+# סכום בש"ח בטקסט: ₪25 / 25₪ / 25 ש"ח / 25 שקלים
+_SHEKEL = re.compile(r'₪\s?(\d[\d,]*(?:\.\d+)?)|(\d[\d,]*(?:\.\d+)?)\s?(?:₪|ש"ח|ש״ח|שקלים|שקל)')
+_HEBREW = re.compile(r"[֐-׿]")
+_LATIN = re.compile(r"[A-Za-z]")
+
+
+class ContentError(RuntimeError):
+    """המודל לא החזיר טיוטה שמישה (סירוב, קטיעה, JSON לא תקין)."""
+
+
+@dataclass
+class Draft:
+    product: Product
+    price_ils: int
+    facebook_post: str
+    instagram_caption: str
+    reel_script: str                      # טקסטים למסך לפי סצנות + איזה חומר להציג
+    reel_caption: str                     # כיתוב לריל: טקסט + ביו + האשטגים + גילוי נאות
+    scenes: list[dict] = field(default_factory=list)   # הסצנות הגולמיות, לרינדור הווידאו
+    structure: str = ""                   # מבנה הפוסט שנבחר
+    warnings: list[str] = field(default_factory=list)  # כללים שלא עמדו בהם גם אחרי ניסיון חוזר
+    video_path: str = ""                  # הריל המרונדר (אם נוצר)
+
+    def to_dict(self) -> dict:
+        p = self.product
+        return {
+            "source": p.source, "id": p.id, "title": p.title, "category": p.category,
+            "price_usd": p.price, "price_ils": self.price_ils, "orders": p.orders,
+            "positive_rate": p.positive_rate, "image_url": p.image_url,
+            "affiliate_url": p.affiliate_url or p.product_url,
+            "facebook_post": self.facebook_post,
+            "instagram_caption": self.instagram_caption,
+            "post_structure": self.structure,
+            "reel_script": self.reel_script,
+            "reel_caption": self.reel_caption,
+            "reel_scenes": self.scenes,
+            "video_path": self.video_path,
+            "warnings": self.warnings,
+        }
+
+
+def make_client(api_key: str):
+    """לקוח Anthropic עם המפתח שהועבר. בלי מפתח - שגיאה, ולא נפילה לפרטי התחברות אחרים."""
+    if not api_key:
+        raise ContentError("חסר מפתח ל-Claude API (NOA_ANTHROPIC_KEY ב-.env או anthropic_api_key ב-add-on)")
+    import anthropic  # ייבוא כאן, כדי שהאיתור יעבוד גם בלי החבילה
+    return anthropic.Anthropic(api_key=api_key)
+
+
+def price_text(price_ils: int) -> str:
+    return f"₪{price_ils}"
+
+
+def available_media(product: Product) -> list[str]:
+    """החומרים שאפשר להציג בריל: video (אם יש סרטון) ו-image_1..image_N.
+
+    מוצר בלי שום חומר מקבל image_1, שמרונדר כרקע גיבוי.
+    """
+    media = ["video"] if product.video_url else []
+    media += [f"image_{i}" for i in range(1, len(product.media_images()) + 1)]
+    return media or ["image_1"]
+
+
+def product_payload(product: Product, price_ils: int) -> dict:
+    """רק עובדות אמיתיות שהמודל רשאי להשתמש בהן."""
+    return {
+        "title": product.title,
+        "category": product.category,
+        "price_text": price_text(price_ils),
+        "orders_last_30_days": product.orders,
+        "positive_feedback_percent": product.positive_rate,
+        "available_media": available_media(product),
+    }
+
+
+def user_message(product: Product, price_ils: int, problems: list[str] | None = None,
+                 structure: str = "", avoid_phrases: list[str] | None = None) -> str:
+    text = ("נתוני המוצר (רק אלה מותרים לשימוש):\n"
+            + json.dumps(product_payload(product, price_ils), ensure_ascii=False, indent=2))
+    if structure:
+        text += f"\n\nמבנה הפוסט לפייסבוק: {structure} (לפי הפירוט בהנחיות)."
+    if avoid_phrases:
+        text += ("\n\nהביטויים האלה כבר הופיעו היום בטיוטות אחרות, אל תשתמשי בהם: "
+                 + ", ".join(f'"{p}"' for p in avoid_phrases))
+    if problems:
+        text += ("\n\nבטיוטה הקודמת למוצר הזה היו הבעיות הבאות. כתבי מחדש ותקני את כולן:\n- "
+                 + "\n- ".join(problems))
+    return text
+
+
+# ---------- בדיקות ----------
+
+def _amounts(text: str) -> list[str]:
+    return [(a or b).replace(",", "") for a, b in _SHEKEL.findall(text)]
+
+
+def phrases_used(data: dict, phrases: list[str] = LIMITED_PHRASES) -> list[str]:
+    """אילו ביטויים מוגבלים מופיעים בטיוטה (בכל הטקסטים שלה)."""
+    text = _all_text(data)
+    return [p for p in phrases if p in text]
+
+
+def _all_text(data: dict) -> str:
+    scenes = " ".join(s.get("on_screen_text", "") for s in data.get("reel_scenes") or [])
+    return " ".join([data.get("facebook_post", ""), data.get("instagram_caption", ""),
+                     data.get("reel_caption", ""), scenes])
+
+
+def validate(data: dict, price_ils: int, cfg: dict, media: list[str] | None = None,
+             used_today: list[str] | None = None) -> list[str]:
+    """מחזיר רשימת בעיות (ריקה = הטיוטה עומדת בכללים).
+
+    media = החומרים הזמינים לריל; used_today = ביטויים מוגבלים שכבר הופיעו היום.
+    """
+    problems: list[str] = []
+    scenes = data.get("reel_scenes") or []
+    reel_text = " ".join(s.get("on_screen_text", "") for s in scenes)
+    texts = {"facebook_post": data.get("facebook_post", ""),
+             "instagram_caption": data.get("instagram_caption", ""),
+             "reel_caption": data.get("reel_caption", ""),
+             "reel_scenes": reel_text}
+
+    for name, text in texts.items():
+        lowered = text.lower()
+        for phrase in BANNED_PHRASES:
+            if phrase.lower() in lowered:
+                problems.append(f'{name}: ביטוי אסור "{phrase}"')
+        for amount in _amounts(text):
+            if amount not in (str(price_ils), f"{price_ils}.0", f"{price_ils}.00"):
+                problems.append(f"{name}: מחיר {amount} ש\"ח שונה מהמחיר שנמסר ({price_text(price_ils)})")
+    for name in ("facebook_post", "instagram_caption"):
+        if str(price_ils) not in _amounts(texts[name]):
+            problems.append(f"{name}: חסר המחיר {price_text(price_ils)}")
+
+    tags = data.get("instagram_hashtags") or []
+    low, high = int(cfg.get("hashtags_min", 10)), int(cfg.get("hashtags_max", 15))
+    if not low <= len(tags) <= high:
+        problems.append(f"instagram_hashtags: {len(tags)} האשטגים, צריך {low}-{high}")
+    bad = [t for t in tags if not t.startswith("#") or " " in t.strip() or len(t.strip()) < 2]
+    if bad:
+        problems.append(f"instagram_hashtags: האשטגים לא תקינים {bad}")
+    if not any(_HEBREW.search(t) for t in tags) or not any(_LATIN.search(t) for t in tags):
+        problems.append("instagram_hashtags: צריך גם עברית וגם אנגלית")
+
+    # גיוון: כל ביטוי מוגבל לכל היותר פעם אחת ביום (כולל הטיוטות הקודמות של היום)
+    all_text = _all_text(data)
+    for phrase in cfg.get("limited_phrases", LIMITED_PHRASES):
+        count = all_text.count(phrase)
+        if phrase in (used_today or []) and count:
+            problems.append(f'"{phrase}" כבר הופיע היום בטיוטה אחרת')
+        elif count > 1:
+            problems.append(f'"{phrase}" מופיע {count} פעמים, מותר פעם אחת ביום')
+
+    problems += _validate_reel(scenes, cfg)
+    if media is not None:
+        bad_media = sorted({s.get("media") for s in scenes} - set(media))
+        if bad_media:
+            problems.append(f"reel_scenes: חומר לא קיים {bad_media}, זמינים: {media}")
+    return problems
+
+
+def _validate_reel(scenes: list[dict], cfg: dict) -> list[str]:
+    if not scenes:
+        return ["reel_scenes: אין סצנות"]
+    problems = []
+    if scenes[0]["start_sec"] != 0 or scenes[0]["end_sec"] > 2:
+        problems.append("reel_scenes: ה-hook צריך להתחיל ב-0 ולהיגמר עד שנייה 2")
+    for prev, cur in zip(scenes, scenes[1:]):
+        if cur["start_sec"] != prev["end_sec"]:
+            problems.append(f"reel_scenes: רווח/חפיפה בין {prev['end_sec']} ל-{cur['start_sec']}")
+            break
+    if any(s["end_sec"] <= s["start_sec"] for s in scenes):
+        problems.append("reel_scenes: סצנה באורך 0 או שלילי")
+    low, high = int(cfg.get("reel_min_seconds", 15)), int(cfg.get("reel_max_seconds", 20))
+    total = scenes[-1]["end_sec"]
+    if not low <= total <= high:
+        problems.append(f"reel_scenes: אורך {total} שניות, צריך {low}-{high}")
+    if any(not s.get("on_screen_text", "").strip() for s in scenes):
+        problems.append("reel_scenes: חסר טקסט מסך בסצנה")
+    return problems
+
+
+# ---------- הרכבה ----------
+
+def _media_label(media: str) -> str:
+    return "סרטון המוצר" if media == "video" else media.replace("image_", "תמונה ")
+
+
+def format_reel(scenes: list[dict]) -> str:
+    """טקסטים למסך לפי סצנות, ולכל סצנה איזה חומר מוצג."""
+    return "\n\n".join(f"[{s['start_sec']}-{s['end_sec']} שנ׳] · {_media_label(s['media'])}\n"
+                         f"{s['on_screen_text']}" for s in scenes)
+
+
+def assemble(data: dict, product: Product, price_ils: int, warnings: list[str],
+             disclosure: str = DISCLOSURE, structure: str = "") -> Draft:
+    """הטקסטים הסופיים: גוף מהמודל + קישור/ביו + גילוי נאות (תמיד בסוף).
+
+    reel_script הוא טקסטים למסך בלבד (בלי גילוי נאות); הגילוי נמצא ב-reel_caption.
+    """
+    link = product.affiliate_url or product.product_url
+    hashtags = " ".join(t.strip() for t in data["instagram_hashtags"])
+    return Draft(
+        product=product,
+        price_ils=price_ils,
+        facebook_post=f"{data['facebook_post'].strip()}\n\n👈 לפרטים: {link}\n\n{disclosure}",
+        instagram_caption=(f"{data['instagram_caption'].strip()}\n\n🔗 הלינק בביו\n\n"
+                           f"{hashtags}\n\n{disclosure}"),
+        reel_script=format_reel(data["reel_scenes"]),
+        reel_caption=(f"{data['reel_caption'].strip()}\n\n🔗 הלינק בביו\n\n"
+                      f"{hashtags}\n\n{disclosure}"),
+        scenes=data["reel_scenes"],
+        structure=structure,
+        warnings=warnings,
+    )
+
+
+# ---------- קריאה ל-Claude ----------
+
+def _call(client, system_prompt: str, message: str, cfg: dict) -> dict:
+    response = client.beta.messages.create(
+        model=cfg.get("model", DEFAULT_MODEL),
+        max_tokens=MAX_TOKENS,
+        betas=[FALLBACK_BETA],
+        fallbacks="default",
+        system=system_prompt,
+        messages=[{"role": "user", "content": message}],
+        output_config={
+            "effort": cfg.get("effort", "medium"),
+            "format": {"type": "json_schema", "schema": OUTPUT_SCHEMA},
+        },
+    )
+    if response.stop_reason == "refusal":
+        details = getattr(response, "stop_details", None)
+        raise ContentError(f"המודל סירב: {getattr(details, 'category', None)}")
+    if response.stop_reason == "max_tokens":
+        raise ContentError("התשובה נקטעה (max_tokens)")
+    text = next((b.text for b in response.content if b.type == "text"), "")
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ContentError(f"JSON לא תקין מהמודל: {exc}") from exc
+
+
+def write_draft(client, product: Product, usd_to_ils: float, system_prompt: str,
+                cfg: dict, structure: str = "", used_today: list[str] | None = None) -> Draft:
+    """טיוטה למוצר אחד: כתיבה, בדיקה, וניסיון חוזר אחד אם יש בעיות.
+
+    structure = מבנה הפוסט למוצר הזה; used_today = ביטויים מוגבלים שכבר הופיעו היום.
+    """
+    price_ils = to_ils(product.price, usd_to_ils)
+    media = available_media(product)
+    avoid = list(used_today or [])
+    data = _call(client, system_prompt,
+                 user_message(product, price_ils, structure=structure, avoid_phrases=avoid), cfg)
+    problems = validate(data, price_ils, cfg, media, avoid)
+    if problems:
+        log.warning("טיוטה ל-%s לא עמדה בכללים, כותבים מחדש: %s", product.id, "; ".join(problems))
+        data = _call(client, system_prompt,
+                     user_message(product, price_ils, problems, structure, avoid), cfg)
+        problems = validate(data, price_ils, cfg, media, avoid)
+        if problems:
+            log.warning("גם הטיוטה החוזרת ל-%s לא עמדה בכללים: %s", product.id, "; ".join(problems))
+    if not data.get("instagram_hashtags") or not data.get("reel_scenes"):
+        raise ContentError("חסרים האשטגים או סצנות בתשובת המודל")
+    return assemble(data, product, price_ils, problems, cfg.get("disclosure") or DISCLOSURE,
+                    structure)

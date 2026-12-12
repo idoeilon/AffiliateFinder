@@ -284,3 +284,75 @@ def test_generate_link_calls_api_with_ship_to_il():
     assert sent["method"] == "aliexpress.affiliate.link.generate"
     assert sent["ship_to_country"] == "IL"
     assert sent["source_values"] == "https://www.aliexpress.com/item/1.html"
+
+
+def test_parse_product_video_and_small_images():
+    p = parse_product({"product_id": 1, "product_main_image_url": "https://img/main.jpg",
+                       "product_video_url": "https://video/1.mp4",
+                       "product_small_image_urls": {"string": ["https://img/a.jpg", "https://img/b.jpg"]}})
+    assert p.video_url == "https://video/1.mp4"
+    assert p.image_urls == ["https://img/a.jpg", "https://img/b.jpg"]
+    assert parse_product({"product_id": 2, "product_small_image_urls": {"string": "https://img/c.jpg"}}
+                         ).image_urls == ["https://img/c.jpg"]
+
+
+# ---------- ניסיונות חוזרים ----------
+
+class FlakySession:
+    """נכשל ב-errors הראשונים (לפי הסדר), ואז מחזיר את התשובות."""
+
+    def __init__(self, errors, *payloads):
+        self.errors = list(errors)
+        self.payloads = list(payloads)
+        self.calls = []
+
+    def post(self, url, data, timeout):
+        self.calls.append(data)
+        if self.errors:
+            raise self.errors.pop(0)
+        return FakeResponse(self.payloads.pop(0))
+
+
+def flaky_source(session):
+    source = AliExpressSource({"endpoint": "product"}, credentials=CREDS, session=session)
+    source.waits = []
+    source.sleep = source.waits.append
+    return source
+
+
+def test_retries_timeout_then_succeeds_with_growing_waits(caplog):
+    import logging
+    import requests
+    caplog.set_level(logging.INFO)
+    session = FlakySession([requests.ReadTimeout("slow"), requests.ConnectionError("reset")],
+                           product_response(PRODUCT, raw(1)))
+    source = flaky_source(session)
+    assert [p.id for p in source.search_products({"name": "k"}, {})] == ["1"]
+    assert source.waits == [5, 15]
+    assert len(session.calls) == 3
+    assert "ניסיון 1/4" in caplog.text and "ניסיון 2/4" in caplog.text and "הצליח בניסיון 3/4" in caplog.text
+
+
+def test_gives_up_after_three_retries():
+    import requests
+    errors = [requests.ConnectTimeout("t")] * 4
+    source = flaky_source(FlakySession(errors))
+    with pytest.raises(requests.ConnectTimeout):
+        source.search_products({"name": "k"}, {})
+    assert source.waits == [5, 15, 30]
+
+
+def test_api_error_is_not_retried():
+    session = FlakySession([], {"error_response": {"code": "InvalidApiKey", "msg": "bad key"}})
+    source = flaky_source(session)
+    with pytest.raises(AliExpressError):
+        source.search_products({"name": "k"}, {})
+    assert source.waits == [] and len(session.calls) == 1
+
+
+def test_each_retry_is_freshly_signed():
+    import requests
+    session = FlakySession([requests.ReadTimeout("slow")], product_response(PRODUCT, raw(1)))
+    flaky_source(session).search_products({"name": "k"}, {})
+    for sent in session.calls:
+        assert sent["sign"] == sign_params(sent, "secret", "sha256")

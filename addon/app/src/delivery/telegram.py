@@ -1,0 +1,117 @@
+"""שליחת טיוטות לטלגרם (צ'אט פרטי): תמונה, כל טקסט בבלוק נפרד להעתקה, והריל כסרטון.
+
+בלוק <pre> בטלגרם = לחיצה אחת מעתיקה את כל הטקסט.
+מגבלות טלגרם: כיתוב לתמונה עד 1024 תווים, הודעה עד 4096.
+"""
+
+from __future__ import annotations
+
+import html
+import logging
+from pathlib import Path
+
+import requests
+
+from src.content.writer import Draft
+
+log = logging.getLogger(__name__)
+
+API = "https://api.telegram.org/bot{token}/{method}"
+CAPTION_LIMIT = 1024
+MESSAGE_LIMIT = 4096
+# מקום לכותרת ולתגיות ה-HTML מסביב לבלוק, והגנה מפני escape שמאריך את הטקסט
+CHUNK = 3500
+
+
+class TelegramError(RuntimeError):
+    pass
+
+
+def split_text(text: str, limit: int = CHUNK) -> list[str]:
+    """מפצל טקסט ארוך לחלקים עד limit תווים, בשבירת שורה כשאפשר."""
+    parts: list[str] = []
+    while len(text) > limit:
+        cut = text.rfind("\n", 0, limit)
+        if cut <= 0:
+            cut = limit
+        parts.append(text[:cut])
+        text = text[cut:].lstrip("\n")
+    parts.append(text)
+    return parts
+
+
+class TelegramSender:
+    def __init__(self, token: str, chat_id: str, session=None, timeout: float = 30):
+        if not token or not chat_id:
+            raise TelegramError("חסרים telegram_bot_token / telegram_chat_id")
+        self.token = token
+        self.chat_id = str(chat_id)
+        self.session = session or requests.Session()
+        self.timeout = timeout
+
+    def _call(self, method: str, payload: dict, files: dict | None = None) -> dict:
+        kwargs = {"files": files} if files else {}
+        resp = self.session.post(API.format(token=self.token, method=method),
+                                 data=payload, timeout=self.timeout, **kwargs)
+        try:
+            data = resp.json()
+        except ValueError:
+            raise TelegramError(f"{method}: תשובה לא תקינה (HTTP {resp.status_code})")
+        if not data.get("ok"):
+            raise TelegramError(f"{method}: {data.get('description', 'שגיאה לא ידועה')}")
+        return data
+
+    def send_text(self, text: str) -> None:
+        """הודעה רגילה (HTML). text כבר בפורמט HTML."""
+        self._call("sendMessage", {"chat_id": self.chat_id, "text": text,
+                                   "parse_mode": "HTML", "disable_web_page_preview": "true"})
+
+    def send_block(self, title: str, text: str) -> None:
+        """כותרת + טקסט בבלוק <pre> להעתקה. טקסט ארוך מפוצל לכמה הודעות."""
+        parts = split_text(text)
+        for i, part in enumerate(parts, start=1):
+            label = title if len(parts) == 1 else f"{title} ({i}/{len(parts)})"
+            self.send_text(f"<b>{html.escape(label)}</b>\n<pre>{html.escape(part)}</pre>")
+
+    def send_video(self, path: str | Path, caption: str) -> None:
+        """מעלה סרטון (עד 50MB לבוט). הכיתוב כטקסט רגיל, בלי HTML."""
+        with open(path, "rb") as f:
+            self._call("sendVideo", {"chat_id": self.chat_id, "caption": caption[:CAPTION_LIMIT],
+                                     "supports_streaming": "true", "width": "1080", "height": "1920"},
+                       files={"video": (Path(path).name, f, "video/mp4")})
+
+    def send_draft(self, draft: Draft, index: int, total: int) -> None:
+        p = draft.product
+        link = p.affiliate_url or p.product_url
+        caption = (f"<b>{index}/{total} · {html.escape(p.title[:200])}</b>\n"
+                   f"₪{draft.price_ils} · {p.orders:,} הזמנות · "
+                   f"{p.positive_rate if p.positive_rate is not None else '-'}% פידבק חיובי\n"
+                   f"קטגוריה: {html.escape(p.category)}\n{html.escape(link)}")
+        if len(caption) > CAPTION_LIMIT:  # לא חותכים HTML באמצע: כיתוב מינימלי
+            caption = f"<b>{index}/{total}</b> ₪{draft.price_ils}\n{html.escape(link[:900])}"
+        try:
+            if not p.image_url:
+                raise TelegramError("אין תמונה")
+            self._call("sendPhoto", {"chat_id": self.chat_id, "photo": p.image_url,
+                                     "caption": caption, "parse_mode": "HTML"})
+        except TelegramError as exc:
+            # תמונה שטלגרם לא הצליח למשוך: שולחים את אותו מידע כהודעה רגילה
+            log.warning("שליחת תמונה נכשלה (%s), שולחים בלי תמונה", exc)
+            self.send_text(caption)
+        if draft.warnings:
+            self.send_text("⚠️ <b>לבדוק לפני פרסום</b> (הטיוטה לא עמדה בכללים):\n"
+                           + html.escape("\n".join(draft.warnings)[:3000]))
+        self.send_block("📘 פייסבוק", draft.facebook_post)
+        self.send_block("📸 אינסטגרם", draft.instagram_caption)
+        sent_video = False
+        if draft.video_path:
+            try:
+                self.send_video(draft.video_path, draft.reel_caption)
+                sent_video = True
+            except (TelegramError, OSError) as exc:
+                log.warning("שליחת הריל נכשלה (%s), שולחים טקסטים בלבד", exc)
+        if not sent_video or len(draft.reel_caption) > CAPTION_LIMIT:
+            # בלי סרטון (או כיתוב ארוך מדי לסרטון): הכיתוב והתסריט כבלוקים להעתקה
+            self.send_block("🎬 כיתוב לריל", draft.reel_caption)
+        if not sent_video:
+            self.send_block("🎞️ טקסטים למסך (הריל לא נוצר)", draft.reel_script)

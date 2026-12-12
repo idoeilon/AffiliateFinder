@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import csv
+import json
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from src.core.models import Product
@@ -13,6 +14,7 @@ PRODUCT_COLUMNS = [
     "source", "id", "title", "price", "currency", "orders", "rating",
     "positive_rate", "commission_rate", "image_url", "product_url",
     "affiliate_url", "category", "commission_verified", "est_commission_per_sale", "score",
+    "video_url", "image_urls",
 ]
 
 SCHEMA = """
@@ -95,3 +97,67 @@ def save_csv(products: list[Product], output_dir: Path, run_at: str) -> Path:
             for rank, p in enumerate(products, start=1):
                 writer.writerow({"rank": rank, **p.to_dict()})
     return dated
+
+
+# ---------- מחולל התוכן: הטופ האחרון וטבלת posts ----------
+
+POSTS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS posts (
+    source TEXT NOT NULL,
+    product_id TEXT NOT NULL,
+    posted_at TEXT NOT NULL,     -- ISO, זמן מקומי
+    channel TEXT                 -- לאן נשלח (כרגע: telegram)
+);
+"""
+
+PRODUCT_FIELDS = [
+    "source", "id", "title", "price", "currency", "orders", "rating", "commission_rate",
+    "image_url", "product_url", "affiliate_url", "category", "positive_rate", "commission_verified",
+    "video_url", "image_urls",
+]
+
+
+def load_latest_top(db_path: Path) -> list[Product]:
+    """המוצרים של הריצה האחרונה שנשמרה, לפי הדירוג שלה. DB חסר = רשימה ריקה."""
+    if not db_path.exists():
+        return []
+    with sqlite3.connect(db_path) as conn:
+        run_at = conn.execute("SELECT MAX(run_at) FROM snapshots").fetchone()[0]
+        if run_at is None:
+            return []
+        cols = ", ".join(f"p.{c}" for c in PRODUCT_FIELDS)
+        rows = conn.execute(
+            f"SELECT {cols} FROM snapshots s JOIN products p ON p.source = s.source AND p.id = s.id "
+            "WHERE s.run_at = ? ORDER BY s.rank", (run_at,)).fetchall()
+    products = []
+    for row in rows:
+        data = dict(zip(PRODUCT_FIELDS, row))
+        data["commission_verified"] = bool(data["commission_verified"])
+        data["video_url"] = data["video_url"] or ""
+        try:
+            data["image_urls"] = json.loads(data["image_urls"] or "[]")
+        except (TypeError, ValueError):
+            data["image_urls"] = []
+        products.append(Product(**data))
+    return products
+
+
+def recently_posted(db_path: Path, days: int, now: datetime) -> set[tuple[str, str]]:
+    """(source, product_id) של מוצרים שפורסמו ב-days הימים האחרונים."""
+    if not db_path.exists():
+        return set()
+    since = (now - timedelta(days=days)).isoformat()
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(POSTS_SCHEMA)
+        rows = conn.execute("SELECT source, product_id FROM posts WHERE posted_at >= ?", (since,))
+        return {(source, pid) for source, pid in rows}
+
+
+def record_posts(db_path: Path, products: list[Product], posted_at: datetime,
+                 channel: str = "telegram") -> None:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(POSTS_SCHEMA)
+        conn.executemany(
+            "INSERT INTO posts VALUES (?, ?, ?, ?)",
+            [(p.source, p.id, posted_at.isoformat(timespec="seconds"), channel) for p in products])

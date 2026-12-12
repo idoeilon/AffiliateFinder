@@ -6,11 +6,14 @@
   python main.py --source aliexpress       # מקור אחד בלבד
   python main.py --list-categories         # קטגוריות AliExpress (לעדכון config)
   python main.py --schedule                # מצב add-on: ריצה יומית לפי options
+  python main.py --content                 # תוכן מהטופ האחרון ב-DB, שליחה לטלגרם
+  python main.py --content --dry-run       # טיוטות ממקור הדמה, מודפסות, בלי שליחה
 """
 
 from __future__ import annotations
 
 import argparse
+import html
 import logging
 import sys
 from pathlib import Path
@@ -18,7 +21,10 @@ from pathlib import Path
 from src.core.models import Product
 from src.core.pipeline import RunResult, run_pipeline
 from src.core.scheduler import run_daily
-from src.core.settings import get_credentials, load_config, load_dotenv, load_ha_options
+from src.core.settings import (
+    get_content_credentials, get_credentials, load_config, load_dotenv, load_ha_options,
+)
+from src.core.storage import load_latest_top
 from src.sources import SOURCE_REGISTRY
 from src.sources.aliexpress import AliExpressSource
 from src.sources.base import AffiliateSource
@@ -65,6 +71,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--top", type=int, default=5, help="כמה מוצרים להציג בסוף")
     parser.add_argument("--schedule", action="store_true", help="מצב add-on: ריצה יומית")
     parser.add_argument("--list-categories", action="store_true")
+    parser.add_argument("--content", action="store_true",
+                        help="מחולל התוכן (עם --dry-run: מה-mock, בלי שליחה)")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
@@ -104,11 +112,26 @@ def main(argv: list[str] | None = None) -> int:
         sources = build_sources(names, config)
         return run_pipeline(sources, config, output_dir, top_n)
 
+    db_path = output_dir / "affiliate_finder.db"
+
+    if args.content:
+        return content_command(args.dry_run, job, config, db_path, output_dir)
+
     if args.schedule:
         options = load_ha_options()
+        content_enabled = bool(options.get("content_enabled", False))
+        log.info("מחולל התוכן: %s", "פעיל" if content_enabled else "כבוי (content_enabled)")
+
+        def daily_job() -> RunResult:
+            result = job()
+            # התוכן רץ מיד אחרי האיתור, ורק אם נכתב פלט טרי
+            if content_enabled and result.saved:
+                run_content_safely(result.products, config, db_path, output_dir)
+            return result
+
         run_daily(
             options.get("run_time", "06:00"),
-            job,
+            daily_job,
             run_on_start=bool(options.get("run_on_start", False)),
         )
         return 0
@@ -124,6 +147,46 @@ def main(argv: list[str] | None = None) -> int:
         print("=" * 70)
         return 1
     print(f"Output: {output_dir.resolve()}")
+    return 0
+
+
+def run_content_safely(products: list[Product], config: dict, db_path: Path,
+                       output_dir: Path) -> None:
+    """מצב add-on: כשל בתוכן לא מפיל את המתזמן, ומנסים לדווח עליו בטלגרם."""
+    from src.content.runner import run_content
+    from src.delivery.telegram import TelegramSender
+
+    credentials = get_content_credentials()
+    try:
+        run_content(products, config, db_path, output_dir, credentials, send=True)
+    except Exception as exc:
+        log.exception("מחולל התוכן נכשל")
+        try:
+            TelegramSender(credentials.get("telegram_bot_token", ""),
+                           credentials.get("telegram_chat_id", "")).send_text(
+                f"❌ מחולל התוכן נכשל: {html.escape(str(exc))[:3000]}")
+        except Exception:
+            log.exception("גם הדיווח לטלגרם נכשל")
+
+
+def content_command(dry_run: bool, job, config: dict, db_path: Path, output_dir: Path) -> int:
+    """--content: מהטופ האחרון ב-DB ושליחה. עם --dry-run: מריץ את ה-mock ומדפיס בלבד."""
+    from src.content.runner import print_drafts, run_content
+
+    if dry_run:
+        result = job()  # מקור הדמה, ל-output/dry-run
+        products = result.products
+    else:
+        products = load_latest_top(db_path)
+    if not products:
+        log.error("אין מוצרים לתוכן (%s). צריך קודם ריצת איתור.", db_path)
+        return 1
+    drafts = run_content(products, config, db_path, output_dir, get_content_credentials(),
+                         send=not dry_run)
+    if dry_run:
+        print_drafts(drafts)
+    elif drafts:
+        print(f"נשלחו {len(drafts)} טיוטות לטלגרם")
     return 0
 
 

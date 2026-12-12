@@ -45,6 +45,8 @@ DEFAULTS = {
     "fallback_min_results": 20,  # פחות מזה מ-hotproduct -> משלימים מ-product.query
     "sort": "LAST_VOLUME_DESC",
     "timeout": 20,
+    # ניסיונות חוזרים ב-timeout / שגיאת רשת: המתנה לפני כל ניסיון חוזר (שניות)
+    "retry_delays": [5, 15, 30],
 }
 
 ENDPOINT_METHODS = {
@@ -130,7 +132,16 @@ def parse_product(raw: dict, category: str = "") -> Product:
         affiliate_url=raw.get("promotion_link", "") or "",
         category=category,
         positive_rate=_to_float(raw.get("evaluate_rate")),
+        video_url=raw.get("product_video_url", "") or "",
+        image_urls=_image_list(raw.get("product_small_image_urls")),
     )
+
+
+def _image_list(value) -> list[str]:
+    """product_small_image_urls מגיע כ-{"string": [...]} או כרשימה."""
+    if isinstance(value, dict):
+        value = value.get("string")
+    return [str(url) for url in _as_list(value) if url]
 
 
 # ---------- המקור ----------
@@ -159,23 +170,46 @@ class AliExpressSource(AffiliateSource):
         self.sign_method = self.opts["sign_method"]
         self.session = session or requests.Session()
         self._hotproduct_denied = False
+        self.sleep = time.sleep  # מוחלף בבדיקות
 
     # ----- קריאה בסיסית ל-API -----
 
     def _request(self, method: str, params: dict, sign_method: str) -> dict:
-        all_params = {
-            "app_key": self.app_key,
-            "method": method,
-            "timestamp": str(int(time.time() * 1000)),
-            "sign_method": sign_method,
-            "format": "json",
-            "v": "2.0",
-            **{k: str(v) for k, v in params.items() if v is not None and v != ""},
-        }
-        all_params["sign"] = sign_params(all_params, self.app_secret, sign_method)
-        response = self.session.post(API_URL, data=all_params, timeout=self.opts["timeout"])
-        response.raise_for_status()
-        return response.json()
+        """קריאה אחת ל-API, עם ניסיונות חוזרים ב-timeout או בשגיאת רשת.
+
+        המתנה הולכת וגדלה (retry_delays, ברירת מחדל 5, 15, 30 שניות) ולוג לכל ניסיון.
+        שגיאות API (תשובה תקינה עם error_response) ו-HTTP 4xx/5xx לא חוזרות כאן.
+        """
+        delays = [float(d) for d in self.opts["retry_delays"]]
+        attempts = len(delays) + 1
+        for attempt in range(1, attempts + 1):
+            # חתימה וחותמת זמן חדשות בכל ניסיון (חותמת ישנה עלולה להידחות)
+            all_params = {
+                "app_key": self.app_key,
+                "method": method,
+                "timestamp": str(int(time.time() * 1000)),
+                "sign_method": sign_method,
+                "format": "json",
+                "v": "2.0",
+                **{k: str(v) for k, v in params.items() if v is not None and v != ""},
+            }
+            all_params["sign"] = sign_params(all_params, self.app_secret, sign_method)
+            try:
+                response = self.session.post(API_URL, data=all_params, timeout=self.opts["timeout"])
+            except (requests.Timeout, requests.ConnectionError) as exc:
+                if attempt == attempts:
+                    log.error("AliExpress %s נכשל בכל %d הניסיונות: %s", method, attempts, exc)
+                    raise
+                delay = delays[attempt - 1]
+                log.warning("AliExpress %s: ניסיון %d/%d נכשל (%s: %s). מנסים שוב בעוד %g שניות",
+                            method, attempt, attempts, type(exc).__name__, exc, delay)
+                self.sleep(delay)
+                continue
+            if attempt > 1:
+                log.info("AliExpress %s: הצליח בניסיון %d/%d", method, attempt, attempts)
+            response.raise_for_status()
+            return response.json()
+        raise AssertionError("לא אמור להגיע לכאן")
 
     def call(self, method: str, params: dict) -> dict:
         """קורא ל-API ומחזיר את ה-result. מנסה md5 אם sha256 נדחה בשגיאת חתימה."""
