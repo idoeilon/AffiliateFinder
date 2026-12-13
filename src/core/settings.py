@@ -55,6 +55,7 @@ CONTENT_CREDENTIAL_KEYS = {
     "anthropic_api_key": "NOA_ANTHROPIC_KEY",
     "telegram_bot_token": "TELEGRAM_BOT_TOKEN",
     "telegram_chat_id": "TELEGRAM_CHAT_ID",
+    "elevenlabs_api_key": "ELEVENLABS_API_KEY",   # קריינות (שלב 4a)
 }
 
 

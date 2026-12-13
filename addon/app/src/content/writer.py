@@ -18,7 +18,9 @@ import time
 from dataclasses import dataclass, field
 
 from src.content.fx import to_ils
-from src.content.text import clean_screen_text, orders_number, orders_text
+from src.content.text import (
+    clean_screen_text, orders_number, orders_spoken, orders_text, price_spoken,
+)
 from src.core.models import Product
 
 log = logging.getLogger(__name__)
@@ -107,6 +109,7 @@ OUTPUT_SCHEMA = {
         "instagram_caption": {"type": "string"},
         "instagram_hashtags": {"type": "array", "items": {"type": "string"}},
         "reel_caption": {"type": "string"},
+        "voiceover": {"type": "string"},  # קריינות הריל בקול של נועה, מספרים במילים
         "reel_scenes": {
             "type": "array",
             "items": {
@@ -123,7 +126,7 @@ OUTPUT_SCHEMA = {
         },
     },
     "required": ["short_name", "facebook_post", "instagram_caption", "instagram_hashtags",
-                 "reel_caption", "reel_scenes"],
+                 "reel_caption", "voiceover", "reel_scenes"],
     "additionalProperties": False,
 }
 
@@ -140,6 +143,9 @@ FB_LINK_NOTE = "הלינק בתגובה הראשונה 👇"
 # מונח באנגלית בסוגריים, כמו "מנגנון טחינה קוני (burr)" - נשמע כמו תרגום
 _ENGLISH_IN_PARENS = re.compile(r"\(\s*[A-Za-z][A-Za-z0-9 .'/\-]*\)")
 _URL = re.compile(r"https?://|www\.|\.com\b|s\.click", re.IGNORECASE)
+# קריינות: מילים בלבד (מנוע הקול קורא ספרות וסמלים לא תמיד נכון)
+_DIGIT_OR_SYMBOL = re.compile(r"[0-9₪%+#@]")
+VOICEOVER_MIN_WORDS, VOICEOVER_MAX_WORDS = 25, 42
 
 
 class ContentError(RuntimeError):
@@ -161,6 +167,9 @@ class Draft:
     warnings: list[str] = field(default_factory=list)  # כללים שלא עמדו בהם גם אחרי ניסיון חוזר
     video_path: str = ""                  # הריל המרונדר (אם נוצר)
     music_track: str = ""                 # קובץ השיר ברקע הריל (למקרה ש-Meta תשתיק/תחסום)
+    voiceover: str = ""                   # טקסט הקריינות (נועה מדברת בריל)
+    voice_path: str = ""                  # קובץ הקריינות (mp3), אם נוצר
+    voice_seconds: float = 0.0            # אורך הדיבור
 
     def to_dict(self) -> dict:
         p = self.product
@@ -179,6 +188,8 @@ class Draft:
             "reel_scenes": self.scenes,
             "video_path": self.video_path,
             "music_track": self.music_track,
+            "voiceover": self.voiceover,
+            "voice_path": self.voice_path,
             "warnings": self.warnings,
         }
 
@@ -253,6 +264,8 @@ def product_payload(product: Product, price_ils: int) -> dict:
         "category": product.category,
         "price_text": price_text(price_ils),
         "orders_text": orders_text(product.orders),  # הניסוח היחיד המותר למספר ההזמנות
+        "price_spoken": price_spoken(price_ils),       # המחיר במילים - לקריינות
+        "orders_spoken": orders_spoken(product.orders),  # ההזמנות במילים - לקריינות
         "positive_feedback_percent": product.positive_rate,
         "available_media": available_media(product),
     }
@@ -288,7 +301,7 @@ def phrases_used(data: dict, phrases: list[str] = LIMITED_PHRASES) -> list[str]:
 def _all_text(data: dict) -> str:
     scenes = " ".join(s.get("on_screen_text", "") for s in data.get("reel_scenes") or [])
     return " ".join([data.get("facebook_post", ""), data.get("instagram_caption", ""),
-                     data.get("reel_caption", ""), scenes])
+                     data.get("reel_caption", ""), scenes, data.get("voiceover", "")])
 
 
 def validate(data: dict, price_ils: int, cfg: dict, media: list[str] | None = None,
@@ -306,7 +319,8 @@ def validate(data: dict, price_ils: int, cfg: dict, media: list[str] | None = No
     texts = {"facebook_post": data.get("facebook_post", ""),
              "instagram_caption": data.get("instagram_caption", ""),
              "reel_caption": data.get("reel_caption", ""),
-             "reel_scenes": reel_text}
+             "reel_scenes": reel_text,
+             "voiceover": data.get("voiceover", "")}
 
     for name, text in texts.items():
         lowered = text.lower()
@@ -317,6 +331,7 @@ def validate(data: dict, price_ils: int, cfg: dict, media: list[str] | None = No
             if amount not in (str(price_ils), f"{price_ils}.0", f"{price_ils}.00"):
                 problems.append(f"{name}: מחיר {amount} ש\"ח שונה מהמחיר שנמסר ({price_text(price_ils)})")
     problems += _validate_short_name(data.get("short_name", ""), title)
+    problems += _validate_voiceover(data.get("voiceover", ""), price_ils, orders, cfg)
     problems += _validate_orders(texts, orders)
     problems += _validate_terms(texts, data.get("instagram_hashtags") or [], title)
     for name, text in texts.items():
@@ -403,6 +418,31 @@ def _validate_short_name(name: str, title: str) -> list[str]:
     return problems
 
 
+def _validate_voiceover(text: str, price_ils: int, orders: int | None, cfg: dict) -> list[str]:
+    """קריינות: באורך של ריל, מילים בלבד, המחיר כמו ב-price_spoken, הזמנות כמו ב-orders_spoken."""
+    words = text.split()
+    if not words:
+        return ["voiceover: חסרה קריינות"]
+    problems = []
+    low = int(cfg.get("voiceover_min_words", VOICEOVER_MIN_WORDS))
+    high = int(cfg.get("voiceover_max_words", VOICEOVER_MAX_WORDS))
+    if not low <= len(words) <= high:
+        problems.append(f"voiceover: {len(words)} מילים, צריך {low}-{high}")
+    if _DIGIT_OR_SYMBOL.search(text):
+        problems.append("voiceover: ספרות או סמלים - לכתוב מספרים במילים (כמו price_spoken)")
+    if _LATIN.search(text):
+        problems.append("voiceover: אותיות באנגלית - הקריינות רק בעברית")
+    from src.content.text import _EMOJI
+    if _EMOJI.search(text):
+        problems.append("voiceover: אימוג'י - הקריינות נקראת בקול")
+    spoken = price_spoken(price_ils)
+    if spoken not in text:
+        problems.append(f'voiceover: המחיר צריך להופיע בדיוק כך: "{spoken}"')
+    if orders is not None and "הזמנות" in text and orders_spoken(orders) not in text:
+        problems.append(f'voiceover: מספר ההזמנות צריך להופיע בדיוק כך: "{orders_spoken(orders)}"')
+    return problems
+
+
 def _validate_orders(texts: dict[str, str], orders: int | None) -> list[str]:
     """מספר ההזמנות רק בפורמט "15,000+ הזמנות בחודש" (מעוגל כלפי מטה)."""
     if orders is None:
@@ -478,6 +518,7 @@ def assemble(data: dict, product: Product, price_ils: int, warnings: list[str],
         reel_caption=(f"{data['reel_caption'].strip()}\n\n🔗 הלינק בביו\n\n"
                       f"{hashtags}\n{disclosure}"),
         scenes=data["reel_scenes"],
+        voiceover=" ".join(str(data.get("voiceover", "")).split()),
         structure=structure,
         warnings=warnings,
     )

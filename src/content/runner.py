@@ -1,4 +1,4 @@
-"""תזמור מחולל התוכן: בחירה → שער → כתיבה → ריל → שמירה → טלגרם → רישום ב-posts."""
+"""תזמור מחולל התוכן: בחירה → שער → כתיבה → קריינות → ריל → שמירה → טלגרם → רישום ב-posts."""
 
 from __future__ import annotations
 
@@ -31,6 +31,7 @@ CONTENT_DEFAULTS = {
     "ffmpeg": "ffmpeg",
     "video_keep_days": 14,
     "music_dir": "assets/music",   # ריק/חסר = ריל בלי אודיו
+    "voice_profile": "noa_he",     # קול ומודל מ-voice.profiles ב-settings.yaml
 }
 
 
@@ -44,6 +45,27 @@ def _phrases_in(draft: Draft, phrases: list[str]) -> list[str]:
     text = " ".join([draft.facebook_post, draft.instagram_caption, draft.reel_caption,
                      draft.reel_script])
     return [p for p in phrases if p in text]
+
+
+def synthesize_voices(drafts: list[Draft], voice, cfg: dict, output_dir: Path, now: datetime) -> None:
+    """קריינות לכל טיוטה. כשל לא עוצר את התוכן: הריל ייצא בלי קול, עם אזהרה בטלגרם."""
+    from src.content.video import cleanup_videos
+    from src.voice import VoiceError
+
+    folder = output_dir / "content" / "voice"
+    for pattern in ("*.mp3", "*.words.json"):
+        cleanup_videos(folder, int(cfg["video_keep_days"]), pattern=pattern)
+    for draft in drafts:
+        if not draft.voiceover:
+            continue
+        out = folder / f"{now.strftime('%Y%m%d_%H%M%S')}_{draft.product.id}.mp3"
+        try:
+            result = voice.synthesize(draft.voiceover, out)
+            result.save_words()
+            draft.voice_path, draft.voice_seconds = str(result.audio_path), result.duration
+        except (VoiceError, OSError) as exc:
+            log.warning("הקריינות נכשלה ל-%s: %s", draft.product.id, exc)
+            draft.warnings.append(f"הקריינות נכשלה, הריל בלי קול: {exc}")
 
 
 def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetime) -> None:
@@ -63,13 +85,25 @@ def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetim
         # כל ריל מתחיל מנקודה אחרת בקטע של 45 שניות (הריל עד 20 שניות)
         offset = float(((now.toordinal() + i) * 7) % 20)
         try:
+            voice = Path(draft.voice_path) if draft.voice_path else None
             draft.video_path = str(render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"],
-                                               music=track, music_offset=offset))
+                                               music=track, music_offset=offset, voice=voice,
+                                               voice_seconds=draft.voice_seconds))
             draft.music_track = track.name if track else ""
             if track:
                 log.info("ריל %s: מוזיקה %s מ-%gs", draft.product.id, track.name, offset)
         except (VideoError, OSError) as exc:
             log.warning("רינדור הריל נכשל ל-%s: %s", draft.product.id, exc)
+
+
+def _build_voice(config: dict, credentials: dict, profile: str):
+    """ספק הקריינות, או None. הגדרה שגויה נרשמת ללוג ולא עוצרת את התוכן."""
+    from src.voice import VoiceError, build_voice
+    try:
+        return build_voice(config, credentials, profile)
+    except VoiceError as exc:
+        log.error("קריינות כבויה: %s", exc)
+        return None
 
 
 def load_prompt(path: str | Path) -> str:
@@ -126,8 +160,11 @@ def send_approval(sender, db_path: Path, draft: Draft, index: int, total: int,
 
 def run_content(products: list[Product], config: dict, db_path: Path, output_dir: Path,
                 credentials: dict, send: bool = True, now: datetime | None = None,
-                client=None, sender=None, fx_session=None) -> list[Draft]:
-    """מריץ את מחולל התוכן על הטופ שהתקבל. send=False = טיוטות בלבד, בלי טלגרם ובלי posts."""
+                client=None, sender=None, fx_session=None, voice=None) -> list[Draft]:
+    """מריץ את מחולל התוכן על הטופ שהתקבל. send=False = טיוטות בלבד, בלי טלגרם ובלי posts.
+
+    voice = ספק קריינות (לבדיקות); בלי - נבנה מ-settings (voice + content.voice_profile).
+    """
     cfg = {**CONTENT_DEFAULTS, **(config.get("content") or {})}
     now = now or datetime.now()
 
@@ -166,6 +203,9 @@ def run_content(products: list[Product], config: dict, db_path: Path, output_dir
             failures.append(f"{product.id}: {exc}")
 
     if drafts and cfg["video_enabled"]:
+        voice = voice or _build_voice(config, credentials, cfg["voice_profile"])
+        if voice:
+            synthesize_voices(drafts, voice, cfg, output_dir, now)
         render_videos(drafts, cfg, output_dir, now)
 
     if drafts:

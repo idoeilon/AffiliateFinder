@@ -7,7 +7,7 @@
 - סצנה ראשונה (hook): טקסט גדול למעלה, בסגנון הבולט של המחיר. סצנה אחרונה: מחיר גדול.
 - safe zone: כל הטקסטים בין 15% ל-70% מגובה הפריים, ו-12% מכל צד
   (מימין יושבים כפתורי הפלטפורמה; משמאל אותו מרווח כדי שהטקסט יישאר ממורכז).
-- בלי אודיו: המוזיקה מתווספת בהעלאה לרשת.
+- אודיו: מוזיקת רקע, וקריינות של נועה (אם יש) - המוזיקה יורדת מתחת לקול (ducking).
 """
 
 from __future__ import annotations
@@ -273,6 +273,13 @@ def _probe_duration(ffprobe: str | None, path: Path) -> float:
         return 0.0
 
 
+# טווח צבע סטנדרטי (limited/tv, bt709): תמונות JPEG נכנסות בטווח "מלא" (yuvj420p),
+# שחלק מהנגנים והטלפונים לא מציגים (שומעים אודיו בלי תמונה)
+TO_TV = "scale=out_range=tv:out_color_matrix=bt709,format=yuv420p"
+COLOR_FLAGS = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709",
+               "-color_trc", "bt709"]
+
+
 def scene_filter(is_image: bool, duration: float, full_frame: bool = False) -> str:
     """רקע מטושטש + המוצר במרכז (+ zoom לתמונות) + שכבת הטקסט.
 
@@ -284,7 +291,7 @@ def scene_filter(is_image: bool, duration: float, full_frame: bool = False) -> s
     if full_frame:
         return (f"[0:v]fps={FPS},scale={W}:{H},setsar=1{zoom}[base];"
                 f"[1:v]format=rgba,fade=in:st=0:d=0.3:alpha=1[txt];"
-                f"[base][txt]overlay=0:0,format=yuv420p[out]")
+                f"[base][txt]overlay=0:0,{TO_TV}[out]")
     return (
         f"[0:v]fps={FPS},split[a][b];"
         # רקע: מקטינים, מטשטשים ומגדילים בחזרה (זול גם על Raspberry Pi)
@@ -293,7 +300,7 @@ def scene_filter(is_image: bool, duration: float, full_frame: bool = False) -> s
         f"[b]scale={W - 80}:{H - 520}:force_original_aspect_ratio=decrease[fg];"
         f"[bg][fg]overlay=(W-w)/2:(H-h)/2-140,setsar=1{zoom}[base];"
         f"[1:v]format=rgba,fade=in:st=0:d=0.3:alpha=1[txt];"
-        f"[base][txt]overlay=0:0,format=yuv420p[out]"
+        f"[base][txt]overlay=0:0,{TO_TV}[out]"
     )
 
 
@@ -317,12 +324,39 @@ def music_filter(offset: float, total: float) -> str:
             f"loudnorm=I=-16:TP=-1.5:LRA=11,aresample=44100[a]")
 
 
+def voice_mix_filter(music_offset: float, total: float, has_music: bool) -> str:
+    """קריינות (קלט 2) + מוזיקה (קלט 1, אם יש) שיורדת מתחת לקול.
+
+    הקול מנורמל ל-14- LUFS; המוזיקה שקטה יותר ונדחסת עוד כשנועה מדברת (sidechain).
+    """
+    voice = "[2:a]loudnorm=I=-14:TP=-1.5:LRA=7,aresample=44100"
+    if not has_music:
+        return f"{voice},apad[a]"
+    fade_out = max(0.0, total - 1.0)
+    return (f"[1:a]atrim=start={music_offset:.2f},asetpts=PTS-STARTPTS,afade=t=in:d=0.3,"
+            f"afade=t=out:st={fade_out:.2f}:d=1,loudnorm=I=-18,volume=0.55,aresample=44100[m];"
+            f"{voice},asplit=2[vo][sc];"
+            f"[m][sc]sidechaincompress=threshold=0.03:ratio=6:attack=15:release=350[md];"
+            f"[md][vo]amix=inputs=2:normalize=0:duration=first,alimiter=limit=0.95[a]")
+
+
+def scene_durations(scenes: list[dict], voice_seconds: float = 0.0) -> list[int]:
+    """שניות לכל סצנה. קריינות ארוכה מהסצנות מאריכה את האחרונה (חצי שנייה אחרי הקול)."""
+    durations = [max(1, int(s["end_sec"]) - int(s["start_sec"])) for s in scenes]
+    missing = voice_seconds + 0.5 - sum(durations)
+    if missing > 0:
+        durations[-1] += int(missing) + (missing % 1 > 0)
+    return durations
+
+
 def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ffmpeg",
                 session=None, preset: str = "veryfast", music: Path | None = None,
-                music_offset: float = 0.0) -> Path:
+                music_offset: float = 0.0, voice: Path | None = None,
+                voice_seconds: float = 0.0) -> Path:
     """מרנדר את הריל של טיוטה אחת. זורק VideoError אם אין ffmpeg או שהרינדור נכשל.
 
-    music = קובץ שיר לרקע (או None = בלי אודיו); music_offset = מאיזו שנייה בשיר להתחיל.
+    music = קובץ שיר לרקע (או None); music_offset = מאיזו שנייה בשיר להתחיל.
+    voice = קובץ הקריינות (או None); voice_seconds = אורך הדיבור.
     """
     ffmpeg_bin = find_tool(ffmpeg)
     ffprobe_bin = shutil.which("ffprobe") or shutil.which(str(Path(ffmpeg_bin).with_name("ffprobe")))
@@ -339,9 +373,9 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
         video_len = _probe_duration(ffprobe_bin, media["video"]) if "video" in media else 0.0
         video_uses = 0
         segments: list[Path] = []
+        durations = scene_durations(scenes, voice_seconds if voice else 0.0)
 
-        for i, (scene, key) in enumerate(zip(scenes, chosen)):
-            duration = max(1, int(scene["end_sec"]) - int(scene["start_sec"]))
+        for i, (scene, key, duration) in enumerate(zip(scenes, chosen, durations)):
             last = i == len(scenes) - 1
             overlay = render_overlay(scene.get("on_screen_text", ""), font_path,
                                      folder / f"text_{i}.png",
@@ -362,15 +396,24 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
                   scene_filter(key != "video", duration, full_frame=source.name == "background.jpg"),
                   "-map", "[out]",
                   "-t", str(duration), "-r", str(FPS), "-an",
-                  "-c:v", "libx264", "-preset", preset, "-crf", "22", "-pix_fmt", "yuv420p",
+                  "-c:v", "libx264", "-preset", preset, "-crf", "22", "-pix_fmt", "yuv420p", *COLOR_FLAGS,
                   str(segment)])
             segments.append(segment)
 
         listing = folder / "segments.txt"
         listing.write_text("".join(f"file '{s.as_posix()}'\n" for s in segments), encoding="utf-8")
         concat = [ffmpeg_bin, "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(listing)]
-        if music:
-            total = float(scenes[-1]["end_sec"])
+        total = float(sum(durations))
+        if voice:
+            # קלט 1 = מוזיקה (או שקט, כדי שהקול יישאר קלט 2)
+            music_input = (["-i", str(music)] if music
+                           else ["-f", "lavfi", "-t", "1", "-i", "anullsrc=r=44100:cl=stereo"])
+            _run([*concat, *music_input, "-i", str(voice),
+                  "-filter_complex", voice_mix_filter(music_offset, total, bool(music)),
+                  "-map", "0:v", "-map", "[a]", "-c:v", "copy",
+                  "-c:a", "aac", "-b:a", "128k", "-ac", "2",
+                  "-t", f"{total:g}", "-movflags", "+faststart", str(out_path)])
+        elif music:
             _run([*concat, "-i", str(music),
                   "-filter_complex", music_filter(music_offset, total),
                   "-map", "0:v", "-map", "[a]", "-c:v", "copy",
@@ -383,13 +426,14 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
     return out_path
 
 
-def cleanup_videos(folder: Path, keep_days: int, now: float | None = None) -> int:
-    """מוחק ריל ישנים, כדי שהדיסק של ה-Pi לא יתמלא. מחזיר כמה נמחקו."""
+def cleanup_videos(folder: Path, keep_days: int, now: float | None = None,
+                   pattern: str = "*.mp4") -> int:
+    """מוחק קבצים ישנים (ריל, קריינות), כדי שהדיסק של ה-Pi לא יתמלא. מחזיר כמה נמחקו."""
     if not folder.exists() or keep_days <= 0:
         return 0
     cutoff = (now or time.time()) - keep_days * 86400
     removed = 0
-    for path in folder.glob("*.mp4"):
+    for path in folder.glob(pattern):
         if path.stat().st_mtime < cutoff:
             path.unlink()
             removed += 1

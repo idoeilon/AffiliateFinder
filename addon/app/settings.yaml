@@ -37,6 +37,24 @@ content:
   # מוזיקת רקע: קטעי MP3 של 45 שניות (CC0, פרטים ב-credits.txt). שיר שונה לכל ריל ביום.
   # השיר של כל ריל נשמר בטבלת drafts (music_track). תיקייה ריקה = בלי אודיו.
   music_dir: assets/music
+  # קריינות: איזה פרופיל קול מ-voice.profiles משמש את החשבון הזה
+  voice_profile: noa_he
+
+voice:
+  # שלב 4a: קריינות AI לריל. המפתח רק ב-.env (ELEVENLABS_API_KEY)
+  # או ב-option של ה-add-on (elevenlabs_api_key). בלי מפתח - ריל בלי קול, כמו קודם.
+  enabled: true
+  provider: elevenlabs
+  # קול ומודל לכל חשבון/שפה (חשבון באנגלית בהמשך = פרופיל נוסף, למשל noa_en)
+  profiles:
+    noa_he:
+      voice_id: s0T0DT6EAPeX57MQpn3I   # Danit - Natural Israeli Hebrew
+      model: eleven_v4_turbo           # חצי מחיר של eleven_v4 (0.5 קרדיט לתו)
+      language_code: he
+      speed: 1.1                       # קצב של ריל
+      stability: 0.4
+      similarity_boost: 0.8
+      style: 0.4
 
 publish:
   # שלב 3: אישור בטלגרם (✅ פרסם / ❌ דלג) ותור פרסום

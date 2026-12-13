@@ -177,3 +177,5 @@ class TelegramSender:
             self.send_block("🎬 כיתוב לריל", draft.reel_caption)
         if not sent_video:
             self.send_block("🎞️ טקסטים למסך (הריל לא נוצר)", draft.reel_script)
+            if draft.voiceover:
+                self.send_block("🎙️ קריינות", draft.voiceover)

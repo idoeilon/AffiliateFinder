@@ -10,6 +10,7 @@ import pytest
 from src.content import fx
 from src.content.runner import run_content
 from src.content.selector import select_for_content
+from src.content.text import price_spoken
 from src.content.writer import (
     DISCLOSURE, ContentError, OUTPUT_SCHEMA, make_client, validate, write_draft,
 )
@@ -47,6 +48,9 @@ def good_data(price: int = 25, orders: str = "15,000+ הזמנות בחודש") 
         "instagram_caption": f"הכיור שלכם יגיד תודה 😅 בערך ₪{price}",
         "instagram_hashtags": list(HASHTAGS),
         "reel_caption": "כיור מסודר בלי מאמץ 😅",
+        "voiceover": ("מכירים את הספוג שנשאר רטוב בכיור כל ערב? יש מתקן קטן שמחזיק אותו "
+                      "יבש ומסודר. נצמד לכיור בשנייה, לא תופס מקום, ונראה טוב. "
+                      f"ורק {price_spoken(price)}. כל הפרטים בלינק."),
         "reel_scenes": [
             {"start_sec": 0, "end_sec": 2, "on_screen_text": "מכירים את זה?", "media": "image_1"},
             {"start_sec": 2, "end_sec": 7, "on_screen_text": "מתקן לספוג", "media": "image_1"},
@@ -324,13 +328,15 @@ def test_telegram_without_video_sends_reel_texts_as_blocks():
     TelegramSender("TOKEN", "123", session=session).send_draft(draft, 1, 1)
     texts = [data.get("text", "") for m, data in session.calls if m == "sendMessage"]
     assert any("כיתוב לריל" in x for x in texts) and any("טקסטים למסך" in x for x in texts)
+    assert any("קריינות" in x and "כל הפרטים בלינק" in x for x in texts)
 
 
 def test_telegram_photo_failure_falls_back_to_text():
     session = FakeTelegramSession(fail_photo=True)
     draft = write_draft(FakeClient(response(good_data())), product(), RATE, PROMPT, CFG)
     TelegramSender("TOKEN", "123", session=session).send_draft(draft, 1, 1)
-    assert [m for m, _ in session.calls] == ["sendPhoto"] + ["sendMessage"] * 6
+    # תמונה→טקסט, פייסבוק, תגובה ראשונה, אינסטגרם, כיתוב לריל, טקסטים למסך, קריינות
+    assert [m for m, _ in session.calls] == ["sendPhoto"] + ["sendMessage"] * 7
 
 
 def test_telegram_warnings_sent_separately():
@@ -603,9 +609,12 @@ def test_render_reel_end_to_end(tmp_path):
                     {"start_sec": 1, "end_sec": 2, "on_screen_text": "הלינק בביו", "media": "image_1"}]
     out = render_reel(draft, tmp_path / "reel.mp4", ROOT / "assets" / "fonts" / "Heebo.ttf")
     probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-                            "stream=width,height:format=duration", "-of", "default=nw=1", str(out)],
+                            "stream=width,height,pix_fmt,color_range:format=duration",
+                            "-of", "default=nw=1", str(out)],
                            capture_output=True, text=True).stdout
     assert "width=1080" in probe and "height=1920" in probe
+    # טווח סטנדרטי: yuvj420p (טווח מלא) לא מוצג בחלק מהנגנים - שומעים אודיו בלי תמונה
+    assert "pix_fmt=yuv420p" in probe and "color_range=tv" in probe
     duration = float(probe.split("duration=")[1].split()[0])
     assert 1.9 <= duration <= 2.2
 

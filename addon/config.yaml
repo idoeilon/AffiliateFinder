@@ -1,5 +1,5 @@
 name: Affiliate Finder
-version: "0.8.1"
+version: "0.9.0"
 slug: affiliate_finder
 description: איתור מוצרים נמכרים מאתרי אפיליאייט ויצירת לינקי שותפים
 arch:
@@ -18,6 +18,7 @@ options:
   run_on_start: false
   content_enabled: false
   anthropic_api_key: ""
+  elevenlabs_api_key: ""
   telegram_bot_token: ""
   telegram_chat_id: ""
   publish_enabled: false
@@ -32,6 +33,7 @@ schema:
   run_on_start: bool
   content_enabled: bool
   anthropic_api_key: password
+  elevenlabs_api_key: password
   telegram_bot_token: password
   telegram_chat_id: str
   publish_enabled: bool
