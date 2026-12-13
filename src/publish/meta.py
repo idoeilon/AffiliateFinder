@@ -4,6 +4,7 @@ Reel לדף נעלה בשלושה שלבים (Reels Publishing API):
   1. POST /{page_id}/video_reels  upload_phase=start   -> video_id + upload_url
   2. POST upload_url (rupload.facebook.com) עם הקובץ
   3. POST /{page_id}/video_reels  upload_phase=finish  video_state=PUBLISHED + הטקסט
+     + is_ai_generated=true (תווית "AI info" של Meta: נועה דמות AI עם קול AI)
 ואז מחכים שהעיבוד והפרסום יסתיימו (GET /{video_id}?fields=status).
 
 אבטחה: הטוקן נשלח רק ב-header (לא ב-URL), ולא נכתב ללוג או להודעות שגיאה.
@@ -24,6 +25,11 @@ log = logging.getLogger(__name__)
 
 GRAPH = "https://graph.facebook.com"
 FACEBOOK = "https://www.facebook.com"
+
+
+# תווית "AI info" של Meta. חובה לפי הכללים שלהם לאודיו/וידאו ריאליסטי שנוצר ב-AI
+# (הקריינות של נועה). באינסטגרם: אותו פרמטר ביצירת ה-media container.
+AI_LABEL = {"is_ai_generated": "true"}
 
 
 class MetaError(RuntimeError):
@@ -118,7 +124,8 @@ class MetaPublisher:
 
         self._request("POST", f"{self.page_id}/video_reels", token,
                       data={"upload_phase": "finish", "video_id": video_id,
-                            "video_state": "PUBLISHED", "description": description})
+                            "video_state": "PUBLISHED", "description": description,
+                            **AI_LABEL})
         self.wait_until_published(video_id, token)
 
         info = self._request("GET", video_id, token, params={"fields": "permalink_url,post_id"})

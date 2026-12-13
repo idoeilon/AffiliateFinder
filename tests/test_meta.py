@@ -78,7 +78,7 @@ def test_publish_facebook_full_flow(video):
                       "comment_error": ""}
     finish = [c for c in graph.calls if c["path"] == "PAGE1/video_reels"][1]["data"]
     assert finish == {"upload_phase": "finish", "video_id": "V1", "video_state": "PUBLISHED",
-                      "description": "טקסט הפוסט"}
+                      "description": "טקסט הפוסט", "is_ai_generated": "true"}  # תווית AI info
     upload = next(c for c in graph.calls if c["path"].startswith("https://rupload"))
     assert upload["headers"]["Authorization"] == f"OAuth {PAGE_TOKEN}"
     assert upload["headers"]["file_size"] == "2048" and upload["data"] == "<file>"

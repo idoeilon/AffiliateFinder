@@ -305,6 +305,8 @@ python main.py --content             # מהטופ האחרון ב-DB, שליחה
 - ב-add-on הפרסום פעיל רק כש-`publish_enabled: true` (ברירת מחדל: כבוי).
 - המזהים (`facebook_page_id`, `instagram_user_id`) ב-`publish` ב-`settings.yaml`;
   `meta_page_id` / `meta_ig_user_id` ב-add-on דורסים אותם (ריק = מה שב-settings).
+- **תווית AI**: כל ריל מתפרסם עם `is_ai_generated=true` (תווית "AI info" של Meta), כי נועה
+  דמות AI ומדברת בקול AI. באינסטגרם - אותו פרמטר ביצירת ה-container, כשייבנה.
 - התגובה הראשונה נכתבת על פוסט הדף (`{page_id}_{post_id}`), ואם נכשל – על אובייקט הווידאו.
 - רשת: העלאה וקריאות Graph מנסות שוב על ניתוק (המתנה 5, 15, 30 שניות); השגיאה בלי ה-URL.
 - בתור ובהודעות השגיאה מוצג שם עברי קצר (`short_name` שנועה כותבת), לא הכותרת באנגלית.
