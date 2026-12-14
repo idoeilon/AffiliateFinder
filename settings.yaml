@@ -145,7 +145,10 @@ accounts:
 tiktok:
   enabled: false
   manual: false
-  privacy_level: SELF_ONLY
+  privacy_level: SELF_ONLY  # בלי interactive בלבד. עם interactive בוחרים בטלגרם לכל סרטון
+  # interactive: לפני כל פרסום נשלחת לטלגרם הודעת הגדרות לפי creator_info: שם החשבון, פרטיות (בלי
+  # ברירת מחדל), תגובות/דואט/סטיץ' (כבויים), תוכן ממותג ושורת ההסכמה. נדרש ל-audit. tiktok_interactive דורס
+  interactive: false
   is_aigc: true            # תווית AI-generated (נועה היא דמות AI)
   brand_content: true      # Branded content (קישורי שותפים). TikTok לא מאפשרת אותו בפרסום פרטי
   hashtags_max: 5

@@ -55,6 +55,7 @@ options:
   prerender_enabled: false
   render_alerts_enabled: false
   self_learning_enabled: false
+  tiktok_interactive: false
 schema:
   app_key: str
   app_secret: password
@@ -98,3 +99,4 @@ schema:
   prerender_enabled: bool
   render_alerts_enabled: bool
   self_learning_enabled: bool
+  tiktok_interactive: bool

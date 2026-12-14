@@ -405,6 +405,7 @@ def feature_states(config: dict) -> dict:
         "avatar": avatar_settings(config, options)["enabled"],
         "tiktok": tiktok_settings(config, options)["enabled"],
         "tiktok_manual": tiktok_settings(config, options)["manual"],
+        "tiktok_interactive": tiktok_settings(config, options)["interactive"],
         "product_links": bool(options.get("product_links_enabled", False)),
         "ha_sensors": bool(options.get("ha_sensors_enabled", False)),
         "seasonal": seasonal_settings(config, options)["enabled"],
