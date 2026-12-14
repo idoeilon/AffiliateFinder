@@ -316,7 +316,8 @@ python main.py --content             # מהטופ האחרון ב-DB, שליחה
   אותה קריינות שהקליפ מסונכרן אליה.
 - **כשל** (מפתח, רשת, מודל): הריל יוצא בלי פתיחה, ונשלחת אזהרה בטלגרם.
 - המודל ושמות שדות הקלט ניתנים להגדרה (`avatar.model`, `image_field`, `audio_field`, `extra_input`).
-  ברירת המחדל היא `fal-ai/sadtalker`, וצריך לאמת אותה מול החשבון.
+  ברירת המחדל היא Kling AI Avatar v2 Standard (`fal-ai/kling-video/ai-avatar/v2/standard`, שדות
+  `image_url` / `audio_url` / `prompt`). מודל אחר מגדירים ב-settings בלי לשנות קוד.
 
 ## מצב פרסום אוטומטי (`publish_mode`)
 

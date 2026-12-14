@@ -96,6 +96,23 @@ def test_off_by_default_and_addon_options_override(tmp_path):
                         {"fal_key": KEY}, tmp_path) is None                           # בלי תמונה
 
 
+def test_default_model_is_kling_avatar_v2_standard(tmp_path, noa_image):
+    cfg = avatar_settings({})
+    assert cfg["model"] == "fal-ai/kling-video/ai-avatar/v2/standard"
+    fal = FakeFal()
+    audio = tmp_path / "a.mp3"
+    audio.write_bytes(b"ID3")
+    FalAvatar(KEY, {"image_path": str(noa_image)}, tmp_path / "cache", session=fal,
+              sleep=lambda s: None).generate(audio, tmp_path / "c.mp4")
+    post = fal.posts()[0]
+    assert post["url"] == "https://queue.fal.run/fal-ai/kling-video/ai-avatar/v2/standard"
+    assert set(post["json"]) == {"image_url", "audio_url", "prompt"}
+    settings = yaml.safe_load((ROOT / "settings.yaml").read_text(encoding="utf-8"))
+    assert settings["avatar"]["model"] == cfg["model"]                 # ניתן להחלפה בהגדרות
+    custom = avatar_settings({"avatar": {"model": "fal-ai/other", "image_field": "face"}})
+    assert custom["model"] == "fal-ai/other" and custom["image_field"] == "face"
+
+
 def test_settings_addon_and_env_example_have_avatar():
     settings = yaml.safe_load((ROOT / "settings.yaml").read_text(encoding="utf-8"))
     assert settings["avatar"]["enabled"] is False and settings["avatar"]["image_path"]
