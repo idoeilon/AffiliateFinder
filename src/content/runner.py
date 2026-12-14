@@ -432,9 +432,14 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
             log.exception("כתיבת טיוטה נכשלה ל-%s", product.id)
             failures.append(f"{product.id}: {exc}")
 
-    from src.content.render import render_settings
+    from src.content.render import prerender_active, render_settings
     from src.core.settings import load_ha_options
+    from src.publish import queue as publish_queue
     rcfg = render_settings(config, load_ha_options())
+    try:
+        mode = publish_queue.publish_settings(config)["mode"]
+    except ValueError:
+        mode = "approve"
     if send:
         sender = sender or TelegramSender(credentials.get("telegram_bot_token", ""),
                                           credentials.get("telegram_chat_id", ""))
@@ -443,8 +448,8 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
         voice = voice or _build_voice(config, credentials, cfg["voice_profile"])
         if voice:
             synthesize_voices(drafts, voice, cfg, output_dir, now)
-        if rcfg["prerender"]:
-            # רינדור מראש: הריל ירונדר בלילה לטיוטות שאושרו (או רגע לפני הפרסום)
+        if prerender_active(rcfg, mode):
+            # רינדור מראש (רק ב-auto): הריל ירונדר בלילה לטיוטות ששובצו (או לפני הסלוט)
             prerender = True
             log.info("רינדור מראש פעיל: %d טיוטות נשלחות בלי ריל", len(drafts))
         else:

@@ -31,7 +31,7 @@ FEATURES: dict[str, tuple[str, str]] = {
     "product_links": ("product_links_enabled", "מוצר לפי לינק ששולחים לבוט"),
     "ha_sensors": ("ha_sensors_enabled", "חיישנים ב-Home Assistant"),
     "seasonal": ("seasonal_enabled", "לוח עונתי (חגים ועונות: משקל, חיפוש והקשר לנועה)"),
-    "prerender": ("prerender_enabled", "רינדור מראש בלילה לטיוטות שאושרו"),
+    "prerender": ("prerender_enabled", "רינדור מראש בלילה לטיוטות שאושרו (רק ב-/mode auto; ב-approve מרונדר לפני האישור)"),
     "render_alerts": ("render_alerts_enabled", "התראה על רינדור שנכשל או איטי"),
     "self_learning": ("self_learning_enabled", "נועה לומדת מעצמה (דוגמאות מהפוסטים הטובים)"),
 }

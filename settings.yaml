@@ -51,7 +51,7 @@ content:
   render:
     preset: veryfast         # libx264: ultrafast (מהיר, קובץ גדול) ... medium (איטי, קובץ קטן)
     threads: 0               # 0 = ברירת המחדל של ffmpeg. ב-Pi 4 אפשר לנסות 3 כדי להשאיר ליבה ל-HA
-    prerender: false         # טיוטות נשלחות בלי ריל, והריל מרונדר בלילה אחרי ✅ (או לפני הפרסום)
+    prerender: false         # רק ב-publish_mode auto: טיוטות נשלחות בלי ריל, והריל מרונדר בלילה (או לפני הסלוט)
     window: "02:00-05:00"    # חלון הרינדור מראש
     alerts: false            # התראה בטלגרם על רינדור שנכשל או שלקח יותר מ-alert_minutes
     alert_minutes: 10

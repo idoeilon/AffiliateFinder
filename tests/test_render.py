@@ -161,9 +161,16 @@ def test_prerender_sends_drafts_without_video_and_auto_not_blocked(tmp_path, mon
     assert "אין ריל" in auto_blockers(draft, SETTINGS, paused=False)
     assert "אין ריל" not in auto_blockers(draft, SETTINGS, paused=False, video_later=True)
 
+    session, drafts, called = run_with_prerender(tmp_path, monkeypatch, "auto")
+    assert drafts and not drafts[0].video_path and called == []
+    assert any("ירונדר מראש בלילה" in d.get("text", "") for d in session.of("sendMessage"))
+
+
+def run_with_prerender(tmp_path, monkeypatch, mode):
     called = []
     monkeypatch.setattr(runner, "render_videos", lambda *a, **kw: called.append(1))
-    monkeypatch.setattr("src.core.settings.load_ha_options", lambda: {"prerender_enabled": True})
+    options = {"prerender_enabled": True, "publish_mode": mode}
+    monkeypatch.setattr("src.core.settings.load_ha_options", lambda: options)
     from tests.test_content import BOI_OK, CFG as CONTENT_CFG, ROOT, FakeClient, good_data, product, response
     session = FakeBotSession()
     config = {"content": {**CONTENT_CFG, "prompt_file": str(ROOT / "prompts" / "noa.md"),
@@ -173,5 +180,25 @@ def test_prerender_sends_drafts_without_video_and_auto_not_blocked(tmp_path, mon
                                 {"anthropic_api_key": "x"}, now=datetime(2026, 12, 12, 6, 0),
                                 client=FakeClient(response(good_data())), fx_session=BOI_OK,
                                 sender=TelegramSender("T", "123", session=session))
-    assert drafts and not drafts[0].video_path and called == []
-    assert any("ירונדר מראש בלילה" in d.get("text", "") for d in session.of("sendMessage"))
+    return session, drafts, called
+
+
+def test_prerender_only_in_auto_mode(tmp_path, monkeypatch):
+    """ב-approve: מרונדרים לפני השליחה לאישור, כמו בלי הפיצ'ר."""
+    assert render.prerender_active({"prerender": True}, "auto")
+    assert not render.prerender_active({"prerender": True}, "approve")
+    assert not render.prerender_active({"prerender": False}, "auto")
+    session, drafts, called = run_with_prerender(tmp_path, monkeypatch, "approve")
+    assert drafts and called == [1]
+    assert not any("ירונדר מראש" in d.get("text", "") for d in session.of("sendMessage"))
+
+
+def test_features_shows_prerender_only_in_auto(monkeypatch):
+    import main
+    from src.core.features import FEATURES
+    assert "רק ב-/mode auto" in FEATURES["prerender"][1]
+    for mode, expected in (("auto", True), ("approve", False)):
+        monkeypatch.setattr(main, "load_ha_options", lambda: {"prerender_enabled": True, "publish_mode": mode})
+        monkeypatch.setattr("src.core.settings.load_ha_options",
+                            lambda: {"prerender_enabled": True, "publish_mode": mode})
+        assert main.feature_states({})["prerender"][0] is expected

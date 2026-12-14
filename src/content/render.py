@@ -3,7 +3,7 @@
 - מדידה: לכל ריל נמדד הזמן של כל שלב (קריינות, פתיחה עם נועה, הורדת חומרים, סצנות, חיבור).
   נכתב ללוג, ונשמר ב-state (render_last) כדי להופיע ב-/status.
 - render_preset / render_threads: הגדרות libx264. ברירת המחדל (veryfast, 0) = כמו קודם.
-- רינדור מראש (prerender, כבוי כברירת מחדל): הטיוטה נשלחת לאישור בלי ריל (טקסטים בלבד),
+- רינדור מראש (prerender, כבוי כברירת מחדל, ורק ב-publish_mode=auto): הטיוטה נשלחת בלי ריל (טקסטים בלבד),
   ובחלון הלילה (02:00-05:00) מרונדרות טיוטות שאושרו ועוד אין להן ריל. כך בזמן הסלוט רק
   מפרסמים. טיוטה שהגיע הסלוט שלה לפני הלילה - מרונדרת רגע לפני הפרסום.
 - התראות (render_alerts, כבוי כברירת מחדל): רינדור שנכשל או שלקח יותר מ-alert_minutes.
@@ -53,6 +53,12 @@ def render_settings(config: dict, options: dict | None = None) -> dict:
         cfg["preset"] = "veryfast"
     cfg["threads"] = max(0, int(cfg["threads"] or 0))
     return cfg
+
+
+def prerender_active(rcfg: dict, mode: str) -> bool:
+    """רינדור מראש פועל רק במצב auto. ב-approve הטיוטה מרונדרת לפני שהיא נשלחת לאישור
+    (כדי שרואים את הריל לפני ✅), כמו בלי הפיצ'ר."""
+    return bool(rcfg.get("prerender")) and str(mode or "").strip().lower() == "auto"
 
 
 def in_window(now: datetime, window: str) -> bool:

@@ -326,7 +326,10 @@ def configure_render(bot, config: dict, db_path: Path) -> None:
 
         threading.Thread(target=work, name="prerender", daemon=True).start()
 
-    bot.interval_jobs["רינדור מראש"] = (15, night)
+    # עבודת הלילה רק ב-auto (ב-approve הריל מרונדר לפני האישור). הרינדור לפני הפרסום נשאר
+    # גם ב-approve: טיוטות ששובצו בלי ריל לפני מעבר ל-/mode approve עדיין צריכות ריל.
+    if render_mod.prerender_active(rcfg, bot.settings.get("mode", "")):
+        bot.interval_jobs["רינדור מראש"] = (15, night)
     bot.prepare_video = lambda row: render_mod.render_row(row, render, db_path)
 
 
@@ -392,7 +395,7 @@ def feature_states(config: dict) -> dict:
     from src.engage.comment_links import settings as comment_settings
     from src.publish import bio_page
     from src.content.examples import settings as examples_settings
-    from src.content.render import render_settings
+    from src.content.render import prerender_active, render_settings
     from src.content.seasonal import seasonal_settings
     from src.publish.tiktok import tiktok_settings
     options = load_ha_options()
@@ -410,12 +413,21 @@ def feature_states(config: dict) -> dict:
         "ha_sensors": bool(options.get("ha_sensors_enabled", False)),
         "seasonal": seasonal_settings(config, options)["enabled"],
         "bio_extras": bio_page.bio_settings(config, options)["extras"],
-        "prerender": render_settings(config, options)["prerender"],
+        # רינדור מראש פועל רק ב-auto (ב-approve מרונדרים לפני האישור)
+        "prerender": prerender_active(render_settings(config, options), _mode(config)),
         "render_alerts": render_settings(config, options)["alerts"],
         "self_learning": examples_settings(config, options)["enabled"],
         "legal": bool((bio_page.bio_settings(config, options).get("legal") or {}).get("enabled")),
     }
     return {name: (bool(values.get(name)), option in from_db) for name, (option, _) in FEATURES.items()}
+
+
+def _mode(config: dict) -> str:
+    from src.publish.queue import publish_settings
+    try:
+        return publish_settings(config)["mode"]
+    except ValueError:
+        return "approve"
 
 
 def build_control(bot, config: dict, db_path: Path, cycle=None):
