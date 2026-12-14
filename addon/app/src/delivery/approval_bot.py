@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+from src.core.events import get_state, set_state
 from src.delivery.telegram import TelegramSender
 from src.publish import queue
 
@@ -37,7 +38,9 @@ def slot_text(slot: datetime, now: datetime) -> str:
 # גיבוי לטיוטות בלי short_name (מלפני שהשדה נוסף)
 CATEGORY_NAMES = {"kitchen_tools": "כלי מטבח", "cookware": "כלי בישול", "bakeware": "מוצר לאפייה",
                   "coffee_tea": "מוצר לקפה ותה", "kitchen_storage": "אחסון למטבח",
-                  "kitchen_appliances": "מכשיר חשמלי למטבח"}
+                  "kitchen_appliances": "מכשיר חשמלי למטבח", "cleaning": "מוצר ניקיון",
+                  "home_organization": "מוצר לארגון ואחסון", "bathroom": "מוצר לאמבטיה",
+                  "laundry": "מוצר לכביסה", "lighting": "תאורה לבית", "home_gadgets": "גאדג'ט לבית"}
 
 
 def display_name(row: dict) -> str:
@@ -58,10 +61,26 @@ def track_title(filename: str) -> str:
     return stem.replace("_", " ").title()
 
 
-def pending_message(row: dict, index: int | None = None, total: int | None = None):
+def score_line(row: dict) -> str:
+    """"⭐ עורך: 8/10 · נימוק" (או ריק אם אין ציון ואין נימוק)."""
+    data = json.loads(row.get("data") or "{}")
+    score, reason = data.get("editor_score"), data.get("editor_reason") or ""
+    if score is None and not reason:
+        return ""
+    rewritten = " (אחרי שכתוב)" if data.get("editor_rewritten") else ""
+    head = f"⭐ עורך: {score}/10{rewritten}" if score is not None else "⭐ עורך: בלי ציון"
+    return f"\n{head}" + (f" · {html.escape(reason[:200])}" if reason else "")
+
+
+PAUSED_KEY = "publishing_paused"
+
+
+def pending_message(row: dict, index: int | None = None, total: int | None = None,
+                    not_auto: str = ""):
     label = f"טיוטה {index}/{total}" if index else "טיוטה"
     music = f"\n🎵 {html.escape(track_title(row['music_track']))}" if row.get("music_track") else ""
-    text = f"🗳️ <b>{label}</b> · {_head(row)}{music}\nלפרסם כ-Reel?"
+    why = f"\n✋ לא תתפרסם לבד: {html.escape(not_auto)}" if not_auto else ""
+    text = f"🗳️ <b>{label}</b> · {_head(row)}{score_line(row)}{music}{why}\nלפרסם כ-Reel?"
     return text, [[("✅ פרסם", f"pub:{row['id']}"), ("❌ דלג", f"skip:{row['id']}")]]
 
 
@@ -70,16 +89,45 @@ def queued_message(row: dict, slot: datetime, now: datetime):
     return text, [[("🚀 פרסם עכשיו", f"now:{row['id']}"), ("↩️ ביטול", f"undo:{row['id']}")]]
 
 
+def auto_message(row: dict, slot: datetime, now: datetime, index: int | None = None,
+                 total: int | None = None):
+    """מצב auto: הטיוטה שובצה לבד. ❌ ביטול מחזיר אותה להמתנה לאישור ידני."""
+    label = f"טיוטה {index}/{total}" if index else "טיוטה"
+    text = (f"🤖 <b>{label} · תתפרסם אוטומטית</b> · {slot_text(slot, now)}\n{_head(row)}"
+            f"{score_line(row)}\nפייסבוק + אינסטגרם. שעה לפני תגיע תזכורת.")
+    return text, [[("❌ ביטול", f"cancel:{row['id']}"), ("🚀 פרסם עכשיו", f"now:{row['id']}")]]
+
+
+def reminder_message(row: dict, slot: datetime, now: datetime):
+    minutes = max(0, round((slot - now).total_seconds() / 60))
+    text = (f"⏰ <b>בעוד {minutes} דקות מתפרסם אוטומטית</b> · {slot.strftime('%H:%M')}\n"
+            f"{_head(row)}{score_line(row)}")
+    return text, [[("❌ ביטול", f"cancel:{row['id']}")]]
+
+
+def cancelled_message(row: dict):
+    return f"❌ <b>הפרסום האוטומטי בוטל</b> · {_head(row)}\nהטיוטה מחכה ל-✅ / ❌.", None
+
+
 def publishing_message(row: dict):
     return f"🚀 <b>מפרסם עכשיו...</b>\n{_head(row)}", None
 
 
-def published_message(row: dict, result: dict, now: datetime):
+def published_message(row: dict, result: dict, now: datetime, platforms: tuple[str, ...] = ()):
+    """"✅ פורסם" + שורה לכל פלטפורמה, וכפתורים לתיקון מה שנכשל."""
     text = f"✅ <b>פורסם</b> · {now.strftime('%H:%M')}\n{_head(row)}"
+    buttons = []
+    if "instagram" in platforms:
+        fb_ok = bool(row.get("fb_video_id") or result.get("video_id"))
+        text += f"\n📘 פייסבוק: {'✓' if fb_ok else '✗'} · 📸 אינסטגרם: {'✓' if row.get('ig_media_id') else '✗'}"
+        if not row.get("ig_media_id"):
+            buttons.append([("🔁 נסה שוב באינסטגרם", f"retryig:{row['id']}")])
+        if "facebook" in platforms and not fb_ok:
+            buttons.append([("🔁 נסה שוב בפייסבוק", f"retryfb:{row['id']}")])
     if result.get("comment_error"):
-        return (text + "\n⚠️ התגובה הראשונה לא נוספה",
-                [[("💬 הוסף תגובה שוב", f"recomment:{row['id']}")]])
-    return text, None
+        text += "\n⚠️ התגובה הראשונה לא נוספה"
+        buttons.append([("💬 הוסף תגובה שוב", f"recomment:{row['id']}")])
+    return text, buttons or None
 
 
 def failed_message(row: dict, error: str):
@@ -87,16 +135,25 @@ def failed_message(row: dict, error: str):
             [[("🔁 נסה שוב", f"retry:{row['id']}")]])
 
 
-def links_message(row: dict, result: dict) -> str:
-    """הודעה נפרדת אחרי פרסום, עם לינקים לבדיקה."""
-    lines = [f"📘 <b>פורסם בפייסבוק</b> · {_head(row)}",
-             f"🎬 הריל: {html.escape(result.get('url') or '-')}"]
-    if result.get("comment_url"):
-        lines.append(f"💬 התגובה הראשונה: {html.escape(result['comment_url'])}")
-    elif result.get("comment_error"):
-        lines.append(f"⚠️ התגובה הראשונה נכשלה: {html.escape(result['comment_error'][:300])}")
-    elif result.get("comment_id"):
-        lines.append("💬 התגובה הראשונה נוספה (בלי לינק ישיר)")
+def links_message(row: dict, result: dict, ig: dict | None = None, ig_error: str = "",
+                  fb_error: str = "") -> str:
+    """הודעה נפרדת אחרי פרסום, עם לינקים לבדיקה (ושגיאה של פלטפורמה שנכשלה)."""
+    lines = [f"📣 <b>פורסם</b> · {_head(row)}"]
+    if result:
+        lines.append(f"📘 פייסבוק - הריל: {html.escape(result.get('url') or '-')}")
+        if result.get("comment_url"):
+            lines.append(f"💬 התגובה הראשונה: {html.escape(result['comment_url'])}")
+        elif result.get("comment_error"):
+            lines.append(f"⚠️ התגובה הראשונה נכשלה: {html.escape(result['comment_error'][:300])}")
+        elif result.get("comment_id"):
+            lines.append("💬 התגובה הראשונה נוספה (בלי לינק ישיר)")
+    elif fb_error:
+        lines.append(f"❌ פייסבוק נכשל: <code>{html.escape(fb_error[:300])}</code>")
+    if ig:
+        label = "" if ig.get("ai_label", True) else " (בלי תווית AI - לא נתמך)"
+        lines.append(f"📸 אינסטגרם - הריל: {html.escape(ig.get('url') or '-')}{label}")
+    elif ig_error:
+        lines.append(f"❌ אינסטגרם נכשל: <code>{html.escape(ig_error[:300])}</code>")
     if row.get("music_track"):
         lines.append(f"🎵 {html.escape(track_title(row['music_track']))}")
     return "\n".join(lines)
@@ -124,6 +181,9 @@ class ApprovalBot:
     # ---------- לחיצות ----------
 
     def handle_update(self, update: dict) -> None:
+        if update.get("message"):
+            self.handle_command(update["message"])
+            return
         cq = update.get("callback_query")
         if not cq:
             return
@@ -152,6 +212,16 @@ class ApprovalBot:
             log.info("טיוטה %d (%s) אושרה, בתור ל-%s", draft_id, row["product_id"], slot.isoformat())
             self._edit(row, *queued_message(row, slot, now))
             return f"✅ בתור: {slot_text(slot, now)}"
+        if action == "cancel":
+            if not queue.cancel_auto(self.db_path, draft_id, now):
+                return f"אי אפשר לבטל ({row['status']})"
+            log.info("הפרסום האוטומטי של טיוטה %d (%s) בוטל", draft_id, row["product_id"])
+            fresh = queue.get_draft(self.db_path, draft_id) or row
+            self._edit(row, *pending_message(fresh))
+            if row.get("reminder_message_id"):
+                self._edit({**row, "telegram_message_id": row["reminder_message_id"]},
+                           *cancelled_message(row))
+            return "❌ בוטל - הטיוטה מחכה לאישור"
         if action == "skip":
             if not queue.skip(self.db_path, draft_id, now):
                 return f"כבר טופלה ({row['status']})"
@@ -163,6 +233,8 @@ class ApprovalBot:
                 return f"אפשר לפרסם עכשיו רק טיוטה שבתור ({row['status']})"
             if not self.publisher:
                 return "אין חיבור ל-Meta (META_ACCESS_TOKEN) - הטיוטה תחכה בתור"
+            if self.paused():
+                return "⏸️ הפרסום מושהה - יתפרסם אחרי /resume"
             log.info("טיוטה %d (%s): פרסם עכשיו", draft_id, row["product_id"])
             return "🚀 מפרסם עכשיו, זה לוקח כדקה-שתיים"
         if action == "retry":
@@ -170,6 +242,11 @@ class ApprovalBot:
                 return f"אין מה לנסות שוב ({row['status']})"
             self._edit(row, *publishing_message(row))
             return "🔁 מנסים שוב"
+        if action in ("retryig", "retryfb"):
+            if not queue.retry_missing(self.db_path, draft_id, now):
+                return f"אין מה לנסות שוב ({row['status']})"
+            self._edit(row, *publishing_message(row))
+            return "🔁 מנסים שוב רק במה שלא פורסם"
         if action == "recomment":
             return self.retry_comment(row)
         if action == "undo":
@@ -179,6 +256,68 @@ class ApprovalBot:
             self._edit(row, *pending_message(row))
             return "↩️ בוטל, הטיוטה ממתינה שוב"
         return "פעולה לא מוכרת"
+
+    # ---------- פקודות: /pause /resume /status ----------
+
+    def paused(self) -> bool:
+        return get_state(self.db_path, PAUSED_KEY) == "1"
+
+    def handle_command(self, message: dict) -> None:
+        chat_id = str((message.get("chat") or {}).get("id", ""))
+        if chat_id != self.sender.chat_id:
+            log.warning("פקודה מצ'אט לא מורשה (%s) - מתעלמים", chat_id)
+            return
+        command = (message.get("text") or "").strip().split()[0:1]
+        command = command[0].split("@")[0].lower() if command else ""
+        now = self.now_fn()
+        if command == "/pause":
+            set_state(self.db_path, PAUSED_KEY, "1")
+            log.info("הפרסום הושהה (/pause)")
+            self._notify("⏸️ <b>הפרסום מושהה</b>\nשום דבר לא יתפרסם (גם לא אוטומטית) עד /resume.\n"
+                         "טיוטות חדשות יחכו לאישור ידני.")
+        elif command == "/resume":
+            set_state(self.db_path, PAUSED_KEY, "0")
+            moved = queue.reschedule_overdue(self.db_path, now, self.settings["slots"],
+                                             float(self.settings["reminder_minutes"]))
+            log.info("הפרסום חודש (/resume), %d טיוטות הוזזו", len(moved))
+            lines = ["▶️ <b>הפרסום חודש</b>"]
+            lines += [f"• {_head(row)} → {slot_text(slot, now)}" for row, slot in moved]
+            self._notify("\n".join(lines))
+        elif command in ("/status", "/start"):
+            self._notify(self.status_text(now))
+        elif command.startswith("/"):
+            self._notify("פקודות: /pause /resume /status")
+
+    def status_text(self, now: datetime) -> str:
+        mode = {"auto": "אוטומטי 🤖", "approve": "באישור ידני ✅"}.get(self.settings.get("mode"), "-")
+        lines = [f"ℹ️ <b>מצב פרסום</b>: {mode}" + (" · ⏸️ מושהה" if self.paused() else ""),
+                 f"פלטפורמות: {' + '.join(self.platforms()) or 'אין חיבור ל-Meta'}"]
+        upcoming = [r for r in queue.queued(self.db_path)][:5]
+        for row in upcoming:
+            slot = datetime.fromisoformat(row["scheduled_for"])
+            lines.append(f"• {slot_text(slot, now)} · {_head(row)}" + (" 🤖" if row.get("auto") else ""))
+        if not upcoming:
+            lines.append("אין טיוטות בתור")
+        return "\n".join(lines)
+
+    # ---------- תזכורת לפני פרסום אוטומטי ----------
+
+    def send_reminders(self) -> int:
+        """שעה (reminder_minutes) לפני פרסום אוטומטי: הודעה עם ❌ ביטול. לא בזמן השהיה."""
+        if self.paused():
+            return 0
+        now = self.now_fn()
+        sent = 0
+        for row in queue.reminders_due(self.db_path, now, float(self.settings["reminder_minutes"])):
+            slot = datetime.fromisoformat(row["scheduled_for"])
+            try:
+                message_id = self.sender.send_text(*reminder_message(row, slot, now))
+            except Exception:
+                log.exception("תזכורת לטיוטה %d נכשלה, ננסה שוב", row["id"])
+                continue
+            queue.mark_reminded(self.db_path, row["id"], now, message_id)
+            sent += 1
+        return sent
 
     def _edit(self, row: dict, text: str, buttons) -> None:
         if row.get("telegram_message_id"):
@@ -195,6 +334,8 @@ class ApprovalBot:
         rows = queue.due(self.db_path, now)
         if not rows:
             return 0
+        if self.paused():  # הטיוטות נשארות בתור; /resume מזיז אותן לסלוטים הבאים
+            return 0
         if not self.publisher:
             if not self._warned_no_publisher:
                 log.warning("יש %d טיוטות שהגיע זמנן, אבל אין META_ACCESS_TOKEN / facebook_page_id",
@@ -208,25 +349,53 @@ class ApprovalBot:
                 done += 1
         return done
 
+    def platforms(self) -> tuple[str, ...]:
+        """לאן מפרסמים: פייסבוק (אם יש דף) ואינסטגרם (אם יש ig_user_id)."""
+        if not self.publisher:
+            return ()
+        names = []
+        if getattr(self.publisher, "facebook_enabled", True):
+            names.append("facebook")
+        if getattr(self.publisher, "instagram_enabled", False):
+            names.append("instagram")
+        return tuple(names)
+
     def publish_one(self, row: dict) -> None:
+        """כל פלטפורמה בנפרד: כישלון באחת לא מפיל את השנייה. מה שכבר פורסם - מדלגים."""
         self._edit(row, *publishing_message(row))
         data = json.loads(row.get("data") or "{}")
-        try:
-            result = self.publisher.publish_facebook(row.get("video_path") or "",
-                                                     data.get("facebook_post", ""),
+        video = row.get("video_path") or ""
+        platforms = self.platforms()
+        fb = ig = None
+        fb_error = ig_error = ""
+        if "facebook" in platforms and not row.get("fb_video_id"):
+            try:
+                fb = self.publisher.publish_facebook(video, data.get("facebook_post", ""),
                                                      data.get("facebook_first_comment", ""))
-        except Exception as exc:
-            error = str(exc) or type(exc).__name__
-            log.error("פרסום טיוטה %d (%s) נכשל: %s", row["id"], row["product_id"], error)
-            queue.mark_failed(self.db_path, row["id"], self.now_fn(), error)
+                log.info("טיוטה %d (%s) פורסמה בפייסבוק: %s", row["id"], row["product_id"], fb.get("url"))
+            except Exception as exc:
+                fb_error = str(exc) or type(exc).__name__
+                log.error("פרסום טיוטה %d (%s) בפייסבוק נכשל: %s", row["id"], row["product_id"], fb_error)
+        if "instagram" in platforms and not row.get("ig_media_id"):
+            from src.content.writer import instagram_reel_caption
+            try:
+                ig = self.publisher.publish_instagram(video, instagram_reel_caption(data))
+                log.info("טיוטה %d (%s) פורסמה באינסטגרם: %s", row["id"], row["product_id"], ig.get("url"))
+            except Exception as exc:
+                ig_error = str(exc) or type(exc).__name__
+                log.error("פרסום טיוטה %d (%s) באינסטגרם נכשל: %s", row["id"], row["product_id"], ig_error)
+
+        now = self.now_fn()
+        updated = queue.finish_publishing(self.db_path, row["id"], now, fb, fb_error, ig, ig_error)
+        if updated.get("status") == "failed":
+            error = " | ".join(e for e in (f"פייסבוק: {fb_error}" if fb_error else "",
+                                           f"אינסטגרם: {ig_error}" if ig_error else "") if e)
+            error = error or "אין פלטפורמה לפרסום"
             self._edit(row, *failed_message(row, error))
             self._notify(f"❌ <b>הפרסום נכשל</b> · {_head(row)}\n<code>{html.escape(error[:500])}</code>")
             return
-        now = self.now_fn()
-        queue.mark_published(self.db_path, row["id"], now, result)
-        log.info("טיוטה %d (%s) פורסמה: %s", row["id"], row["product_id"], result.get("url"))
-        self._edit(row, *published_message(row, result, now))
-        self._notify(links_message(row, result))
+        self._edit(row, *published_message(updated, fb or {}, now, platforms))
+        self._notify(links_message(row, fb or {}, ig, ig_error, fb_error))
 
     def retry_comment(self, row: dict) -> str:
         if row["status"] != "published" or row.get("fb_comment_id") or not row.get("fb_video_id"):
@@ -241,10 +410,31 @@ class ApprovalBot:
         except Exception as exc:
             return f"התגובה נכשלה שוב: {str(exc)[:150]}"
         queue.set_comment(self.db_path, row["id"], self.now_fn(), comment["comment_id"], comment["url"])
-        result = {"url": row.get("fb_url"), "comment_url": comment["url"], "comment_id": comment["comment_id"]}
-        self._edit(row, *published_message(row, result, self.now_fn()))
+        result = {"url": row.get("fb_url"), "comment_url": comment["url"], "comment_id": comment["comment_id"],
+                  "video_id": row.get("fb_video_id")}
+        self._edit(row, *published_message(queue.get_draft(self.db_path, row["id"]) or row, result,
+                                           self.now_fn(), self.platforms()))
         self._notify(links_message(row, result))
         return "💬 התגובה נוספה"
+
+    # ---------- דוח יומי ----------
+
+    def maybe_send_report(self) -> bool:
+        """שולח את הדוח היומי פעם אחת ביום, בשעה report_time (גם אחרי הפעלה מחדש)."""
+        from src.delivery import report
+        now = self.now_fn()
+        if not report.report_due(now, str(self.settings.get("report_time") or ""),
+                                 report.last_sent(self.db_path)):
+            return False
+        try:
+            self.sender.send_text(report.build_report(self.db_path, now, paused=self.paused(),
+                                                      mode=str(self.settings.get("mode", ""))))
+        except Exception:
+            log.exception("שליחת הדוח היומי נכשלה, ננסה שוב בסבב הבא")
+            return False
+        report.mark_sent(self.db_path, now)
+        log.info("הדוח היומי נשלח")
+        return True
 
     def _notify(self, text: str) -> None:
         try:
@@ -281,14 +471,17 @@ class ApprovalBot:
     def run_forever(self, stop: threading.Event | None = None,
                     sleep: Callable[[float], None] = time.sleep) -> None:
         stop = stop or threading.Event()
-        log.info("בוט האישור פועל (סלוטים: %s, %s, פרסום: %s)", ", ".join(self.settings["slots"]),
-                 self.settings["timezone"], "פייסבוק" if self.publisher else "כבוי - אין טוקן")
+        log.info("בוט האישור פועל (מצב %s%s, סלוטים: %s, %s, פרסום: %s)",
+                 self.settings.get("mode", "approve"), ", מושהה" if self.paused() else "",
+                 ", ".join(self.settings["slots"]), self.settings["timezone"], " + ".join(self.platforms()) or "כבוי - אין טוקן")
         for row in queue.recover_interrupted(self.db_path, self.now_fn()):
             log.warning("טיוטה %d נקטעה באמצע פרסום - סומנה כנכשלה", row["id"])
             self._edit(row, *failed_message(row, "הפרסום נקטע באמצע. לבדוק בדף לפני ניסיון חוזר."))
         while not stop.is_set():
             try:
                 self.expire()
+                self.maybe_send_report()
+                self.send_reminders()
                 self.publish_due()
                 self.poll_once()
                 self.publish_due()  # "פרסם עכשיו" שנלחץ הרגע - בלי לחכות לסבב הבא

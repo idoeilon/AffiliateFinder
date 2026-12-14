@@ -63,6 +63,14 @@ WRONG_TERMS = {
     "תנור טוסטר": "טוסטר אובן", "מגהץ קיטור": "מגהץ אדים", "מצנם": "טוסטר",
     "מקצפת חלב": "מקציף חלב", "מטחנת פולי קפה": "מטחנת קפה",
     "טחינה קוני": "טחינה אחידה", "טחינה קונית": "טחינה אחידה",
+    # בית: ניקיון, אמבטיה, כביסה, תאורה
+    "מנקה ואקום": "שואב אבק", "שואב ואקום": "שואב אבק", "רובוט ניקוי רצפות": "שואב רובוטי",
+    "מיקרו-סיבים": "מיקרופייבר", "מיקרו סיבים": "מיקרופייבר",
+    "מחלק סבון": "מתקן סבון", "דיספנסר סבון": "מתקן סבון", "מסך מקלחת": "וילון מקלחת",
+    "קאדי למקלחת": "מדף למקלחת", "מתלה ייבוש בגדים": "מתקן ייבוש",
+    "מהדקי כביסה": "אטבי כביסה",
+    "רצועת לד": "פס לד", "רצועת LED": "פס לד",
+    "מנקה אוויר": "מטהר אוויר",
 }
 
 # מותגים: אסורים אלא אם הם בכותרת המוצר עצמה. שם -> כתיבים לבדיקה.
@@ -170,6 +178,10 @@ class Draft:
     voiceover: str = ""                   # טקסט הקריינות (נועה מדברת בריל)
     voice_path: str = ""                  # קובץ הקריינות (mp3), אם נוצר
     voice_seconds: float = 0.0            # אורך הדיבור
+    editor_score: int | None = None       # ציון העורך השיווקי 1-10 (None = לא נבדק / נכשל)
+    editor_reason: str = ""               # נימוק קצר של העורך
+    editor_scores: dict = field(default_factory=dict)  # hook / clarity / scroll_stop / noa_rules
+    editor_rewritten: bool = False        # האם זו הגרסה המשוכתבת אחרי ציון נמוך
 
     def to_dict(self) -> dict:
         p = self.product
@@ -191,6 +203,10 @@ class Draft:
             "voiceover": self.voiceover,
             "voice_path": self.voice_path,
             "warnings": self.warnings,
+            "editor_score": self.editor_score,
+            "editor_reason": self.editor_reason,
+            "editor_scores": self.editor_scores,
+            "editor_rewritten": self.editor_rewritten,
         }
 
 
@@ -524,6 +540,31 @@ def assemble(data: dict, product: Product, price_ils: int, warnings: list[str],
     )
 
 
+IG_BIO_NOTE = "🔗 הלינק בביו"
+IG_CAPTION_LIMIT = 2200  # מגבלת אינסטגרם לכיתוב
+
+
+def instagram_reel_caption(data: dict) -> str:
+    """כיתוב ל-Reel באינסטגרם מטיוטה שמורה: reel_caption, עם "הלינק בביו" ושורת הגילוי.
+
+    assemble כבר מוסיף את שניהם; כאן מוודאים (טיוטות ישנות / עריכה ידנית), ואם הכיתוב
+    ארוך מהמגבלה - מקצרים את הגוף ולא את הסוף (הביו, ההאשטגים והגילוי נשארים).
+    """
+    caption = (data.get("reel_caption") or data.get("instagram_caption") or "").strip()
+    store = STORE_NAMES.get(data.get("source", ""), data.get("source", "") or "AliExpress")
+    disclosure = DISCLOSURE.format(store=store)
+    if "הלינק בביו" not in caption:
+        caption = f"{caption}\n\n{IG_BIO_NOTE}".strip()
+    if "#פרסומת" not in caption or "דמות AI" not in caption:
+        caption = f"{caption}\n{disclosure}"
+    if len(caption) > IG_CAPTION_LIMIT:
+        cut = caption.find(f"\n\n{IG_BIO_NOTE}")
+        cut = cut if cut > 0 else caption.rfind("\n")
+        tail = caption[cut:]
+        caption = caption[:max(0, IG_CAPTION_LIMIT - len(tail) - 1)].rstrip() + "…" + tail
+    return caption
+
+
 # ---------- קריאה ל-Claude ----------
 
 def _call(client, system_prompt: str, message: str, cfg: dict, sleep=time.sleep) -> dict:
@@ -553,21 +594,24 @@ def _call(client, system_prompt: str, message: str, cfg: dict, sleep=time.sleep)
 
 
 def write_draft(client, product: Product, usd_to_ils: float, system_prompt: str,
-                cfg: dict, structure: str = "", used_today: list[str] | None = None) -> Draft:
+                cfg: dict, structure: str = "", used_today: list[str] | None = None,
+                feedback: list[str] | None = None) -> Draft:
     """טיוטה למוצר אחד: כתיבה, בדיקה, וניסיון חוזר אחד אם יש בעיות.
 
-    structure = מבנה הפוסט למוצר הזה; used_today = ביטויים מוגבלים שכבר הופיעו היום.
+    structure = מבנה הפוסט למוצר הזה; used_today = ביטויים מוגבלים שכבר הופיעו היום;
+    feedback = הערות לשכתוב (מהעורך השיווקי), נשלחות כבר בכתיבה הראשונה.
     """
     price_ils = to_ils(product.price, usd_to_ils)
     media = available_media(product)
     avoid = list(used_today or [])
     data = _call(client, system_prompt,
-                 user_message(product, price_ils, structure=structure, avoid_phrases=avoid), cfg)
+                 user_message(product, price_ils, feedback, structure, avoid), cfg)
     problems = validate(data, price_ils, cfg, media, avoid, product.orders, product.title)
     if problems:
         log.warning("טיוטה ל-%s לא עמדה בכללים, כותבים מחדש: %s", product.id, "; ".join(problems))
         data = _call(client, system_prompt,
-                     user_message(product, price_ils, problems, structure, avoid), cfg)
+                     user_message(product, price_ils, problems + list(feedback or []), structure,
+                                  avoid), cfg)
         problems = validate(data, price_ils, cfg, media, avoid, product.orders, product.title)
         if problems:
             log.warning("גם הטיוטה החוזרת ל-%s לא עמדה בכללים: %s", product.id, "; ".join(problems))

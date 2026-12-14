@@ -2,12 +2,15 @@
 
 מחזור החיים של טיוטה:
   pending   - נשלחה לטלגרם, מחכה ל-✅ / ❌
-  queued    - אושרה ושובצה לסלוט פרסום (scheduled_for)
+  queued    - אושרה ושובצה לסלוט פרסום (scheduled_for). auto=1 = שובצה אוטומטית (publish_mode auto):
+              שעה לפני הפרסום נשלחת תזכורת עם ❌ ביטול, וביטול מחזיר אותה ל-pending
   skipped   - דולגה
   expired   - לא אושרה תוך approval_hours
   publishing - בתהליך פרסום ב-Meta
-  published - פורסמה (fb_url / fb_comment_url)
-  failed    - הפרסום נכשל (error), אפשר לנסות שוב
+  published - פורסמה לפחות בפלטפורמה אחת (fb_url / ig_url). פלטפורמה שנכשלה: ig_error / error
+  failed    - הפרסום נכשל בכל הפלטפורמות (error), אפשר לנסות שוב
+
+כל פלטפורמה נשמרת בנפרד (fb_* / ig_*). ניסיון חוזר מפרסם רק במה שעוד לא פורסם.
 
 כל מעבר סטטוס הוא UPDATE עם תנאי על הסטטוס הנוכחי, כך שלחיצה כפולה
 או עדכון שמגיע פעמיים מטלגרם לא משנים כלום בפעם השנייה.
@@ -43,7 +46,17 @@ CREATE TABLE IF NOT EXISTS drafts (
     fb_post_id TEXT,
     fb_url TEXT,
     fb_comment_id TEXT,
-    fb_comment_url TEXT
+    fb_comment_url TEXT,
+    fb_published_at TEXT,
+    ig_container_id TEXT,
+    ig_media_id TEXT,
+    ig_url TEXT,
+    ig_published_at TEXT,
+    ig_error TEXT,
+    editor_score INTEGER,
+    auto INTEGER,
+    reminder_sent_at TEXT,
+    reminder_message_id INTEGER
 );
 CREATE INDEX IF NOT EXISTS drafts_status ON drafts(status);
 """
@@ -53,18 +66,39 @@ PUBLISH_DEFAULTS = {
     "slots": ["12:30", "17:30", "20:30"],
     "approval_hours": 48,
     "poll_seconds": 50,
+    "report_time": "21:00",   # דוח יומי בטלגרם ("" = כבוי)
+    "mode": "auto",           # auto = טיוטה שעברה הכול מתפרסמת לבד; approve = רק אחרי ✅
+    "auto_min_score": 7,      # ציון עורך מינימלי לפרסום אוטומטי
+    "reminder_minutes": 60,   # כמה זמן לפני פרסום אוטומטי נשלחת הודעה עם ❌ ביטול
 }
+PUBLISH_MODES = ("auto", "approve")
 
 # עמודות שנוספו אחרי הגרסה הראשונה של הטבלה (מיגרציה ל-DB קיים)
 _ADDED_COLUMNS = ["music_track", "short_name", "fb_video_id", "fb_post_id", "fb_url", "fb_comment_id",
-                  "fb_comment_url"]
+                  "fb_comment_url", "fb_published_at", "ig_container_id", "ig_media_id", "ig_url",
+                  "ig_published_at", "ig_error", "editor_score", "auto", "reminder_sent_at",
+                  "reminder_message_id"]
 
 # סטטוסים שתופסים סלוט
 _SLOT_TAKEN = ("queued", "publishing", "published")
 
 
 def publish_settings(config: dict) -> dict:
-    return {**PUBLISH_DEFAULTS, **(config.get("publish") or {})}
+    """publish מ-settings.yaml, ומעליו: options של ה-add-on, ואז משתני סביבה (PUBLISH_MODE)."""
+    import os
+    from src.core import settings as core_settings
+
+    result = {**PUBLISH_DEFAULTS, **(config.get("publish") or {})}
+    options = core_settings.load_ha_options()
+    for key, option in (("mode", "publish_mode"), ("report_time", "report_time")):
+        if options.get(option) is not None:
+            result[key] = str(options[option])
+    if os.environ.get("PUBLISH_MODE"):
+        result["mode"] = os.environ["PUBLISH_MODE"]
+    result["mode"] = str(result["mode"]).strip().lower()
+    if result["mode"] not in PUBLISH_MODES:
+        raise ValueError(f"publish_mode לא תקין: {result['mode']} (auto או approve)")
+    return result
 
 
 def local_now(tz_name: str) -> datetime:
@@ -90,11 +124,11 @@ def add_draft(db_path: Path, draft, created_at: datetime) -> int:
     with _connect(db_path) as conn:
         cur = conn.execute(
             "INSERT INTO drafts (source, product_id, title, price_ils, created_at, status, data,"
-            " video_path, music_track, short_name, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
+            " video_path, music_track, short_name, updated_at, editor_score)"
+            " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)",
             (p.source, p.id, p.title, draft.price_ils, stamp,
              json.dumps(draft.to_dict(), ensure_ascii=False), draft.video_path,
-             draft.music_track, draft.short_name, stamp))
+             draft.music_track, draft.short_name, stamp, getattr(draft, "editor_score", None)))
         return int(cur.lastrowid)
 
 
@@ -149,6 +183,64 @@ def approve(db_path: Path, draft_id: int, now: datetime, slots: list[str]) -> da
     return slot if ok else None
 
 
+def auto_queue(db_path: Path, draft_id: int, now: datetime, slots: list[str],
+               lead_minutes: float = 60) -> datetime | None:
+    """מצב auto: pending -> queued (auto=1) בסלוט הפנוי הבא שרחוק לפחות lead_minutes,
+    כדי שתמיד תהיה הודעה עם ❌ ביטול לפני הפרסום."""
+    slot = next_free_slot(now + timedelta(minutes=lead_minutes), slots, taken_slots(db_path))
+    ok = transition(db_path, draft_id, ("pending",), "queued", now,
+                    scheduled_for=slot.isoformat(timespec="seconds"), auto=1,
+                    reminder_sent_at=None, reminder_message_id=None)
+    return slot if ok else None
+
+
+def cancel_auto(db_path: Path, draft_id: int, now: datetime) -> bool:
+    """❌ ביטול של פרסום אוטומטי: queued (auto) -> pending, הסלוט מתפנה ומחכים ל-✅ / ❌ ידני."""
+    with _connect(db_path) as conn:
+        cur = conn.execute(
+            "UPDATE drafts SET status = 'pending', scheduled_for = NULL, auto = 0, updated_at = ?"
+            " WHERE id = ? AND status = 'queued' AND auto = 1", (stamp(now), draft_id))
+        return cur.rowcount == 1
+
+
+def reminders_due(db_path: Path, now: datetime, lead_minutes: float) -> list[dict]:
+    """פרסומים אוטומטיים שנשארו להם עד lead_minutes, ועוד לא נשלחה להם תזכורת."""
+    with _connect(db_path) as conn:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM drafts WHERE status = 'queued' AND auto = 1 AND reminder_sent_at IS NULL"
+            " AND scheduled_for IS NOT NULL ORDER BY scheduled_for, id")]
+    limit = now + timedelta(minutes=lead_minutes)
+    return [r for r in rows if datetime.fromisoformat(r["scheduled_for"]) <= limit]
+
+
+def mark_reminded(db_path: Path, draft_id: int, now: datetime, message_id: int | None) -> None:
+    with _connect(db_path) as conn:
+        conn.execute("UPDATE drafts SET reminder_sent_at = ?, reminder_message_id = ? WHERE id = ?",
+                     (stamp(now), message_id, draft_id))
+
+
+def reschedule_overdue(db_path: Path, now: datetime, slots: list[str],
+                       lead_minutes: float = 60) -> list[tuple[dict, datetime]]:
+    """אחרי /resume: טיוטות בתור שזמנן עבר בזמן ההשהיה עוברות לסלוטים הפנויים הבאים
+    (אוטומטיות - עם מרווח לתזכורת חדשה), במקום לצאת כולן בבת אחת."""
+    with _connect(db_path) as conn:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM drafts WHERE status = 'queued' AND scheduled_for IS NOT NULL"
+            " ORDER BY scheduled_for, id")]
+    moved = []
+    for row in rows:
+        if datetime.fromisoformat(row["scheduled_for"]) > now:
+            continue
+        lead = timedelta(minutes=lead_minutes) if row.get("auto") else timedelta(0)
+        taken = taken_slots(db_path) - {row["scheduled_for"]}
+        slot = next_free_slot(now + lead, slots, taken)
+        if transition(db_path, row["id"], ("queued",), "queued", now,
+                      scheduled_for=slot.isoformat(timespec="seconds"),
+                      reminder_sent_at=None, reminder_message_id=None):
+            moved.append((row, slot))
+    return moved
+
+
 def unqueue(db_path: Path, draft_id: int, now: datetime) -> bool:
     """ביטול אישור: queued -> pending, והסלוט מתפנה."""
     return transition(db_path, draft_id, ("queued",), "pending", now, scheduled_for=None)
@@ -186,6 +278,14 @@ def retry(db_path: Path, draft_id: int, now: datetime) -> bool:
                       scheduled_for=stamp(now), error=None)
 
 
+def queued(db_path: Path) -> list[dict]:
+    """כל הטיוטות בתור, לפי זמן הפרסום."""
+    with _connect(db_path) as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT * FROM drafts WHERE status = 'queued' AND scheduled_for IS NOT NULL"
+            " ORDER BY scheduled_for, id")]
+
+
 def due(db_path: Path, now: datetime) -> list[dict]:
     """טיוטות בתור שהגיע זמנן, לפי הסדר."""
     with _connect(db_path) as conn:
@@ -200,16 +300,51 @@ def start_publishing(db_path: Path, draft_id: int, now: datetime) -> bool:
     return transition(db_path, draft_id, ("queued",), "publishing", now)
 
 
+def finish_publishing(db_path: Path, draft_id: int, now: datetime, fb: dict | None = None,
+                      fb_error: str = "", ig: dict | None = None, ig_error: str = "") -> dict:
+    """סוף ניסיון פרסום: שומר את התוצאה של כל פלטפורמה בנפרד ומחזיר את השורה המעודכנת.
+
+    published = לפחות פלטפורמה אחת חיה (עכשיו או בניסיון קודם); אחרת failed.
+    error = שגיאת פייסבוק (או התגובה הראשונה); ig_error = שגיאת אינסטגרם.
+    """
+    row = get_draft(db_path, draft_id) or {}
+    fields: dict = {}
+    if fb:
+        fields.update(fb_video_id=fb.get("video_id"), fb_post_id=fb.get("post_id"),
+                      fb_url=fb.get("url"), fb_comment_id=fb.get("comment_id") or None,
+                      fb_comment_url=fb.get("comment_url") or None, fb_published_at=stamp(now),
+                      error=fb.get("comment_error") or None)
+    elif fb_error:
+        fields["error"] = fb_error[:1000]
+    if ig:
+        fields.update(ig_media_id=ig.get("media_id"), ig_container_id=ig.get("container_id"),
+                      ig_url=ig.get("url") or None, ig_published_at=stamp(now), ig_error=None)
+    elif ig_error:
+        fields["ig_error"] = ig_error[:1000]
+    live = bool(fb or ig or row.get("fb_video_id") or row.get("ig_media_id"))
+    if live:
+        fields["published_at"] = row.get("published_at") or stamp(now)
+    elif not fb_error and ig_error:  # רק אינסטגרם ניסה ונכשל
+        fields["error"] = ig_error[:1000]
+    transition(db_path, draft_id, ("publishing",), "published" if live else "failed", now, **fields)
+    return get_draft(db_path, draft_id) or row
+
+
 def mark_published(db_path: Path, draft_id: int, now: datetime, result: dict) -> None:
-    transition(db_path, draft_id, ("publishing",), "published", now,
-               published_at=stamp(now), error=result.get("comment_error") or None,
-               fb_video_id=result.get("video_id"), fb_post_id=result.get("post_id"),
-               fb_url=result.get("url"), fb_comment_id=result.get("comment_id") or None,
-               fb_comment_url=result.get("comment_url") or None)
+    """פייסבוק בלבד (תאימות לאחור)."""
+    finish_publishing(db_path, draft_id, now, fb=result)
 
 
 def mark_failed(db_path: Path, draft_id: int, now: datetime, error: str) -> None:
-    transition(db_path, draft_id, ("publishing",), "failed", now, error=error[:1000])
+    finish_publishing(db_path, draft_id, now, fb_error=error)
+
+
+def retry_missing(db_path: Path, draft_id: int, now: datetime) -> bool:
+    """"🔁 נסה שוב" לטיוטה שפורסמה רק בחלק מהפלטפורמות: חוזרת לתור, לפרסום מיידי.
+
+    הפרסום החוזר מדלג על פלטפורמה שכבר פורסמה בה (fb_video_id / ig_media_id).
+    """
+    return transition(db_path, draft_id, ("published",), "queued", now, scheduled_for=stamp(now))
 
 
 def set_comment(db_path: Path, draft_id: int, now: datetime, comment_id: str, url: str) -> bool:
@@ -225,7 +360,11 @@ def recover_interrupted(db_path: Path, now: datetime) -> list[dict]:
     """
     with _connect(db_path) as conn:
         rows = [dict(r) for r in conn.execute("SELECT * FROM drafts WHERE status = 'publishing'")]
+    note = "הפרסום נקטע באמצע (הבוט הופעל מחדש). לבדוק בדף אם הריל עלה לפני ניסיון חוזר."
     for row in rows:
-        transition(db_path, row["id"], ("publishing",), "failed", now,
-                   error="הפרסום נקטע באמצע (הבוט הופעל מחדש). לבדוק בדף אם הריל עלה לפני ניסיון חוזר.")
+        if row.get("fb_video_id") or row.get("ig_media_id"):  # ניסיון חוזר על פלטפורמה חסרה
+            transition(db_path, row["id"], ("publishing",), "published", now,
+                       ig_error=row.get("ig_error") or (None if row.get("ig_media_id") else note))
+        else:
+            transition(db_path, row["id"], ("publishing",), "failed", now, error=note)
     return rows

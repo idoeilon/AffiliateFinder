@@ -120,8 +120,8 @@ class TelegramSender:
         self._call("answerCallbackQuery", {"callback_query_id": callback_id, "text": text[:200]})
 
     def get_updates(self, offset: int | None, wait: int) -> list[dict]:
-        """long polling: מחכה עד wait שניות ללחיצות חדשות."""
-        payload = {"timeout": wait, "allowed_updates": json.dumps(["callback_query"])}
+        """long polling: מחכה עד wait שניות ללחיצות ולפקודות (/pause, /resume) חדשות."""
+        payload = {"timeout": wait, "allowed_updates": json.dumps(["callback_query", "message"])}
         if offset is not None:
             payload["offset"] = offset
         return self._call("getUpdates", payload, timeout=wait + 15).get("result") or []

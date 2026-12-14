@@ -5,7 +5,8 @@
   2. איחוד כפילויות (כותרת דומה + מחיר דומה) - נשאר זה עם הכי הרבה הזמנות
   3. דירוג ראשוני, ואימות עמלה ל-verify_commission_top המובילים מכל מקור
   4. סינון חוזר (עמלה מאומתת יכולה לרדת מתחת לסף) ודירוג סופי
-  5. בחירת top_n לגיוון: לפחות min_per_category ועד max_per_category מכל קטגוריה
+  5. בחירת top_n לגיוון: חלוקה בין הנישות (niche_split, למשל 50/50 בית/מטבח), ובתוך
+     כל נישה לפחות min_per_category ועד max_per_category מכל קטגוריה
   6. לינקים ושמירה - רק אם כל המקורות הצליחו והחזירו מוצרים
 """
 
@@ -19,6 +20,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 from src.core.models import Product
+from src.core.niches import niche_map, niche_of, quotas
 from src.core.storage import save_csv, save_sqlite
 from src.sources.base import AffiliateSource
 
@@ -30,6 +32,7 @@ PIPELINE_DEFAULTS = {
     "dedupe_price_tolerance": 0.10,  # הפרש מחיר יחסי מקסימלי לכפילות (10%)
     "max_per_category": 12,          # תקרה לכל קטגוריה ב-top_n (0 = בלי תקרה)
     "min_per_category": 0,           # רצפה: מקומות שמורים לכל קטגוריה ב-top_n (0 = בלי)
+    "niche_split": {},               # חלוקת top_n בין נישות, למשל {kitchen: 50, home: 50} ({} = בלי)
 }
 
 
@@ -169,6 +172,39 @@ def select_top(products: list[Product], top_n: int, max_per_category: int = 0,
     return rank_products(chosen)
 
 
+def select_balanced(products: list[Product], top_n: int, max_per_category: int = 0,
+                    min_per_category: int = 0, niche_for=None,
+                    split: dict | None = None) -> list[Product]:
+    """כמו select_top, אבל top_n מתחלק בין נישות לפי split (למשל 50/50 בית/מטבח).
+
+    כל נישה מקבלת מכסה ובוחרת בתוכה לפי select_top (רצפה ותקרה לקטגוריה).
+    נישה שאין בה מספיק מוצרים - המקומות שנשארו מתמלאים מהשאר לפי score,
+    עדיין עד max_per_category לקטגוריה. בלי split או niche_for = select_top רגיל.
+    """
+    shares = quotas(top_n, split or {})
+    if not shares or niche_for is None:
+        return select_top(products, top_n, max_per_category, min_per_category)
+    chosen: list[Product] = []
+    for niche, quota in shares.items():
+        members = [p for p in products if niche_for(p) == niche]
+        chosen += select_top(members, quota, max_per_category, min_per_category)
+
+    # השלמה: נישה חסרה (או מוצרים מנישה שלא ב-split) ממלאים את המקומות שנשארו
+    counts: dict[tuple[str, str], int] = {}
+    for product in chosen:
+        counts[(product.source, product.category)] = counts.get((product.source, product.category), 0) + 1
+    chosen_ids = {id(p) for p in chosen}
+    for product in rank_products(products):
+        if len(chosen) >= top_n:
+            break
+        key = (product.source, product.category)
+        if id(product) in chosen_ids or (max_per_category and counts.get(key, 0) >= max_per_category):
+            continue
+        counts[key] = counts.get(key, 0) + 1
+        chosen.append(product)
+    return rank_products(chosen)
+
+
 def verify_commissions(source: AffiliateSource, products: list[Product]) -> None:
     """מעדכן commission_rate לערך האמיתי מהמקור. כשל = נשארת העמלה מהחיפוש."""
     if not products:
@@ -249,8 +285,11 @@ def run_pipeline(sources: dict[str, AffiliateSource], config: dict, output_dir: 
             log.info("%s: %d נפסלו אחרי אימות עמלה", name, len(unique) - len(final))
         ranked_all.extend(final)
 
-    top = select_top(ranked_all, top_n, int(opts["max_per_category"] or 0),
-                     int(opts["min_per_category"] or 0))
+    mapping = niche_map(config)
+    top = select_balanced(ranked_all, top_n, int(opts["max_per_category"] or 0),
+                          int(opts["min_per_category"] or 0),
+                          niche_for=lambda p: niche_of(p, mapping),
+                          split=opts.get("niche_split") or {})
     result = RunResult(products=top, problems=problems)
 
     if problems or not top:

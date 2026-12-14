@@ -32,6 +32,7 @@ CONTENT_DEFAULTS = {
     "video_keep_days": 14,
     "music_dir": "assets/music",   # ריק/חסר = ריל בלי אודיו
     "voice_profile": "noa_he",     # קול ומודל מ-voice.profiles ב-settings.yaml
+    "editor": {},                  # העורך השיווקי (ברירות מחדל ב-src/content/editor.py)
 }
 
 
@@ -39,6 +40,20 @@ def structures_for_day(count: int, structures: list[str], day: datetime) -> list
     """מבנה שונה לכל מוצר ביום, ונקודת ההתחלה זזה מיום ליום."""
     start = day.toordinal() % len(structures)
     return [structures[(start + i) % len(structures)] for i in range(count)]
+
+
+def niche_rotation(config: dict, day: datetime) -> dict:
+    """לסירוגין בין הנישות של niche_split, והנישה הראשונה מתחלפת מיום ליום (50/50 לאורך זמן)."""
+    from src.core.niches import niche_map, niche_of
+
+    niches = [k for k, v in ((config.get("pipeline") or {}).get("niche_split") or {}).items()
+              if float(v) > 0]
+    if len(niches) < 2:
+        return {}
+    mapping = niche_map(config)
+    start = day.toordinal() % len(niches)
+    return {"niche_for": lambda p: niche_of(p, mapping),
+            "niche_order": niches[start:] + niches[:start]}
 
 
 def _phrases_in(draft: Draft, phrases: list[str]) -> list[str]:
@@ -130,6 +145,8 @@ def print_drafts(drafts: list[Draft]) -> None:
         print(f"{i}/{len(drafts)}  {p.title}  [{p.category}]  ₪{d.price_ils}  ({p.orders} הזמנות)")
         if d.warnings:
             print("⚠️  לבדוק:", "; ".join(d.warnings))
+        if d.editor_score is not None:
+            print(f"⭐ עורך: {d.editor_score}/10 - {d.editor_reason}")
         print(f"מבנה: {d.structure}")
         for title, text in (("פייסבוק", d.facebook_post), ("אינסטגרם", d.instagram_caption),
                             ("ריל: טקסטים למסך", d.reel_script), ("ריל: כיתוב", d.reel_caption)):
@@ -138,19 +155,53 @@ def print_drafts(drafts: list[Draft]) -> None:
     print("=" * 70)
 
 
+def auto_blockers(draft: Draft, settings: dict, paused: bool) -> list[str]:
+    """למה הטיוטה לא תתפרסם לבד במצב auto (ריק = תתפרסם)."""
+    reasons = []
+    if paused:
+        reasons.append("הפרסום מושהה (/resume)")
+    if draft.warnings:
+        reasons.append("לא עברה את בדיקות הכללים")
+    min_score = int(settings["auto_min_score"])
+    if draft.editor_score is None:
+        reasons.append("אין ציון עורך")
+    elif draft.editor_score < min_score:
+        reasons.append(f"ציון עורך {draft.editor_score}/10 (צריך {min_score})")
+    if not draft.video_path:
+        reasons.append("אין ריל")
+    return reasons
+
+
 def send_approval(sender, db_path: Path, draft: Draft, index: int, total: int,
                   now: datetime, config: dict) -> None:
-    """רושם את הטיוטה בטבלת drafts ושולח הודעה עם ✅ פרסם / ❌ דלג.
+    """רושם את הטיוטה בטבלת drafts ושולח הודעה.
 
+    approve: ✅ פרסם / ❌ דלג. auto: טיוטה שעברה את כל בדיקות הכללים וקיבלה ציון
+    auto_min_score ומעלה נכנסת לבד לסלוט הבא, עם ❌ ביטול; אחרת מחכה ל-✅ ידני.
     כשל כאן לא מבטל את הטיוטה שכבר נשלחה - רק לא יהיו לה כפתורים.
     """
-    from src.delivery.approval_bot import created_now, pending_message
+    from src.core.events import get_state
+    from src.delivery.approval_bot import PAUSED_KEY, auto_message, created_now, pending_message
     from src.publish import queue
 
     try:
         settings = queue.publish_settings(config)
-        draft_id = queue.add_draft(db_path, draft, created_now(now, settings["timezone"]))
-        text, buttons = pending_message(queue.get_draft(db_path, draft_id), index, total)
+        created = created_now(now, settings["timezone"])
+        draft_id = queue.add_draft(db_path, draft, created)
+        text = buttons = None
+        if settings["mode"] == "auto":
+            blockers = auto_blockers(draft, settings, get_state(db_path, PAUSED_KEY) == "1")
+            slot = None if blockers else queue.auto_queue(
+                db_path, draft_id, created, settings["slots"], float(settings["reminder_minutes"]))
+            if slot:
+                log.info("טיוטה %d (%s) שובצה אוטומטית ל-%s", draft_id, draft.product.id, slot.isoformat())
+                text, buttons = auto_message(queue.get_draft(db_path, draft_id), slot, created,
+                                             index, total)
+            else:
+                text, buttons = pending_message(queue.get_draft(db_path, draft_id), index, total,
+                                                not_auto="; ".join(blockers))
+        if text is None:
+            text, buttons = pending_message(queue.get_draft(db_path, draft_id), index, total)
         message_id = sender.send_text(text, buttons)
         if message_id:
             queue.set_message_id(db_path, draft_id, message_id)
@@ -169,7 +220,8 @@ def run_content(products: list[Product], config: dict, db_path: Path, output_dir
     now = now or datetime.now()
 
     exclude = recently_posted(db_path, int(cfg["cooldown_days"]), now)
-    chosen = select_for_content(products, int(cfg["posts_per_day"]), exclude)
+    chosen = select_for_content(products, int(cfg["posts_per_day"]), exclude,
+                                **niche_rotation(config, now))
     if not chosen:
         log.warning("אין מוצרים זמינים לתוכן (כולם פורסמו ב-%s הימים האחרונים?)", cfg["cooldown_days"])
         return []
@@ -189,6 +241,9 @@ def run_content(products: list[Product], config: dict, db_path: Path, output_dir
         return []
 
     client = client or make_client(credentials["anthropic_api_key"])
+    from src.content import editor
+    editor_cfg = editor.editor_settings(cfg)
+    editor_prompt = load_prompt(editor_cfg["prompt_file"]) if editor_cfg["enabled"] else ""
     drafts: list[Draft] = []
     failures: list[str] = []
     structures = structures_for_day(len(chosen), list(cfg["post_structures"]), now)
@@ -196,6 +251,9 @@ def run_content(products: list[Product], config: dict, db_path: Path, output_dir
     for product, structure in zip(chosen, structures):
         try:
             draft = write_draft(client, product, rate, system_prompt, cfg, structure, used_today)
+            if editor_cfg["enabled"]:  # ציון, ומתחת לסף - שכתוב אחד ובדיקה חוזרת
+                draft = editor.edit(client, draft, rate, system_prompt, cfg, structure, used_today,
+                                    editor_prompt)
             drafts.append(draft)
             used_today += [p for p in _phrases_in(draft, cfg["limited_phrases"]) if p not in used_today]
         except Exception as exc:  # מוצר אחד שנכשל לא עוצר את השאר
@@ -230,6 +288,9 @@ def run_content(products: list[Product], config: dict, db_path: Path, output_dir
             send_approval(sender, db_path, draft, i, len(drafts), now, config)
         if failures:
             sender.send_text("❌ <b>טיוטות שנכשלו:</b>\n" + html.escape("\n".join(failures)[:3000]))
+            from src.core.events import record_event
+            for failure in failures:  # לדוח היומי
+                record_event(db_path, "תוכן", failure)
 
     if not drafts and failures:
         raise ContentError("כל הטיוטות נכשלו: " + "; ".join(failures))
