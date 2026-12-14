@@ -27,6 +27,7 @@ RENDER_DEFAULTS = {
     "window": "02:00-05:00",   # חלון הרינדור מראש (שעון מקומי)
     "alerts": False,           # התראה בטלגרם על רינדור שנכשל / איטי
     "alert_minutes": 10,
+    "lead_minutes": 90,        # טיוטה בתור בלי ריל: הרינדור (ברקע) מתחיל כך וכך דקות לפני הסלוט
 }
 PRESETS = ("ultrafast", "superfast", "veryfast", "faster", "fast", "medium")
 STATE_KEY = "render_last"

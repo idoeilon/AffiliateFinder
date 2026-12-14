@@ -138,19 +138,114 @@ def test_render_queued_at_night_and_failed_not_retried_same_night(tmp_path):
     assert calls == ["1", "2", "2"]
 
 
-def test_publish_renders_missing_video_first(tmp_path):
+class ManualThreads:
+    """threads מדומים: הרינדור "רץ ברקע" עד finish() - כדי לבדוק שהבוט עונה בינתיים."""
+
+    def __init__(self):
+        self.pending = []
+
+    def __call__(self, target):
+        self.pending.append(target)
+
+    def finish(self):
+        while self.pending:
+            self.pending.pop(0)()
+
+
+def render_bot(db, tmp_path, now, publisher=None, fail=False):
+    clock = {"now": now}
+    session = FakeBotSession()
+    bot = ApprovalBot(TelegramSender("T", "123", session=session), db, SETTINGS,
+                      now_fn=lambda: clock["now"], publisher=publisher or FakePublisher())
+    reel = tmp_path / "late.mp4"
+    calls = []
+
+    def fake_render(draft):
+        calls.append(draft.product.id)
+        if fail:
+            return ""
+        reel.write_bytes(b"x")
+        return str(reel)
+
+    bot.prepare_video = lambda row: render.render_row(row, fake_render, db)
+    bot.start_thread = ManualThreads()
+    return bot, clock, session, calls, reel
+
+
+def test_render_runs_in_background_before_slot_and_bot_keeps_answering(tmp_path):
+    from datetime import timedelta
+    db = tmp_path / "a.db"
+    draft_id = queued_draft(db)                     # סלוט 12:30
+    slot = datetime.fromisoformat(queue.get_draft(db, draft_id)["scheduled_for"])
+    bot, clock, session, calls, reel = render_bot(db, tmp_path, slot - timedelta(hours=3))
+    assert not bot.prepare_upcoming()               # רחוק מדי מהסלוט
+    clock["now"] = slot - timedelta(minutes=60)
+    assert bot.prepare_upcoming() and bot.rendering() == draft_id
+    assert not bot.prepare_upcoming()               # אחד בכל פעם
+    # בזמן הרינדור: הבוט עונה ל-/pause ול-/status
+    bot.handle_command({"chat": {"id": 123}, "text": "/pause"})
+    assert bot.paused()
+    bot.handle_command({"chat": {"id": 123}, "text": "/status"})
+    assert "ברינדור עכשיו" in session.of("sendMessage")[-1]["text"]
+    bot.handle_command({"chat": {"id": 123}, "text": "/resume"})
+    bot.start_thread.finish()
+    assert bot.rendering() is None and calls == ["1"]
+    clock["now"] = slot
+    assert bot.publish_due() == 1
+    assert bot.publisher.calls[0][0] == str(reel)
+    assert queue.get_draft(db, draft_id)["status"] == "published"
+
+
+def test_cancel_during_render_wins(tmp_path):
+    from datetime import timedelta
+    from tests.test_auto_publish import good_auto_draft
+    db = tmp_path / "a.db"
+    draft = good_auto_draft()
+    draft.video_path = ""
+    draft_id = queue.add_draft(db, draft, at(13, 9))
+    slot = queue.auto_queue(db, draft_id, at(13, 9), SETTINGS["slots"], 60)
+    bot, clock, session, calls, reel = render_bot(db, tmp_path, slot - timedelta(minutes=30))
+    assert bot.prepare_upcoming()
+    assert bot.handle_action("cancel", draft_id).startswith("❌")   # בזמן שהרינדור רץ
+    bot.start_thread.finish()
+    clock["now"] = slot
+    assert bot.publish_due() == 0 and bot.publisher.calls == []
+    assert queue.get_draft(db, draft_id)["status"] == "pending"
+
+
+def test_not_ready_at_slot_moves_to_next_slot_with_alert(tmp_path):
+    db = tmp_path / "a.db"
+    draft_id = queued_draft(db)
+    slot = datetime.fromisoformat(queue.get_draft(db, draft_id)["scheduled_for"])
+    bot, clock, session, calls, reel = render_bot(db, tmp_path, slot, fail=True)
+    assert bot.publish_due() == 0 and bot.publisher.calls == []
+    row = queue.get_draft(db, draft_id)
+    assert row["status"] == "queued" and datetime.fromisoformat(row["scheduled_for"]) > slot
+    assert any("הריל לא מוכן בזמן" in m["text"] for m in session.of("sendMessage"))
+    assert bot.rendering() == draft_id               # ניסיון רינדור חדש התחיל
+    bot.start_thread.finish()
+    # "פרסם עכשיו" בלי ריל: לא מפרסם, הטיוטה נשארת בסלוט שלה
+    assert "ברינדור" in bot.handle_action("now", draft_id)
+    bot.start_thread.finish()
+    # עוד שתי דחיות, ובשלישית - נכשלה
+    for _ in range(3):
+        clock["now"] = datetime.fromisoformat(queue.get_draft(db, draft_id)["scheduled_for"])
+        bot.publish_due()
+        bot.start_thread.finish()
+    row = queue.get_draft(db, draft_id)
+    assert row["status"] == "failed" and "לא רונדר" in row["error"]
+    assert bot.publisher.calls == []
+
+
+def test_no_prepare_video_no_change(tmp_path):
+    """prerender כבוי (prepare_video=None): publish_due מתנהג כמו קודם."""
     db = tmp_path / "a.db"
     draft_id = queued_draft(db)
     publisher = FakePublisher()
     bot = ApprovalBot(TelegramSender("T", "123", session=FakeBotSession()), db, SETTINGS,
                       now_fn=lambda: at(13, 12, 30), publisher=publisher)
-    reel = tmp_path / "late.mp4"
-    reel.write_bytes(b"x")
-    bot.prepare_video = lambda row: render.render_row(row, lambda d: str(reel), db)
-    queue.start_publishing(db, draft_id, at(13, 12, 30))
-    bot.publish_one(queue.get_draft(db, draft_id))
-    assert publisher.calls[0][0] == str(reel)
-    assert queue.get_draft(db, draft_id)["status"] == "published"
+    assert not bot.prepare_upcoming()
+    assert bot.publish_due() == 1 and queue.get_draft(db, draft_id)["status"] == "published"
 
 
 def test_prerender_sends_drafts_without_video_and_auto_not_blocked(tmp_path, monkeypatch):

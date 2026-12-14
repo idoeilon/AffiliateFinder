@@ -267,6 +267,26 @@ def reschedule_overdue(db_path: Path, now: datetime, slots: list[str],
     return moved
 
 
+def postpone(db_path: Path, draft_id: int, now: datetime, slots: list[str],
+             lead_minutes: float = 60) -> datetime | None:
+    """טיוטה בתור עוברת לסלוט הפנוי הבא (למשל: הריל לא רונדר בזמן). אוטומטית - עם מרווח
+    לתזכורת חדשה (עם ❌ ביטול). None = הטיוטה כבר לא בתור."""
+    row = get_draft(db_path, draft_id)
+    if not row or row["status"] != "queued":
+        return None
+    lead = timedelta(minutes=lead_minutes) if row.get("auto") else timedelta(0)
+    slot = next_free_slot(now + lead, slots, taken_slots(db_path) - {row.get("scheduled_for")})
+    ok = transition(db_path, draft_id, ("queued",), "queued", now,
+                    scheduled_for=slot.isoformat(timespec="seconds"),
+                    reminder_sent_at=None, reminder_message_id=None)
+    return slot if ok else None
+
+
+def fail_queued(db_path: Path, draft_id: int, now: datetime, error: str) -> bool:
+    """queued -> failed (למשל: הריל לא רונדר אחרי כמה סלוטים). 🔁 מחזיר לתור."""
+    return transition(db_path, draft_id, ("queued",), "failed", now, error=error[:1000])
+
+
 def unqueue(db_path: Path, draft_id: int, now: datetime) -> bool:
     """ביטול אישור: queued -> pending, והסלוט מתפנה."""
     return transition(db_path, draft_id, ("queued",), "pending", now, scheduled_for=None)

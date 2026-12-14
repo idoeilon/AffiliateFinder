@@ -331,6 +331,7 @@ def configure_render(bot, config: dict, db_path: Path) -> None:
     if render_mod.prerender_active(rcfg, bot.settings.get("mode", "")):
         bot.interval_jobs["רינדור מראש"] = (15, night)
     bot.prepare_video = lambda row: render_mod.render_row(row, render, db_path)
+    bot.render_lead_minutes = float(rcfg.get("lead_minutes") or 90)
 
 
 _LINK_LOCK = None
