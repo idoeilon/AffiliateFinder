@@ -42,6 +42,8 @@ content:
   # מוזיקת רקע: קטעי MP3 של 45 שניות (CC0, פרטים ב-credits.txt). שיר שונה לכל ריל ביום.
   # השיר של כל ריל נשמר בטבלת drafts (music_track). תיקייה ריקה = בלי אודיו.
   music_dir: assets/music
+  # כתוביות מילה-מילה לפי תזמון הקריינות (המילה המוקראת בצהוב), והחיתוכים בהפסקות של הקול
+  word_captions: true
   # קריינות: איזה פרופיל קול מ-voice.profiles משמש את החשבון הזה
   voice_profile: noa_he
   # עורך שיווקי: ציון 1-10 לכל טיוטה (hook, בהירות, עצירת גלילה, כללי נועה) עם נימוק קצר.
@@ -90,6 +92,55 @@ publish:
   instagram_ai_label: true   # is_ai_generated ב-container. אם ה-API דוחה - מפרסמים בלי ומדווחים
   # כתובת ציבורית לתיקיית הריל (video_url). ריק = העלאה resumable ישירות מהקובץ (מומלץ ב-Pi)
   video_public_base_url: ""
+
+analytics:
+  # האנליסט: פעם ביום (לפני הדוח) אוסף מ-Graph API נתונים על כל פוסט מ-lookback_days הימים
+  # האחרונים, לטבלה post_metrics. metric בלי הרשאה - מדלגים ורושמים לוג.
+  enabled: true
+  lookback_days: 14
+
+avatar:
+  # פתיחה עם נועה: קליפ talking-head של עד 3 שניות (תמונת נועה + אודיו משפט הפתיחה מהקריינות)
+  # בתחילת הריל, עם crossfade לסצנות. דורש FAL_KEY (fal_key ב-add-on). ברירת מחדל: כבוי.
+  # avatar_enabled / avatar_image_path ב-add-on דורסים. משפט פתיחה זהה = מה-cache, בלי לייצר מחדש.
+  enabled: false
+  image_path: assets/avatar/noa.png     # תמונת הבסיס של נועה (פנים מול המצלמה, 9:16 או ריבוע)
+  model: fal-ai/sadtalker               # מודל talking-head ב-fal (לבדוק מול החשבון)
+  image_field: source_image_url         # שם שדה התמונה בקלט המודל
+  audio_field: driven_audio_url         # שם שדה האודיו בקלט המודל
+  extra_input: {}
+  max_seconds: 3
+  crossfade: 0.4
+
+finance:
+  # כספים לדוח היומי: הכנסה (עמלות מ-aliexpress.affiliate.order.list), עלות ורווח,
+  # להיום ומתחילת החודש. העלויות הן הערכה לפי שימוש בפועל ובמחירים שכאן (דולרים).
+  enabled: true
+  usd_to_ils: 3.3                 # להצגה בשקלים (ריק = content.usd_to_ils)
+  order_lookback_days: 14         # כמה ימים אחורה למשוך הזמנות בכל יום
+  order_statuses: [Payment Completed, Buyer Confirmed Receipt]
+  # תקציב שיווק ממומן בשקלים לחודש. 0 = אין הוצאות. כל הוצאה דורשת ✅ בטלגרם.
+  # כרגע מודל בלבד: אישור לא מוציא כסף בפועל.
+  marketing_budget_monthly_ils: 0
+  prices:
+    claude:                       # דולר למיליון טוקנים
+      claude-opus-5-5: {input: 4.0, output: 20.0, cache_read: 0.20, cache_write: 5.0}
+    elevenlabs_per_1k_chars: 0.083 # Starter: $5 ל-30K קרדיטים, turbo = 0.5 קרדיט לתו. לעדכן לפי התוכנית
+    fal_per_clip: 0.20            # talking-head 3 שניות - לעדכן לפי המודל ב-fal
+    fal_per_image: 0.03
+
+bio:
+  # דף "לינק בביו": HTML סטטי (נייד, RTL) עם המוצרים שפורסמו לאחרונה, נדחף ל-repo נפרד
+  # (GitHub Pages) אחרי כל פרסום מוצלח. הטוקן רק ב-.env (BIO_GITHUB_TOKEN) או ב-add-on
+  # (bio_github_token). bio_enabled / bio_repo / bio_branch ב-add-on דורסים.
+  enabled: false
+  repo: ""                 # owner/name
+  branch: main
+  path: index.html
+  max_items: 30
+  title: נועה מהמטבח
+  subtitle: Shopping time · המציאות האחרונות לבית ולמטבח
+  logo_url: ""             # ריק = לוגו טקסט
 
 sources:
   # מקור דמה - לבדיקות. --dry-run מריץ אותו גם כשהוא כבוי כאן.

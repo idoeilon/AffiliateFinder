@@ -31,6 +31,7 @@ CONTENT_DEFAULTS = {
     "ffmpeg": "ffmpeg",
     "video_keep_days": 14,
     "music_dir": "assets/music",   # ריק/חסר = ריל בלי אודיו
+    "word_captions": True,         # כתוביות מילה-מילה כשיש קריינות עם תזמון
     "voice_profile": "noa_he",     # קול ומודל מ-voice.profiles ב-settings.yaml
     "editor": {},                  # העורך השיווקי (ברירות מחדל ב-src/content/editor.py)
 }
@@ -77,14 +78,36 @@ def synthesize_voices(drafts: list[Draft], voice, cfg: dict, output_dir: Path, n
         try:
             result = voice.synthesize(draft.voiceover, out)
             result.save_words()
+            from src.finance.ledger import track_elevenlabs
+            track_elevenlabs(result.characters, draft.product.id)
             draft.voice_path, draft.voice_seconds = str(result.audio_path), result.duration
         except (VoiceError, OSError) as exc:
             log.warning("הקריינות נכשלה ל-%s: %s", draft.product.id, exc)
             draft.warnings.append(f"הקריינות נכשלה, הריל בלי קול: {exc}")
 
 
-def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetime) -> None:
-    """מרנדר ריל לכל טיוטה. כשל ברינדור לא מפיל את התוכן: הטיוטה נשלחת בלי סרטון."""
+def intro_for(draft: Draft, avatar, words: list, voice: Path | None, workdir: Path) -> dict:
+    """פרמטרי הפתיחה עם נועה ל-render_reel. כשל = ריל בלי פתיחה, עם אזהרה בטלגרם."""
+    if not avatar or not voice or not words:
+        return {}
+    from src.avatar.fal import AvatarError
+    try:
+        found = avatar.clip_for(words, voice, workdir)
+    except (AvatarError, OSError) as exc:
+        log.warning("הפתיחה עם נועה נכשלה ל-%s: %s", draft.product.id, exc)
+        draft.warnings.append(f"הפתיחה עם נועה נכשלה, הריל בלי פתיחה: {exc}")
+        return {}
+    if not found:
+        return {}
+    clip, seconds = found
+    return {"intro": clip, "intro_seconds": seconds, "crossfade": float(avatar.cfg["crossfade"])}
+
+
+def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetime, avatar=None) -> None:
+    """מרנדר ריל לכל טיוטה. כשל ברינדור לא מפיל את התוכן: הטיוטה נשלחת בלי סרטון.
+
+    avatar = FalAvatar (פתיחה עם נועה) או None.
+    """
     from src.content.video import VideoError, cleanup_videos, pick_music, render_reel
 
     folder = output_dir / "content" / "videos"
@@ -101,9 +124,14 @@ def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetim
         offset = float(((now.toordinal() + i) * 7) % 20)
         try:
             voice = Path(draft.voice_path) if draft.voice_path else None
+            from src.voice.base import load_words
+            words = load_words(voice) if voice else []
+            intro = intro_for(draft, avatar, words, voice, output_dir / "content" / "avatar")
             draft.video_path = str(render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"],
                                                music=track, music_offset=offset, voice=voice,
-                                               voice_seconds=draft.voice_seconds))
+                                               voice_seconds=draft.voice_seconds, words=words,
+                                               captions=bool(cfg.get("word_captions", True)),
+                                               **intro))
             draft.music_track = track.name if track else ""
             if track:
                 log.info("ריל %s: מוזיקה %s מ-%gs", draft.product.id, track.name, offset)
@@ -215,7 +243,21 @@ def run_content(products: list[Product], config: dict, db_path: Path, output_dir
     """מריץ את מחולל התוכן על הטופ שהתקבל. send=False = טיוטות בלבד, בלי טלגרם ובלי posts.
 
     voice = ספק קריינות (לבדיקות); בלי - נבנה מ-settings (voice + content.voice_profile).
+    במהלך הריצה יומן העלויות פעיל: כל קריאה ל-Claude / ElevenLabs / fal נרשמת בטבלת costs.
     """
+    from src.finance.ledger import CostLedger, get_ledger, set_ledger
+    previous = get_ledger()
+    prices = (config.get("finance") or {}).get("prices")
+    set_ledger(CostLedger(db_path, prices))
+    try:
+        return _run_content(products, config, db_path, output_dir, credentials, send, now,
+                            client, sender, fx_session, voice)
+    finally:
+        set_ledger(previous)
+
+
+def _run_content(products, config, db_path, output_dir, credentials, send, now,
+                 client, sender, fx_session, voice) -> list[Draft]:
     cfg = {**CONTENT_DEFAULTS, **(config.get("content") or {})}
     now = now or datetime.now()
 
@@ -264,7 +306,10 @@ def run_content(products: list[Product], config: dict, db_path: Path, output_dir
         voice = voice or _build_voice(config, credentials, cfg["voice_profile"])
         if voice:
             synthesize_voices(drafts, voice, cfg, output_dir, now)
-        render_videos(drafts, cfg, output_dir, now)
+        from src.avatar.fal import build_avatar
+        from src.core.settings import load_ha_options
+        avatar = build_avatar(config, credentials, output_dir / "content" / "avatar", load_ha_options())
+        render_videos(drafts, cfg, output_dir, now, avatar)
 
     if drafts:
         path = save_drafts(drafts, output_dir, now, rate, rate_source)

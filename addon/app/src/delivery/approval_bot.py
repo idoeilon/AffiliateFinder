@@ -169,11 +169,19 @@ def expired_message(row: dict, hours: float):
 
 class ApprovalBot:
     def __init__(self, sender: TelegramSender, db_path: Path, settings: dict,
-                 now_fn: Callable[[], datetime] | None = None, publisher=None):
+                 now_fn: Callable[[], datetime] | None = None, publisher=None,
+                 after_publish: Callable[[], object] | None = None,
+                 daily_jobs: dict[str, Callable[[datetime], object]] | None = None,
+                 report_context: dict | None = None):
         self.sender = sender
         self.db_path = db_path
         self.settings = settings
         self.publisher = publisher  # MetaPublisher, או None = טיוטות שאושרו נשארות בתור
+        # נקרא אחרי כל פרסום מוצלח (עדכון דף הלינק בביו). כשל בו לא משפיע על הפרסום.
+        self.after_publish = after_publish
+        # איסוף יומי לפני הדוח (אנליסט, הזמנות): שם -> פונקציה(now). כשל באחת לא עוצר את הדוח.
+        self.daily_jobs = daily_jobs or {}
+        self.report_context = report_context or {}
         self._warned_no_publisher = False
         self.now_fn = now_fn or (lambda: queue.local_now(settings["timezone"]))
         self.offset: int | None = None
@@ -196,7 +204,10 @@ class ApprovalBot:
         if not raw_id.isdigit():
             self.sender.answer_callback(cq["id"], "כפתור לא מוכר")
             return
-        reply = self.handle_action(action, int(raw_id))
+        if action in ("spendok", "spendno"):
+            reply = self.handle_spend(int(raw_id), approve=action == "spendok")
+        else:
+            reply = self.handle_action(action, int(raw_id))
         self.sender.answer_callback(cq["id"], reply)
 
     def handle_action(self, action: str, draft_id: int) -> str:
@@ -256,6 +267,47 @@ class ApprovalBot:
             self._edit(row, *pending_message(row))
             return "↩️ בוטל, הטיוטה ממתינה שוב"
         return "פעולה לא מוכרת"
+
+    # ---------- תקציב שיווק ממומן (מודל בלבד) ----------
+
+    def spend_budget(self) -> float:
+        return float((self.report_context.get("finance") or {}).get("marketing_budget_monthly_ils") or 0)
+
+    def request_spend(self, amount_ils: float, purpose: str, draft_id: int | None = None) -> int | None:
+        """בקשת הוצאה: נשמרת כ-pending ונשלחת לטלגרם עם ✅ / ❌. None אם חורגת מהתקציב."""
+        from src.finance import marketing
+        now = self.now_fn()
+        budget = self.spend_budget()
+        try:
+            request_id = marketing.create_request(self.db_path, amount_ils, purpose, budget, now, draft_id)
+        except marketing.SpendError as exc:
+            log.warning("בקשת הוצאה נדחתה: %s", exc)
+            return None
+        row = marketing.get_request(self.db_path, request_id)
+        message_id = self.sender.send_text(*marketing.request_message(
+            row, marketing.remaining(self.db_path, budget, now)))
+        if message_id:
+            marketing.set_message_id(self.db_path, request_id, message_id)
+        return request_id
+
+    def handle_spend(self, request_id: int, approve: bool) -> str:
+        from src.finance import marketing
+        now = self.now_fn()
+        try:
+            status = marketing.decide(self.db_path, request_id, approve, self.spend_budget(), now)
+        except marketing.SpendError as exc:
+            return str(exc)
+        row = marketing.get_request(self.db_path, request_id) or {}
+        log.info("בקשת הוצאה %d: %s", request_id, status)
+        if row.get("telegram_message_id"):
+            mark = "✅ אושרה" if status == "approved" else "❌ נדחתה"
+            try:
+                self.sender.edit_text(row["telegram_message_id"],
+                                      f"💸 בקשת הוצאה ₪{row['amount_ils']:g} · {mark}\n"
+                                      f"{html.escape(row.get('purpose') or '')}", None)
+            except Exception:
+                log.exception("עדכון הודעת בקשת ההוצאה נכשל")
+        return "✅ אושרה (מודל בלבד, לא הוצא כסף)" if status == "approved" else "❌ נדחתה"
 
     # ---------- פקודות: /pause /resume /status ----------
 
@@ -396,6 +448,13 @@ class ApprovalBot:
             return
         self._edit(row, *published_message(updated, fb or {}, now, platforms))
         self._notify(links_message(row, fb or {}, ig, ig_error, fb_error))
+        if (fb or ig) and self.after_publish:
+            try:
+                self.after_publish()
+            except Exception as exc:
+                log.error("העדכון שאחרי הפרסום נכשל: %s", exc)
+                from src.core.events import record_event
+                record_event(self.db_path, "דף ביו", str(exc), at=now)
 
     def retry_comment(self, row: dict) -> str:
         if row["status"] != "published" or row.get("fb_comment_id") or not row.get("fb_video_id"):
@@ -426,15 +485,32 @@ class ApprovalBot:
         if not report.report_due(now, str(self.settings.get("report_time") or ""),
                                  report.last_sent(self.db_path)):
             return False
+        self.run_daily_jobs(now)
         try:
             self.sender.send_text(report.build_report(self.db_path, now, paused=self.paused(),
-                                                      mode=str(self.settings.get("mode", ""))))
+                                                      mode=str(self.settings.get("mode", "")),
+                                                      context=self.report_context))
         except Exception:
             log.exception("שליחת הדוח היומי נכשלה, ננסה שוב בסבב הבא")
             return False
         report.mark_sent(self.db_path, now)
         log.info("הדוח היומי נשלח")
         return True
+
+    def run_daily_jobs(self, now: datetime) -> None:
+        """פעם ביום (לפני הדוח): כל עבודה בנפרד, וכשל נרשם ל-events ולא מפיל את השאר."""
+        from src.delivery import report
+        today = now.date().isoformat()
+        if report.last_sent(self.db_path) == today or getattr(self, "_jobs_ran_on", "") == today:
+            return
+        self._jobs_ran_on = today  # גם אם שליחת הדוח תיכשל, לא אוספים שוב כל סבב
+        for name, job in self.daily_jobs.items():
+            try:
+                job(now)
+            except Exception as exc:
+                log.exception("העבודה היומית %s נכשלה", name)
+                from src.core.events import record_event
+                record_event(self.db_path, name, str(exc)[:500], at=now)
 
     def _notify(self, text: str) -> None:
         try:
