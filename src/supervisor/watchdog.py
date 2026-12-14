@@ -9,7 +9,8 @@
   elevenlabs_quota - נשארו פחות מ-20% תווים במנוי ElevenLabs
 
 אותה התראה נשלחת פעם אחת ב-repeat_hours (6) לכל היותר. הזמן נשמר ב-state, כך שגם
-הפעלה מחדש לא שולחת שוב. גיבוי יומי של ה-DB רץ מאותה עבודה (ראו backup.py).
+הפעלה מחדש לא שולחת שוב. התראות יומיות (DAILY_ALERTS: no_drafts) - פעם אחת ביום לכל היותר,
+ושוב באותו יום רק אם המצב השתנה: ההודעה אחרת, או שהבעיה נפתרה (הבדיקה עברה) וחזרה. גיבוי יומי של ה-DB רץ מאותה עבודה (ראו backup.py).
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ DEFAULTS = {
 ELEVENLABS_API = "https://api.elevenlabs.io"
 ALIEXPRESS_KINDS = ("איתור", "הזמנות")
 STATE_PREFIX = "alert:"
+DAILY_ALERTS = ("no_drafts",)   # בעיה של "היום": לא חוזרים עליה כל repeat_hours
 STATE_LAST_EVENT = "supervisor_last_event_id"
 STATE_SCOPES = "meta_scopes"   # נקרא ע"י src.engage.comment_links
 
@@ -228,14 +230,48 @@ class Supervisor:
         return found
 
     def alert(self, name: str, message: str, now: datetime) -> bool:
-        """שולח, אלא אם אותה התראה נשלחה ב-repeat_hours האחרונות."""
+        """שולח, אלא אם אותה התראה נשלחה ב-repeat_hours האחרונות (יומית: היום, באותו מצב)."""
         key = STATE_PREFIX + name
         last = get_state(self.db_path, key)
-        if last and now - datetime.fromisoformat(last) < timedelta(hours=float(self.cfg["repeat_hours"])):
+        if name in DAILY_ALERTS:
+            return self._daily_alert(key, last, message, now)
+        try:
+            recent = last and now - datetime.fromisoformat(last) < timedelta(hours=float(self.cfg["repeat_hours"]))
+        except ValueError:
+            recent = False
+        if recent:
             return False
         self.notify("🛡️ <b>מפקח</b>\n" + message)
         set_state(self.db_path, key, now.isoformat(timespec="seconds"))
         return True
+
+    @staticmethod
+    def _daily_state(last: str) -> dict:
+        import json
+        try:
+            data = json.loads(last) if last else {}
+        except ValueError:   # ערך מגרסה קודמת (חותמת זמן)
+            data = {}
+        return data if isinstance(data, dict) else {}
+
+    def _daily_alert(self, key: str, last: str, message: str, now: datetime) -> bool:
+        import json
+        state = self._daily_state(last)
+        today = now.date().isoformat()
+        if state.get("day") == today and state.get("message") == message and not state.get("cleared"):
+            return False   # כבר נשלחה היום, והמצב לא השתנה
+        self.notify("🛡️ <b>מפקח</b>\n" + message)
+        set_state(self.db_path, key, json.dumps({"day": today, "message": message, "cleared": False},
+                                                ensure_ascii=False))
+        return True
+
+    def clear(self, name: str, now: datetime) -> None:
+        """התראה יומית שהבדיקה שלה עברה: אם הבעיה תחזור היום - זה מצב חדש ותישלח שוב."""
+        import json
+        key = STATE_PREFIX + name
+        state = self._daily_state(get_state(self.db_path, key))
+        if state.get("day") == now.date().isoformat() and not state.get("cleared"):
+            set_state(self.db_path, key, json.dumps({**state, "cleared": True}, ensure_ascii=False))
 
     def run(self, now: datetime) -> dict:
         """עבודה מחזורית בבוט. בדיקה שנכשלה לא עוצרת את השאר."""
@@ -248,6 +284,8 @@ class Supervisor:
         for name, message in found.items():
             if message and self.alert(name, message, now):
                 sent.append(name)
+            elif not message and name in DAILY_ALERTS:
+                self.clear(name, now)
         backup = None
         try:
             backup = backup_db(self.db_path, self.backup_dir, now, int(self.cfg["backup_keep"]))

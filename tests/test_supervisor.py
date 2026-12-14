@@ -127,13 +127,40 @@ def test_same_alert_once_per_six_hours(tmp_path):
     db = tmp_path / "a.db"
     sent = []
     sup = supervisor(db, sent)
-    assert sup.run(at(14, 10))["sent"] == ["no_drafts"]
-    assert sup.run(at(14, 12))["sent"] == []
-    assert sup.run(at(14, 15, 59))["sent"] == []
-    assert sup.run(at(14, 16))["sent"] == ["no_drafts"]
+    assert sup.alert("meta_token", "🔑 x", at(14, 10))
+    assert not sup.alert("meta_token", "🔑 x", at(14, 12))
+    assert not sup.alert("meta_token", "🔑 x", at(14, 15, 59))
+    assert sup.alert("meta_token", "🔑 x", at(14, 16))
     assert len(sent) == 2 and sent[0].startswith("🛡️")
     # גם אחרי הפעלה מחדש (מצב ב-DB)
-    assert supervisor(db, sent).run(at(14, 17))["sent"] == []
+    assert not supervisor(db, sent).alert("meta_token", "🔑 x", at(14, 17))
+
+
+def test_no_drafts_once_a_day_again_only_if_state_changed(tmp_path):
+    db = tmp_path / "a.db"
+    sent = []
+    sup = supervisor(db, sent)
+    assert sup.run(at(14, 10))["sent"] == ["no_drafts"]
+    for hour in (12, 16, 22, 23):                     # היה: שוב ב-16:00 וב-22:00
+        assert sup.run(at(14, hour))["sent"] == []
+    assert supervisor(db, sent).run(at(14, 23, 30))["sent"] == []   # גם אחרי הפעלה מחדש
+    assert sup.run(at(15, 10))["sent"] == ["no_drafts"]             # יום חדש
+    # המצב השתנה: התוכן כובה (הבדיקה לא רצה) ... ונוצרה טיוטה = הבדיקה עברה
+    sup.content_on = lambda: False
+    assert sup.run(at(15, 11))["sent"] == []
+    sup.content_on = lambda: True
+    assert sup.run(at(15, 12))["sent"] == []          # כיבוי זמני הוא לא "הבעיה נפתרה"
+    sup.clear("no_drafts", at(15, 13))                # הבדיקה עברה (למשל טיוטה שנמחקה אחר כך)
+    assert sup.run(at(15, 14))["sent"] == ["no_drafts"]
+    assert len(sent) == 3
+
+
+def test_old_timestamp_state_still_works(tmp_path):
+    from src.core import events as ev
+    db = tmp_path / "a.db"
+    ev.set_state(db, "alert:no_drafts", at(14, 9).isoformat())   # מגרסה קודמת
+    sent = []
+    assert supervisor(db, sent).run(at(14, 10))["sent"] == ["no_drafts"]
 
 
 def test_network_checks_throttled(tmp_path):

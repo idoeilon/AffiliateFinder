@@ -650,10 +650,9 @@ def test_week_simulation(simulation):
     assert len(days) == DAYS and len(set(days)) == DAYS, days
     weekly = [t for t in sent if t.startswith("🧠 <b>סיכום שבועי")]
     assert len(weekly) == 1
-    # התראת המפקח "אין טיוטות": רק ביום שבו Claude נפל, ולכל היותר פעם ב-repeat_hours (6)
+    # התראת המפקח "אין טיוטות": פעם אחת, ביום שבו Claude נפל
     no_drafts = [at for at, t in world.sent_at() if "מפקח" in t and "לא נוצרו טיוטות" in t]
-    assert no_drafts and {at.date() for at in no_drafts} == {sim.at(4, "00:00").date()}, no_drafts
-    assert all(b - a >= timedelta(hours=6) for a, b in zip(no_drafts, no_drafts[1:]))
+    assert len(no_drafts) == 1 and no_drafts[0].date() == sim.at(4, "00:00").date(), no_drafts
 
     # ---- אין חריגה מסלוטים ----
     slot_times = {tuple(int(x) for x in s.split(":")) for s in SLOTS}
