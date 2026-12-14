@@ -8,6 +8,7 @@
   python main.py --schedule                # מצב add-on: ריצה יומית לפי options
   python main.py --content                 # תוכן מהטופ האחרון ב-DB, שליחה לטלגרם
   python main.py --content --dry-run       # טיוטות ממקור הדמה, מודפסות, בלי שליחה
+  python main.py --report                  # הדוח היומי עכשיו (מודפס, ונשלח אם יש טלגרם)
 """
 
 from __future__ import annotations
@@ -75,6 +76,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="מחולל התוכן (עם --dry-run: מה-mock, בלי שליחה)")
     parser.add_argument("--bot", action="store_true",
                         help="בוט האישור בלבד (כפתורי ✅/❌ בטלגרם), עד Ctrl+C")
+    parser.add_argument("--report", action="store_true",
+                        help="הדוח היומי עכשיו: מודפס, ונשלח לטלגרם אם מוגדר")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
@@ -119,6 +122,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.content:
         return content_command(args.dry_run, job, config, db_path, output_dir)
 
+    if args.report:
+        return report_command(config, db_path)
+
     if args.bot:
         bot = build_approval_bot(config, db_path)
         if not bot:
@@ -140,7 +146,14 @@ def main(argv: list[str] | None = None) -> int:
                 start_in_thread(bot)
 
         def daily_job() -> RunResult:
-            result = job()
+            from src.core.events import record_event
+            try:
+                result = job()
+            except Exception as exc:
+                record_event(db_path, "איתור", f"נכשל: {exc}")
+                raise
+            if not result.saved:
+                record_event(db_path, "איתור", "הפלט לא נכתב: " + "; ".join(result.problems))
             # התוכן רץ מיד אחרי האיתור, ורק אם נכתב פלט טרי
             if content_enabled and result.saved:
                 run_content_safely(result.products, config, db_path, output_dir)
@@ -181,13 +194,42 @@ def build_approval_bot(config: dict, db_path: Path):
         log.error("בוט האישור לא הופעל: %s", exc)
         return None
     from src.publish.meta import MetaError, build_publisher
-    settings = publish_settings(config)
+    settings = bot_settings(config)
     try:
         publisher = build_publisher(settings)
     except MetaError as exc:
         log.error("פרסום ב-Meta כבוי: %s", exc)
         publisher = None
     return ApprovalBot(sender, db_path, settings, publisher=publisher)
+
+
+def bot_settings(config: dict) -> dict:
+    """הגדרות publish מ-settings.yaml, ו-options של ה-add-on דורסים (report_time)."""
+    from src.publish.queue import publish_settings
+    settings = publish_settings(config)
+    options = load_ha_options()
+    if options.get("report_time") is not None:
+        settings["report_time"] = str(options["report_time"])
+    return settings
+
+
+def report_command(config: dict, db_path: Path) -> int:
+    """--report: מדפיס את הדוח של היום, ושולח לטלגרם אם יש פרטים."""
+    import re
+    from src.delivery.report import build_report
+    from src.delivery.telegram import TelegramError, TelegramSender
+    from src.publish.queue import local_now
+
+    settings = bot_settings(config)
+    text = build_report(db_path, local_now(settings["timezone"]))
+    print(re.sub(r"</?[a-z]+>", "", text))
+    credentials = get_content_credentials()
+    try:
+        TelegramSender(credentials.get("telegram_bot_token", ""),
+                       credentials.get("telegram_chat_id", "")).send_text(text)
+    except TelegramError as exc:
+        log.warning("הדוח לא נשלח לטלגרם: %s", exc)
+    return 0
 
 
 def run_content_safely(products: list[Product], config: dict, db_path: Path,
@@ -201,6 +243,8 @@ def run_content_safely(products: list[Product], config: dict, db_path: Path,
         run_content(products, config, db_path, output_dir, credentials, send=True)
     except Exception as exc:
         log.exception("מחולל התוכן נכשל")
+        from src.core.events import record_event
+        record_event(db_path, "תוכן", f"נכשל: {exc}")
         try:
             TelegramSender(credentials.get("telegram_bot_token", ""),
                            credentials.get("telegram_chat_id", "")).send_text(

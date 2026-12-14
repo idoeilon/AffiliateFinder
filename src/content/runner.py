@@ -245,6 +245,9 @@ def run_content(products: list[Product], config: dict, db_path: Path, output_dir
             send_approval(sender, db_path, draft, i, len(drafts), now, config)
         if failures:
             sender.send_text("❌ <b>טיוטות שנכשלו:</b>\n" + html.escape("\n".join(failures)[:3000]))
+            from src.core.events import record_event
+            for failure in failures:  # לדוח היומי
+                record_event(db_path, "תוכן", failure)
 
     if not drafts and failures:
         raise ContentError("כל הטיוטות נכשלו: " + "; ".join(failures))

@@ -301,6 +301,24 @@ class ApprovalBot:
         self._notify(links_message(row, result))
         return "💬 התגובה נוספה"
 
+    # ---------- דוח יומי ----------
+
+    def maybe_send_report(self) -> bool:
+        """שולח את הדוח היומי פעם אחת ביום, בשעה report_time (גם אחרי הפעלה מחדש)."""
+        from src.delivery import report
+        now = self.now_fn()
+        if not report.report_due(now, str(self.settings.get("report_time") or ""),
+                                 report.last_sent(self.db_path)):
+            return False
+        try:
+            self.sender.send_text(report.build_report(self.db_path, now))
+        except Exception:
+            log.exception("שליחת הדוח היומי נכשלה, ננסה שוב בסבב הבא")
+            return False
+        report.mark_sent(self.db_path, now)
+        log.info("הדוח היומי נשלח")
+        return True
+
     def _notify(self, text: str) -> None:
         try:
             self.sender.send_text(text)
@@ -344,6 +362,7 @@ class ApprovalBot:
         while not stop.is_set():
             try:
                 self.expire()
+                self.maybe_send_report()
                 self.publish_due()
                 self.poll_once()
                 self.publish_due()  # "פרסם עכשיו" שנלחץ הרגע - בלי לחכות לסבב הבא

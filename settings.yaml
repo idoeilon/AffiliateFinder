@@ -67,6 +67,7 @@ publish:
   slots: ["12:30", "17:30", "20:30"]   # טיוטה שאושרה נכנסת לסלוט הפנוי הבא
   approval_hours: 48         # טיוטה שלא אושרה עד אז - פגה
   poll_seconds: 50           # long polling מול טלגרם
+  report_time: "21:00"       # דוח יומי בטלגרם ("" = כבוי). report_time ב-add-on דורס
   # Meta: הטוקן רק ב-.env (META_ACCESS_TOKEN) או ב-option של ה-add-on (meta_access_token)
   facebook_page_id: "122810855075215"
   instagram_user_id: "17841479858771587"
