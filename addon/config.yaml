@@ -5,6 +5,8 @@ description: איתור מוצרים נמכרים מאתרי אפיליאייט 
 arch:
   - aarch64
 init: false
+# חיישנים ב-HA (ha_sensors_enabled): גישה ל-/core/api/states דרך ה-Supervisor
+homeassistant_api: true
 startup: application
 boot: auto
 map:
@@ -42,6 +44,7 @@ options:
   tiktok_refresh_token: ""
   telegram_control: false
   product_links_enabled: false
+  ha_sensors_enabled: false
 schema:
   app_key: str
   app_secret: password
@@ -74,3 +77,4 @@ schema:
   tiktok_refresh_token: password
   telegram_control: bool
   product_links_enabled: bool
+  ha_sensors_enabled: bool

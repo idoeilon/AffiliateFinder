@@ -168,6 +168,7 @@ def main(argv: list[str] | None = None) -> int:
         if not bot:
             return 1
         start_supervisor(config, db_path, True)
+        start_sensors(config, db_path)
         try:
             bot.run_forever()
         except KeyboardInterrupt:
@@ -178,6 +179,7 @@ def main(argv: list[str] | None = None) -> int:
         options = load_ha_options()
         log.info("מחולל התוכן: %s", "פעיל" if content_on() else "כבוי (content_enabled)")
         start_supervisor(config, db_path, content_on())
+        start_sensors(config, db_path)
         # הבוט רץ כשיש תוכן (אישורים) או שליטה מטלגרם, כדי שאפשר יהיה להדליק פיצ'רים בלי SSH
         if content_on() or telegram_control_enabled():
             from src.delivery.approval_bot import start_in_thread
@@ -477,6 +479,28 @@ def build_supervisor(config: dict, db_path: Path, content_enabled: bool = True):
     # בלי מחולל תוכן אין טיוטות לצפות להן. start_supervisor מחליף בבדיקה דינמית
     supervisor.content_on = lambda: content_enabled
     return supervisor
+
+
+def sensors_on() -> bool:
+    """ha_sensors_enabled - נבדק בכל סבב, כך ש-/enable ha_sensors חל מיד."""
+    return bool(load_ha_options().get("ha_sensors_enabled", False))
+
+
+def start_sensors(config: dict, db_path: Path):
+    """חיישנים ב-Home Assistant (thread משלו, כל 15 דקות). רץ רק כשהפיצ'ר פעיל."""
+    from src.core.events import get_state
+    from src.delivery.approval_bot import PAUSED_KEY
+    from src.finance.summary import finance_settings
+    from src.ha import sensors
+    from src.publish.queue import local_now
+
+    def collect() -> dict:
+        settings = bot_settings(config)
+        return sensors.collect_states(db_path, local_now(settings["timezone"]), settings["mode"],
+                                      get_state(db_path, PAUSED_KEY) == "1",
+                                      finance_settings(config)["usd_to_ils"])
+    return sensors.start_in_thread(sensors_on, lambda: sensors.SensorPublisher(sensors.supervisor_token()),
+                                   collect)
 
 
 def start_supervisor(config: dict, db_path: Path, content_enabled: bool):

@@ -402,6 +402,24 @@ python main.py --content             # מהטופ האחרון ב-DB, שליחה
 - **מי יכול לשלוח:** רק הצ'אט המורשה.
 - **מה רץ:** טיוטה אחת בכל פעם, ברקע.
 
+## חיישנים ב-Home Assistant
+
+כבוי כברירת מחדל (`ha_sensors_enabled: false`). כשמדליקים (באפשרויות או `/enable ha_sensors`),
+ה-add-on מעדכן כל 15 דקות את הישויות האלה דרך ה-Supervisor API (`/core/api/states`):
+
+| ישות | מה |
+|---|---|
+| `sensor.affiliate_finder_posts_today` | פרסומים היום (פייסבוק/אינסטגרם) |
+| `sensor.affiliate_finder_income_month` | הכנסה מתחילת החודש (₪) |
+| `sensor.affiliate_finder_pending_drafts` | טיוטות שממתינות לאישור |
+| `sensor.affiliate_finder_mode` | auto / approve / paused |
+| `sensor.affiliate_finder_last_error` | השגיאה האחרונה (והזמן שלה ב-`at`) |
+
+ב-`config.yaml` של ה-add-on מוגדר `homeassistant_api: true`, כדי שה-Supervisor ייתן
+`SUPERVISOR_TOKEN`. זו רק הרשאה, החיישנים עצמם נשארים כבויים עד שמדליקים. הטוקן נשלח רק
+בכותרת, ולוגים מציגים רק סוג שגיאה או קוד HTTP. ישויות שנוצרות כך לא נשמרות אחרי
+הפעלה מחדש של Home Assistant, והן חוזרות בעדכון הבא (עד 15 דקות).
+
 ## אישור בטלגרם ותור פרסום (שלב 3, חלק 1)
 
 אחרי כל טיוטה בטלגרם מגיעה הודעה עם **✅ פרסם** / **❌ דלג**:
