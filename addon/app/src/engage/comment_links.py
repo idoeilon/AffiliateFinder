@@ -29,6 +29,7 @@ DEFAULTS = {
     "enabled": False,
     "keywords": ["לינק", "קישור", "איפה קונים"],
     "lookback_days": 7,
+    "retention_days": 90,         # רשומות התשובות נמחקות אחרי N ימים (כמו שכתוב במדיניות הפרטיות)
     "interval_minutes": 15,
     "max_per_run": 10,
     "max_per_hour": 30,
@@ -64,6 +65,24 @@ CREATE TABLE IF NOT EXISTS comment_replies (
     PRIMARY KEY (platform, draft_id, user_id)
 );
 """
+
+
+def purge_old(db_path: Path, now: datetime, days: int) -> int:
+    """מחיקת רשומות תשובה ישנות (מדיניות הפרטיות: נשמרות retention_days ימים)."""
+    cutoff = (now - timedelta(days=days)).isoformat(timespec="seconds")
+    with _connect(db_path) as conn:
+        removed = conn.execute("DELETE FROM comment_replies WHERE replied_at < ?", (cutoff,)).rowcount
+    if removed:
+        log.info("תגובה->לינק: נמחקו %d רשומות ישנות מ-%d ימים", removed, days)
+    return removed
+
+
+def forget_user(db_path: Path, ident: str) -> int:
+    """בקשת מחיקה: כל הרשומות של משתמש, לפי המזהה שלו בפלטפורמה או לפי מזהה התגובה."""
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT user_id FROM comment_replies WHERE comment_id = ?", (str(ident),)).fetchone()
+        user = row[0] if row else str(ident)
+        return conn.execute("DELETE FROM comment_replies WHERE user_id = ?", (user,)).rowcount
 
 
 def settings(config: dict, options: dict | None = None) -> dict:
@@ -270,6 +289,7 @@ class CommentResponder:
 
     def run(self, now: datetime) -> dict:
         from src.analytics.insights import recent_posts
+        purge_old(self.db_path, now, int(self.cfg["retention_days"]))
         self.sent = 0
         self.dm = dm_allowed(self.db_path)
         blocked: set[str] = set()

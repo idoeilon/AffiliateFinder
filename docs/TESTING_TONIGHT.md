@@ -1,37 +1,38 @@
-# בדיקה אמיתית: מעבר מ-0.9.1 ל-0.12.x
+# בדיקה אמיתית: מעבר מ-0.9.1 ל-0.13.x
 
 צ'קליסט לערב אחד. העיקרון: **הכול כבוי בהתחלה**, מדליקים רכיב אחד בכל פעם, בודקים אותו
-בפקודה שלו, ורק אז ממשיכים לרכיב הבא. `publish_mode` נשאר `approve` עד הסוף.
+בפקודה שלו, ורק אז ממשיכים לרכיב הבא. מצב הפרסום נשאר `approve` עד הסוף.
+
+מ-0.13 כל הבדיקות נעשות **מטלגרם**, בלי SSH ובלי `docker exec`.
 
 סמנו `[x]` בכל שלב שעבר.
 
 ---
 
-## 0. איך מריצים פקודות בדיקה
+## 0. איך בודקים: פקודות בטלגרם
 
-יש שתי דרכים:
+הפקודות עובדות רק כש-`telegram_control: true`, ורק מה-`telegram_chat_id` המורשה. הודעות מכל צ'אט אחר נזרקות.
 
-**א. בתוך ה-add-on ב-HA.** צריך את התוסף Advanced SSH & Web Terminal, עם Protection mode כבוי.
+| פקודה | מה עושה | במקום |
+|---|---|---|
+| `/check` | בודק כל חיבור ומחזיר ✅/❌: Meta (כולל הרשאות חסרות), AliExpress, ElevenLabs, fal, Claude. לא מציג מפתחות | — |
+| `/report` | הדוח היומי עכשיו | `--report` |
+| `/categories` | רשימת הקטגוריות מ-AliExpress | `--list-categories` |
+| `/supervisor` | סבב אחד של המפקח, עם התוצאה | `--supervisor --once` |
+| `/run` | מחזור איתור המוצרים והתוכן, עכשיו | הריצה היומית |
+| `/features` | כל הפיצ'רים, on/off, ו-✱ ליד מה שנקבע מטלגרם | — |
+| `/enable X` · `/disable X` | מדליק/מכבה פיצ'ר בזמן ריצה. נשמר ב-DB וגובר על ה-options | עריכת options + הפעלה מחדש |
+| `/reset X` | מחזיר את X (או `mode`) לערך שב-options | — |
+| `/mode approve\|auto` | מצב הפרסום | `publish_mode` |
+| `/status` · `/pause` · `/resume` | מצב התור, עצירה והמשך פרסום | — |
+| `/help` | רשימת הפקודות | — |
 
-```bash
-docker ps --format '{{.Names}}' | grep affiliate_finder
-```
+- כל שינוי נרשם ב-events ומופיע בדוח.
+- `/run`, `/check`, `/categories` ו-`/supervisor` רצים ברקע. אם אחת מהן עדיין רצה, התשובה היא "⏳ כבר רץ".
+- **שינוי מטלגרם גובר על ה-options עד `/reset`.** אם מכבים משהו ב-options והוא עדיין דלוק, `/features` יראה ✱ לידו. במקרה כזה צריך `/reset <שם>`.
 
-```bash
-docker exec -it <שם-המכולה> python3 /app/main.py --report --output /share/affiliate-finder
-```
-
-בכל הפקודות בהמשך, `python main.py ...` פירושו `docker exec -it <שם-המכולה> python3 /app/main.py ... --output /share/affiliate-finder`.
-
-**ב. ב-Windows.** עובדים עם `.env` מקומי ועם עותק של ה-DB:
-
-```bash
-python main.py --report --output C:\temp\af-test
-```
-
-> ⚠️ **לא להריץ `--bot` או `--schedule` בזמן שה-add-on פועל.** שני תהליכים שקוראים
+> ⚠️ **לא להריץ `--bot` או `--schedule` ב-Windows בזמן שה-add-on פועל.** שני תהליכים שקוראים
 > getUpdates מאותו בוט טלגרם מתנגשים (HTTP 409), ולחיצות על ✅/❌ עלולות ללכת לאיבוד.
-> `--report`, `--supervisor --once`, `--list-categories` ו-`--content --dry-run` בטוחות לצד ה-add-on.
 
 ---
 
@@ -40,37 +41,42 @@ python main.py --report --output C:\temp\af-test
 - [ ] **גיבוי HA חלקי.** Settings → System → Backups → Create backup → Partial. לסמן את
       add-on Affiliate Finder **ואת תיקיית share**.
 - [ ] **עותק ידני של ה-DB.** להעתיק את `/share/affiliate-finder/affiliate_finder.db` ל-
-      `/share/affiliate-finder-091-backup/` (אפשר דרך Samba או File editor). זו רשת הביטחון לחזרה.
+      `/share/affiliate-finder-091-backup/` (דרך Samba או File editor). זו רשת הביטחון לחזרה.
 - [ ] **צילום מסך של ה-options הנוכחיים.** האפשרויות הישנות נשמרות בעדכון, אבל טוב שיהיו בצד.
 - [ ] **לרשום מה מצב הפרסום עכשיו.** אם ב-0.9.1 `publish_enabled` דלוק, לכבות אותו לפני העדכון.
 
-## 2. התקנת 0.12.x
+## 2. התקנת 0.13.x
 
-`main` עדיין על 0.9.1. הגרסה החדשה נמצאת ב-branch `feature/batch-dec14-d` (0.12.1).
+`main` עדיין על 0.9.1. הגרסה החדשה נמצאת ב-branch `feature/batch-dec14-e` (0.13.0).
 
 - [ ] **להחליף את כתובת המאגר.** Settings → Add-ons → Add-on Store → ⋮ → Repositories:
-  1. להסיר את `https://github.com/idoeilon/AffiliateFinder`
-  2. להוסיף `https://github.com/idoeilon/AffiliateFinder#feature/batch-dec14-d`
-- [ ] **לרענן ולעדכן.** ⋮ → Check for updates. ה-add-on אמור להציע 0.12.1. Update.
+  1. להסיר את `https://github.com/idoeilon/AffiliateFinder` (או את `#feature/batch-dec14-d`, אם הוא כבר מותקן)
+  2. להוסיף `https://github.com/idoeilon/AffiliateFinder#feature/batch-dec14-e`
+- [ ] **לרענן ולעדכן.** ⋮ → Check for updates. ה-add-on אמור להציע 0.13.0. Update.
       הבנייה על ה-Pi לוקחת כמה דקות.
+- [ ] **HA יבקש לאשר הרשאה חדשה:** `homeassistant_api`. היא נדרשת לחיישנים (5.13) ולא עושה כלום כל עוד הם כבויים.
 - [ ] **לא להפעיל עדיין.** קודם לעבור על ה-options בסעיף 3.
 
 ## 3. אפשרויות ה-add-on: מצב התחלה
 
-אפשרויות חדשות מאז 0.9.1 מופיעות עם ברירות מחדל בטוחות. לוודא שזה המצב לפני ההפעלה הראשונה:
+אפשרויות חדשות מאז 0.9.1 מופיעות עם ברירות מחדל בטוחות. **השינוי היחיד לפני ההפעלה: `telegram_control: true`.**
 
 | אפשרות | ערך התחלתי | הערה |
 |---|---|---|
+| `telegram_control` | **`true`** | **להדליק.** הפקודות בטלגרם הן כלי הבדיקה. ברירת המחדל `false` |
 | `run_on_start` | `false` | |
 | `content_enabled` | `false` | |
 | `publish_enabled` | `false` | |
-| `publish_mode` | `approve` | **ברירת המחדל שונתה מ-auto ל-approve ב-0.12.1** |
+| `publish_mode` | `approve` | ברירת המחדל (גם בקוד) היא approve |
 | `report_time` | `21:00` | ריק = בלי דוח. העבודות היומיות (אנליסט, הזמנות) רצות גם אז, ב-21:00 |
 | `bio_enabled` | `false` | |
+| `legal_enabled` | `false` | ושלושת `legal_*` ריקים. ראו 5.8 |
 | `avatar_enabled` | `false` | |
 | `comment_links_enabled` | `false` | |
 | `tiktok_enabled` | `false` | |
 | `tiktok_manual` | `false` | |
+| `product_links_enabled` | `false` | ראו 5.12 |
+| `ha_sensors_enabled` | `false` | ראו 5.13 |
 
 המפתחות הקיימים (`app_key`, `app_secret`, `tracking_id`, `telegram_*`, `anthropic_api_key`,
 `elevenlabs_api_key`, `meta_*`) נשארים כמו שהם. המפתחות החדשים (`bio_github_token`, `fal_key`,
@@ -83,71 +89,101 @@ python main.py --report --output C:\temp\af-test
 בהפעלה הראשונה ה-DB עובר מיגרציה. העמודה `account_id` נוספת לכל הטבלאות, ושום שורה לא נמחקת.
 
 - [ ] **בלוג:** `מיגרציה v1: גיבוי לפני השינוי` ואחריה `מיגרציה v1: account_id נוסף ל-...`, ואין Traceback.
-- [ ] **הגיבוי נוצר.** קיים קובץ `/share/affiliate-finder/backups/pre-migration-v1-affiliate_finder.db`.
+- [ ] **הגיבוי נוצר.** קיים קובץ `/share/affiliate-finder/backups/pre-migration-v1-affiliate_finder.db` (רואים ב-Samba או ב-File editor).
 - [ ] **המפקח עלה.** בלוג מופיעה השורה `המפקח פעיל (כל ... דקות)`. הוא רץ גם כש-`content_enabled` כבוי.
+- [ ] **הבוט עונה.** שולחים `/help` ומקבלים את רשימת הפקודות. אם התשובה היא רק "פקודות: /pause /resume /status", זה אומר ש-`telegram_control` כבוי.
+- [ ] `/features`: הכול off.
 
 ## 5. רכיב אחר רכיב
 
-לכל שלב: מה מדליקים, פקודת בדיקה, ומה אמור לקרות. אם שלב נכשל, עוצרים ומכבים רק אותו.
+לכל שלב: מה מדליקים, פקודת בדיקה, ומה אמור לקרות. אם שלב נכשל, עוצרים ומכבים רק אותו (`/disable X`).
+
+**הדלקה:** אפשר ב-options (ואז הפעלה מחדש) או ב-`/enable X`, שחל מיד ונשמר ב-DB. לבדיקה הערב
+`/enable` נוח יותר. בסוף הערב כדאי להעביר את המצב הסופי ל-options ולהריץ `/reset` לכל פיצ'ר, כדי
+שמקור האמת יהיה אחד.
+
+### 5.0 בדיקת חיבורים
+- [ ] `/check`. ✅ ל-AliExpress, Claude ו-Telegram. ל-Meta, ElevenLabs ו-fal: ✅ אם המפתח מולא, אחרת סימן כבוי ו"אין מפתח".
+- [ ] אם ל-Meta חסרה הרשאה, היא מופיעה בשם, לפי קבוצה (פרסום, ביצועים, תגובה→לינק, DM באינסטגרם).
+- [ ] הבדיקה של fal עקיפה. היא מבקשת סטטוס של משימה שלא קיימת, ורק 401/403 נחשב ❌.
 
 ### 5.1 AliExpress (האיתור)
-- [ ] `python main.py --list-categories` מחזיר את רשימת הקטגוריות. זה מוכיח שהמפתחות והחתימה עובדים.
-- [ ] `python main.py --dry-run` רץ על ה-mock, בלי API.
-- [ ] `python main.py --source aliexpress --top 5` עושה ריצה אמיתית ומציג 5 מוצרים עם לינק קצר (`s.click.aliexpress.com/e/_...`).
+- [ ] `/categories` מחזיר את רשימת הקטגוריות. זה מוכיח שהמפתחות והחתימה עובדים.
+- [ ] `/run` (כש-`content_enabled` כבוי) מריץ איתור אמיתי ומחזיר כמה מוצרים נמצאו. בלי טיוטות.
 - [ ] אופציונלי: `run_on_start: true` והפעלה מחדש. אחרי שזה עובד, להחזיר ל-`false`.
 
 ### 5.2 טלגרם והדוח
-- [ ] `python main.py --report` מדפיס את הדוח וגם שולח אותו לטלגרם.
+- [ ] `/report` שולח את הדוח.
 - [ ] בדוח יש "🔗 X מתוך Y הזמנות קושרו לפוסט לפי sub ID". בהתחלה זה 0 מתוך 0, וזה תקין.
+- [ ] בדוח מופיעים האירועים "שליטה" של ה-`/enable` וה-`/run` שהרצתם.
 
 ### 5.3 המפקח
-- [ ] `python main.py --supervisor --once` מריץ סבב אחד. אם יש בעיה, מגיעה התראה לטלגרם. נוצר גיבוי יומי ב-`backups/`.
-- [ ] אם `content_enabled` כבוי, לא אמורה להגיע התראה על "לא נוצרו טיוטות".
+- [ ] `/supervisor` מריץ עכשיו את כל בדיקות המפקח ומחזיר את הממצאים (או "✅ אין ממצאים").
+- [ ] הגיבוי היומי נוצר מהמפקח עצמו (לא מהפקודה). אחרי יום, יש קובץ חדש ב-`backups/`.
+- [ ] כש-`content_enabled` כבוי, לא אמורה להגיע התראה על "לא נוצרו טיוטות".
 
 ### 5.4 מחולל התוכן (Claude)
-- [ ] `python main.py --content --dry-run` עובד על mock, בלי שליחה ובלי API.
-- [ ] להדליק `content_enabled: true` ולהפעיל מחדש.
-- [ ] `python main.py --content` מייצר טיוטה אמיתית שמגיעה לטלגרם עם כפתורים.
-      ⚠️ לא להריץ את זה ידנית אם ה-add-on כבר מריץ בוט. אפשר לחכות ל-`run_time`, או לשנות אותו לעוד כמה דקות.
+- [ ] `/enable content`.
+- [ ] `/run` מייצר טיוטה אמיתית שמגיעה לטלגרם עם כפתורים.
 - [ ] בטיוטה יש גילוי נאות: קישור שותפים ופרסונת AI.
 - [ ] **sub ID:** בלוג אין "לינק עם sub ID נכשל". אם יש, ההזמנות יקושרו לפי זמן כמו קודם (ראו סעיף 7).
 
 ### 5.5 קול (ElevenLabs)
-- [ ] יש `elevenlabs_api_key`. בטיוטה הבאה יש ריל עם קריינות.
-- [ ] `python main.py --supervisor --once` לא מתריע על מכסה. אם מגיע 401, למפתח חסרה הרשאת `user_read`.
+- [ ] יש `elevenlabs_api_key`, ו-`/check` מראה ✅. בטיוטה הבאה יש ריל עם קריינות.
+- [ ] `/supervisor` לא מתריע על מכסה. אם מגיע 401, למפתח חסרה הרשאת `user_read`.
 
 ### 5.6 פרסום ב-Meta (פייסבוק), עדיין במצב approve
-- [ ] להדליק `publish_enabled: true`. `publish_mode` נשאר `approve`.
-- [ ] `python main.py --supervisor --once` לא מתריע על הטוקן של Meta.
-- [ ] ללחוץ ✅ על טיוטה אחת. היא נכנסת לתור ומתפרסמת בסלוט הבא. לבדוק שהפוסט בדף נראה תקין.
+- [ ] `/enable publish`. `/features` מראה publish on. `/mode` לא משנים.
+- [ ] `/check`: אין הרשאות חסרות בקבוצה "פרסום". `/supervisor` לא מתריע על הטוקן.
+- [ ] ללחוץ ✅ על טיוטה אחת. היא נכנסת לתור (`/status`) ומתפרסמת בסלוט הבא. לבדוק שהפוסט בדף נראה תקין.
 
 ### 5.7 אינסטגרם
 - [ ] יש `meta_ig_user_id`. הטיוטה הבאה שמאושרת מתפרסמת גם כריל באינסטגרם.
 
-### 5.8 דף הביו (GitHub Pages)
-- [ ] `bio_enabled: true`, `bio_repo: owner/name`, `bio_branch`, `bio_github_token`.
-- [ ] אחרי הפרסום הבא, הדף בריפו מתעדכן ומופיע בו המוצר.
+### 5.8 דף הביו (GitHub Pages) ודפים משפטיים
+- [ ] ב-options: `bio_repo: owner/name`, `bio_branch`, `bio_github_token`. אחר כך `/enable bio`.
+- [ ] תוך דקה הדף נדחף לריפו. הוא נדחף גם בהפעלה ופעם ביום, לא רק אחרי פרסום, וקובץ שלא השתנה לא נדחף שוב.
+- [ ] **דפים משפטיים:** ממלאים ב-options את `legal_operator_name`, `legal_contact_email`, `legal_effective_date`, ואז `legal_enabled: true` (או `/enable legal`).
+- [ ] בריפו נוספים `privacy.html`, `privacy-en.html`, `terms.html`, `terms-en.html`, ובתחתית דף הביו יש קישורים אליהם.
+- [ ] לקרוא את הדפים. הם מתארים מה הקוד באמת שומר: מזהה משתמש בפלטפורמה ומזהה תגובה, בלי שם משתמש ובלי תוכן התגובה, ומחיקה אוטומטית אחרי 90 יום.
+- [ ] את הכתובות האלה מזינים ב-Meta וב-TikTok (ראו `docs/META_APP_REVIEW.md` ו-`docs/TIKTOK_AUDIT.md`).
 
 ### 5.9 תגובה → לינק
-- [ ] `comment_links_enabled: true`.
-- [ ] בדוח היומי מופיע סעיף תגובה→לינק.
-- [ ] אם חסרה `instagram_manage_messages`, מופיע בדוח "📸 אינסטגרם בלי DM". באינסטגרם עונים רק
+- [ ] `/enable comment_links`.
+- [ ] בדוח (`/report`) מופיע סעיף תגובה→לינק.
+- [ ] אם חסרה `instagram_manage_messages` (רואים ב-`/check`), מופיע בדוח "📸 אינסטגרם בלי DM". באינסטגרם עונים רק
       בתגובה ציבורית "הלינק בביו 🔗", בלי DM.
 - [ ] להגיב על פוסט מחשבון אחר בטריגר המוגדר. תוך כ-15 דקות מגיעה תשובה.
+      ⚠️ כל עוד האפליקציה ב-Meta במצב פיתוח, DM מגיע רק לחשבונות שיש להם תפקיד באפליקציה.
+- [ ] בקשת מחיקה: `/forget <מזהה משתמש או מזהה תגובה>` מוחק את הרשומות ומדווח כמה נמחקו.
 
 ### 5.10 אווטאר (fal / Kling)
-- [ ] `avatar_image_path`: התמונה של נועה ב-`/share/...`. ממלאים גם `fal_key` ו-`avatar_enabled: true`.
+- [ ] `avatar_image_path`: התמונה של נועה ב-`/share/...`. ממלאים גם `fal_key`, ואז `/enable avatar`.
 - [ ] הריל הבא נפתח בקליפ של נועה, בלי אזהרת "אווטאר" בטיוטה. יש לזה עלות לכל קליפ חדש, ומשפט פתיחה שחוזר מגיע מה-cache.
 
 ### 5.11 TikTok
-- [ ] **קודם ידני:** `tiktok_enabled: true`, `tiktok_manual: true`. אחרי פרסום, הבוט שולח לטלגרם את הסרטון ואת הכיתוב להעלאה ידנית.
+- [ ] **קודם ידני:** `/enable tiktok` ו-`/enable tiktok_manual`. אחרי פרסום, הבוט שולח לטלגרם את הסרטון ואת הכיתוב להעלאה ידנית.
 - [ ] **ישיר, רק אחרי אישור האפליקציה ב-TikTok:**
-  1. `tiktok_manual: false` ומילוי `tiktok_client_key`, `tiktok_client_secret` ו-`tiktok_refresh_token`.
+  1. `/disable tiktok_manual` ומילוי `tiktok_client_key`, `tiktok_client_secret` ו-`tiktok_refresh_token` ב-options.
   2. הפרסום הראשון הולך ל-SELF_ONLY.
-  3. בדיקה: אחרי רענון, ה-refresh token החדש נשמר ב-`/data/runtime_secrets.json` (לא ב-DB), והפעלה מחדש לא מחייבת להדביק טוקן חדש.
+  3. בדיקה: אחרי רענון, ה-refresh token החדש נשמר ב-`/data/runtime_secrets.json` (הרשאות 600, בתוך ה-add-on), לא ב-DB שב-`/share`. הפעלה מחדש לא מחייבת להדביק טוקן חדש.
+  4. מי שהריץ גרסה קודמת עם TikTok ישיר: בהפעלה הראשונה הטוקן עובר מה-DB לקובץ ונמחק מה-DB ומהגיבויים שב-`backups/`.
 
-### 5.12 מצב auto: אחרון, ורק אחרי כמה ימים תקינים
-- [ ] `publish_mode: auto`, רק אחרי כמה ימים בלי שגיאות בדוח ובלי התראות מהמפקח.
+### 5.12 מוצר לפי בקשה
+- [ ] `/enable product_links`.
+- [ ] לשלוח לבוט לינק של AliExpress (מלא או מקוצר `a.aliexpress.com/...`). מגיעה "🔗 קיבלתי! מושכת את המוצר...", ואחריה טיוטה עם הכותרת "🔗 טיוטה למוצר שביקשת" וכפתורים רגילים.
+- [ ] מוצר שלא בתוכנית השותפים או בלי עמלה נדחה עם הסבר, ולא נוצרת טיוטה.
+- [ ] הבדיקות הרגילות על הטיוטה (גילוי נאות, אורך, מילים אסורות) חלות גם כאן.
+
+### 5.13 חיישנים ב-Home Assistant
+- [ ] `/enable ha_sensors`.
+- [ ] תוך דקה מופיעים ב-HA (Developer tools → States) `sensor.affiliate_finder_posts_today`, `_income_month`,
+      `_pending_drafts`, `_mode`, `_last_error`. הם מתעדכנים כל 15 דקות.
+- [ ] אחרי הפעלה מחדש של HA החיישנים נעלמים עד העדכון הבא. זה צפוי, כי הם לא נשמרים ב-HA.
+- [ ] אם בלוג יש "אין SUPERVISOR_TOKEN", לוודא שההרשאה `homeassistant_api` אושרה בעדכון.
+
+### 5.14 מצב auto: אחרון, ורק אחרי כמה ימים תקינים
+- [ ] `/mode auto`, רק אחרי כמה ימים בלי שגיאות בדוח ובלי התראות מהמפקח. חזרה: `/mode approve`.
 
 ---
 
@@ -158,16 +194,16 @@ python main.py --report --output C:\temp\af-test
 
 ### דרך א: להשאיר את הנתונים החדשים (מומלץ)
 1. [ ] לעצור את ה-add-on (Stop).
-2. [ ] להריץ את הפקודה עם 0.12.x. אפשר מתוך המכולה: להפעיל אותה לרגע ולהריץ דרך `docker exec`. אפשר גם ב-Windows על עותק של ה-DB:
+2. [ ] להריץ את הפקודה עם 0.13.x ב-Windows, על עותק של ה-DB (מעתיקים דרך Samba, מריצים, ומחזירים). זה המקום היחיד בצ'קליסט שצריך שורת פקודה:
    ```bash
    python main.py --downgrade-db --output /share/affiliate-finder
    ```
    - הפקודה יוצרת קודם גיבוי: `backups/pre-downgrade-affiliate_finder.db`.
    - אחר כך היא מסירה את `account_id` מכל הטבלאות ומחזירה את `user_version` ל-0.
-   - טבלאות שנוספו ב-0.10 עד 0.12 (טיוטות, הזמנות, עלויות...) נשארות, ו-0.9.1 פשוט מתעלם מהן.
+   - טבלאות שנוספו ב-0.10 עד 0.13 (טיוטות, הזמנות, עלויות...) נשארות, ו-0.9.1 פשוט מתעלם מהן.
 3. [ ] להחזיר את ה-add-on ל-0.9.1, באחת משתי דרכים:
    - **לשחזר את הגיבוי של HA** (סעיף 1). זה מחזיר את ה-add-on ואת ה-options. אם הגיבוי כלל את share, הוא מחזיר גם את ה-DB הישן.
-   - **או להתקין מחדש:** להסיר את המאגר עם `#feature/batch-dec14-d`, להוסיף שוב את `https://github.com/idoeilon/AffiliateFinder` (main = 0.9.1), Uninstall/Install, ולהזין את ה-options מצילום המסך.
+   - **או להתקין מחדש:** להסיר את המאגר עם `#feature/batch-dec14-e`, להוסיף שוב את `https://github.com/idoeilon/AffiliateFinder` (main = 0.9.1), Uninstall/Install, ולהזין את ה-options מצילום המסך.
 4. [ ] להפעיל ולוודא בלוג שהריצה היומית כותבת בלי שגיאות SQLite.
 
 ### דרך ב: לחזור למצב של לפני העדכון
@@ -176,7 +212,7 @@ python main.py --report --output C:\temp\af-test
 - **מאבדים** כל מה שנאסף מאז העדכון: מוצרים, טיוטות והזמנות.
 
 ### אחרי חזרה
-- אם רוצים לנסות שוב את 0.12.x, אין צורך בשום פעולה. המיגרציה תרוץ שוב בהפעלה הראשונה.
+- אם רוצים לנסות שוב את 0.13.x, אין צורך בשום פעולה. המיגרציה תרוץ שוב בהפעלה הראשונה.
 
 ---
 

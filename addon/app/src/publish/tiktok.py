@@ -67,20 +67,20 @@ def _fingerprint(token: str) -> str:
 
 
 class TokenStore:
-    """ה-refresh token האחרון ב-DB (טבלת state), כי TikTok יכולה להחליף אותו בכל רענון.
+    """ה-refresh token האחרון, כי TikTok יכולה להחליף אותו בכל רענון.
 
-    בהפעלה: קודם מה-DB, ורק אם אין שם - מה-options. אם הטוקן ב-options הוחלף ידנית
+    נשמר בקובץ הסודות הפרטי (/data של ה-add-on, הרשאות 600), לא ב-DB שב-/share.
+    בהפעלה: קודם מהקובץ, ורק אם אין שם - מה-options. אם הטוקן ב-options הוחלף ידנית
     (התחברות מחדש), הוא גובר על השמור. הטוקן לא נכתב ללוג.
     """
 
-    def __init__(self, db_path: Path, options_token: str = ""):
-        self.db_path = db_path
+    def __init__(self, store, options_token: str = ""):
+        self.store = store
         self.options_token = options_token
 
     def initial(self) -> str:
-        from src.core.events import get_state
-        saved = get_state(self.db_path, STATE_TOKEN)
-        origin = get_state(self.db_path, STATE_ORIGIN)
+        saved = self.store.get(STATE_TOKEN)
+        origin = self.store.get(STATE_ORIGIN)
         if saved and (not self.options_token or origin == _fingerprint(self.options_token)):
             return saved
         if saved:
@@ -88,9 +88,7 @@ class TokenStore:
         return self.options_token or saved
 
     def save(self, token: str) -> None:
-        from src.core.events import set_state
-        set_state(self.db_path, STATE_TOKEN, token)
-        set_state(self.db_path, STATE_ORIGIN, _fingerprint(self.options_token))
+        self.store.update({STATE_TOKEN: token, STATE_ORIGIN: _fingerprint(self.options_token)})
 
 
 def tiktok_settings(config: dict, options: dict | None = None) -> dict:
@@ -298,10 +296,12 @@ class ManualTikTok:
         return {"status": "manual_sent", "publish_id": "", "post_id": ""}
 
 
-def build_tiktok(config: dict, sender, options: dict | None = None, db_path: Path | None = None):
+def build_tiktok(config: dict, sender, options: dict | None = None, db_path: Path | None = None,
+                 secrets=None):
     """(מפרסם, הגדרות), או (None, הגדרות) כשכבוי / חסרים מפתחות. ידני גובר על direct post.
 
-    db_path = לשמירת ה-refresh token המתחלף (ראו TokenStore)."""
+    secrets = SecretStore לשמירת ה-refresh token המתחלף (ראו TokenStore). db_path = רק כדי
+    להעביר טוקן שנשמר ב-DB בגרסה קודמת לקובץ ולמחוק אותו משם."""
     from src.core.settings import get_credentials, load_ha_options
     options = load_ha_options() if options is None else options
     cfg = tiktok_settings(config, options)
@@ -311,7 +311,11 @@ def build_tiktok(config: dict, sender, options: dict | None = None, db_path: Pat
         return None, cfg
     creds = get_credentials(keys=CREDENTIAL_KEYS)
     try:
-        store = TokenStore(db_path, creds["tiktok_refresh_token"]) if db_path else None
+        from src.core.secrets_store import SecretStore, migrate_db_secrets
+        secrets = secrets or SecretStore()
+        if db_path:
+            migrate_db_secrets(db_path, secrets)
+        store = TokenStore(secrets, creds["tiktok_refresh_token"])
         return TikTokPublisher(creds["tiktok_client_key"], creds["tiktok_client_secret"],
                                creds["tiktok_refresh_token"], cfg, token_store=store), cfg
     except TikTokError as exc:

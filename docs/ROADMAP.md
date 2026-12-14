@@ -16,6 +16,10 @@
 7. ב-0.12.1: מעקב הזמנות לפי פוסט (sub ID, ממתין לאימות מול ה-API), refresh token של TikTok
    נשמר ב-DB, מפקח עצמאי מבוט האישור, אינסטגרם בלי DM ("הלינק בביו"), `--downgrade-db`
    וצ'קליסט בדיקה (docs/TESTING_TONIGHT.md).
+8. ב-0.13.0: טוקנים סודיים מזמן ריצה עברו ל-/data (קובץ 600, לא ב-DB), דפים משפטיים (פרטיות ותנאי
+   שימוש, עברית ואנגלית), מסמכי הכנה ל-App Review של Meta ול-audit של TikTok, שליטה מטלגרם
+   (/mode /features /enable /disable /reset /run /report /categories /check /supervisor /forget),
+   מוצר לפי לינק ששולחים לבוט, וחיישנים ב-Home Assistant. כל החדש כבוי כברירת מחדל.
 
 ## איש השיווק – גרסה אורגנית בלבד
 

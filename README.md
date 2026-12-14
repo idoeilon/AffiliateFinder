@@ -639,8 +639,9 @@ metric שלא קיים או שאין עליו הרשאה – מדלגים עלי
 `terms.html`, `terms-en.html`), שנדחפים לאותו repo לצד `index.html`. בתחתית דף הביו יש קישורים אליהם.
 Meta ו-TikTok דורשות את הכתובות האלה כדי לאשר את האפליקציות.
 
-- **ההפעלה:** `bio.legal.enabled: true` ב-settings.yaml. כבוי כברירת מחדל. ממלאים `operator_name`,
-  `contact_email` ו-`effective_date`. בלי אחד מהם נכתבת אזהרה ללוג.
+- **ההפעלה:** ב-add-on: `legal_enabled: true` וממלאים `legal_operator_name`, `legal_contact_email`
+  ו-`legal_effective_date` (או `/enable legal` מטלגרם). מחוץ ל-add-on: `bio.legal` ב-settings.yaml.
+  כבוי כברירת מחדל. בלי אחד השדות נכתבת אזהרה ללוג. הדפים נדחפים רק כש-`bio_enabled` דלוק.
 - **התוכן משקף את הקוד:**
   - תגובה->לינק שומרת רק את מזהה המשתמש בפלטפורמה, את מזהה התגובה, את הפוסט ואת זמן התשובה.
   - תוכן התגובה נקרא רק כדי לזהות מילת מפתח, ולא נשמר.

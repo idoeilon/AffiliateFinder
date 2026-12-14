@@ -23,6 +23,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import time
 
 import requests
@@ -70,6 +71,53 @@ def clean_product_url(product: Product) -> str:
     if product.id:
         return f"https://www.aliexpress.com/item/{product.id}.html"
     return (product.product_url or "").split("?")[0]
+
+
+# ----- לינק שנשלח לבוט (מוצר לפי בקשה) -----
+
+ALIEXPRESS_HOSTS = ("aliexpress.com", "aliexpress.us", "aliexpress.ru")
+_URL = re.compile(r"https?://[^\s<>\"']+")
+_ITEM_ID = re.compile(r"/item/(?:[^/?#]*/)?(\d{6,})\.html|[?&](?:productId|product_id|itemId)=(\d{6,})")
+
+
+def is_aliexpress_url(url: str) -> bool:
+    from urllib.parse import urlparse
+    host = (urlparse(url).hostname or "").lower()
+    return any(host == h or host.endswith("." + h) for h in ALIEXPRESS_HOSTS)
+
+
+def find_aliexpress_link(text: str) -> str | None:
+    """הלינק הראשון של AliExpress בטקסט (מוצר מלא או לינק מקוצר מהאפליקציה)."""
+    for url in _URL.findall(text or ""):
+        url = url.rstrip(".,;)")
+        if is_aliexpress_url(url):
+            return url
+    return None
+
+
+def product_id_from_url(url: str) -> str | None:
+    match = _ITEM_ID.search(url or "")
+    return (match.group(1) or match.group(2)) if match else None
+
+
+def resolve_product_id(url: str, session=None, timeout: float = 15) -> str | None:
+    """מזהה המוצר. לינק מקוצר (a.aliexpress.com/_x, s.click.aliexpress.com/e/_x) נפתח עם
+    הפניות - רק לשרתים של AliExpress, ובלי שום מפתח בבקשה."""
+    pid = product_id_from_url(url)
+    if pid or not is_aliexpress_url(url):
+        return pid
+    session = session or requests.Session()
+    try:
+        resp = session.get(url, allow_redirects=True, timeout=timeout,
+                           headers={"User-Agent": "Mozilla/5.0"})
+    except requests.RequestException as exc:
+        log.warning("פתיחת לינק מקוצר נכשלה: %s", type(exc).__name__)
+        return None
+    for hop in [*(getattr(resp, "history", None) or []), resp]:
+        hop_url = str(getattr(hop, "url", "") or "")
+        if is_aliexpress_url(hop_url) and product_id_from_url(hop_url):
+            return product_id_from_url(hop_url)
+    return None
 
 
 # מעקב הזמנות לפי פוסט: הפרמטר שנשלח ל-link.generate והמפתח שבתוכו (order.list מחזיר custom_parameters)
@@ -335,6 +383,13 @@ class AliExpressSource(AffiliateSource):
                 # parse_product מעדיף hot_product_commission_rate אם קיים
                 rates[str(raw.get("product_id"))] = parse_product(raw).commission_rate
         return rates
+
+    def get_product(self, product_id: str) -> Product | None:
+        """מוצר אחד מ-productdetail.get (מחיר, תמונות, עמלה). None = לא בתוכנית השותפים."""
+        result = self.call("aliexpress.affiliate.productdetail.get",
+                           {**self._common_params(), "product_ids": str(product_id)})
+        items = _as_list((result.get("products") or {}).get("product"))
+        return parse_product(items[0], "לפי בקשה") if items else None
 
     def get_commission(self, product: Product) -> float | None:
         return self.get_commissions([product]).get(product.id)

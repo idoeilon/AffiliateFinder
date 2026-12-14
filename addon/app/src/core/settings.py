@@ -41,11 +41,31 @@ def load_dotenv(path: str | Path = ".env") -> None:
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
+# DB שממנו נקראים ערכים ששונו מטלגרם (/enable /disable /mode). None = בלי (בדיקות, כלים)
+_OVERRIDES_DB: Path | None = None
+
+
+def register_overrides(db_path: Path | None) -> None:
+    global _OVERRIDES_DB
+    _OVERRIDES_DB = db_path
+
+
+def runtime_overrides() -> dict:
+    """הערכים ששונו מטלגרם ונשמרו ב-DB (option -> ערך). ריק אם לא נרשם DB."""
+    if _OVERRIDES_DB is None:
+        return {}
+    from src.core.features import overrides
+    return overrides(_OVERRIDES_DB)
+
+
 def load_ha_options(path: Path = HA_OPTIONS_PATH) -> dict:
-    """קורא את ה-options של ה-add-on, אם רצים בתוך Home Assistant."""
-    if path.exists():
-        return json.loads(path.read_text(encoding="utf-8"))
-    return {}
+    """קורא את ה-options של ה-add-on, אם רצים בתוך Home Assistant.
+
+    ערכים ששונו מטלגרם (ונשמרו ב-DB) גוברים על ה-options, עד /reset."""
+    options = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    if path == HA_OPTIONS_PATH:
+        options = {**options, **runtime_overrides()}
+    return options
 
 
 # מפתחות מחולל התוכן. המפתח ל-Claude נקרא NOA_ANTHROPIC_KEY בכוונה (ולא בשם

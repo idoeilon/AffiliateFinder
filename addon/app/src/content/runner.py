@@ -256,11 +256,13 @@ def send_approval(sender, db_path: Path, draft: Draft, index: int, total: int,
 def run_content(products: list[Product], config: dict, db_path: Path, output_dir: Path,
                 credentials: dict, send: bool = True, now: datetime | None = None,
                 client=None, sender=None, fx_session=None, voice=None,
-                link_tagger=None) -> list[Draft]:
+                link_tagger=None, requested: bool = False) -> list[Draft]:
     """מריץ את מחולל התוכן על הטופ שהתקבל. send=False = טיוטות בלבד, בלי טלגרם ובלי posts.
 
     voice = ספק קריינות (לבדיקות); בלי - נבנה מ-settings (voice + content.voice_profile).
     link_tagger(product, sub_id) = לינק שותפים עם מזהה ייחודי לטיוטה (מעקב הזמנות לפי פוסט).
+    requested = מוצר לפי בקשה (לינק שנשלח לבוט): בלי בחירה ובלי cooldown, אבל כל הבדיקות
+    על הטיוטה (כללים, עורך, גילוי נאות) חלות כרגיל.
     במהלך הריצה יומן העלויות פעיל: כל קריאה ל-Claude / ElevenLabs / fal נרשמת בטבלת costs.
     """
     from src.finance.ledger import CostLedger, get_ledger, set_ledger
@@ -269,7 +271,7 @@ def run_content(products: list[Product], config: dict, db_path: Path, output_dir
     set_ledger(CostLedger(db_path, prices))
     try:
         return _run_content(products, config, db_path, output_dir, credentials, send, now,
-                            client, sender, fx_session, voice, link_tagger)
+                            client, sender, fx_session, voice, link_tagger, requested)
     finally:
         set_ledger(previous)
 
@@ -301,14 +303,17 @@ def tag_links(products: list[Product], now: datetime,
 
 
 def _run_content(products, config, db_path, output_dir, credentials, send, now,
-                 client, sender, fx_session, voice, link_tagger=None) -> list[Draft]:
+                 client, sender, fx_session, voice, link_tagger=None, requested=False) -> list[Draft]:
     cfg = {**CONTENT_DEFAULTS, **(config.get("content") or {})}
     now = now or datetime.now()
 
-    exclude = recently_posted(db_path, int(cfg["cooldown_days"]), now)
     learning = learning_for(config, db_path)
-    chosen = select_for_content(products, int(cfg["posts_per_day"]), exclude,
-                                **niche_rotation(config, now), **learning["selection"])
+    if requested:
+        chosen = list(products)
+    else:
+        exclude = recently_posted(db_path, int(cfg["cooldown_days"]), now)
+        chosen = select_for_content(products, int(cfg["posts_per_day"]), exclude,
+                                    **niche_rotation(config, now), **learning["selection"])
     if learning["hook_hint"]:
         cfg = {**cfg, "hook_hint": learning["hook_hint"]}
     if not chosen:
@@ -367,8 +372,9 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
     if send:
         sender = sender or TelegramSender(credentials.get("telegram_bot_token", ""),
                                           credentials.get("telegram_chat_id", ""))
-        sender.send_text(f"🍳 <b>{len(drafts)} טיוטות של נועה להיום</b>\n"
-                         f"שער דולר: {rate:.3f} ({html.escape(rate_source)})")
+        title = ("🔗 <b>טיוטה למוצר שביקשת</b>" if requested
+                 else f"🍳 <b>{len(drafts)} טיוטות של נועה להיום</b>")
+        sender.send_text(f"{title}\nשער דולר: {rate:.3f} ({html.escape(rate_source)})")
         for i, draft in enumerate(drafts, start=1):
             try:
                 sender.send_draft(draft, i, len(drafts))

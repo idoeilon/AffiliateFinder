@@ -1,5 +1,5 @@
 name: Affiliate Finder
-version: "0.12.1"
+version: "0.13.0"
 slug: affiliate_finder
 description: איתור מוצרים נמכרים מאתרי אפיליאייט ויצירת לינקי שותפים
 arch:
@@ -45,6 +45,10 @@ options:
   telegram_control: false
   product_links_enabled: false
   ha_sensors_enabled: false
+  legal_enabled: false
+  legal_operator_name: ""
+  legal_contact_email: ""
+  legal_effective_date: ""
 schema:
   app_key: str
   app_secret: password
@@ -78,3 +82,7 @@ schema:
   telegram_control: bool
   product_links_enabled: bool
   ha_sensors_enabled: bool
+  legal_enabled: bool
+  legal_operator_name: str
+  legal_contact_email: str
+  legal_effective_date: str

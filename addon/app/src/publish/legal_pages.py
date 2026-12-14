@@ -1,0 +1,200 @@
+"""דפים משפטיים: מדיניות פרטיות ותנאי שימוש, בעברית ובאנגלית.
+
+דפים סטטיים באותו עיצוב של דף הלינק בביו, שנדחפים לאותו repo (GitHub Pages) לצד index.html:
+  privacy.html / privacy-en.html / terms.html / terms-en.html
+Meta ו-TikTok דורשות כתובת למדיניות פרטיות ולתנאי שימוש כדי לאשר את האפליקציות.
+
+התוכן נבנה מההגדרות ומשקף את מה שהקוד באמת שומר:
+  - תגובה->לינק: מזהה המשתמש בפלטפורמה, מזהה התגובה, הפוסט, זמן ומצב התשובה.
+    תוכן התגובה נקרא רק כדי לזהות מילת מפתח, ולא נשמר. נמחק אחרי retention_days.
+  - בלי עוגיות, בלי אנליטיקס ובלי טפסים בדפים עצמם.
+כבוי כברירת מחדל (bio.legal.enabled).
+"""
+
+from __future__ import annotations
+
+import html
+import logging
+
+log = logging.getLogger(__name__)
+
+LEGAL_DEFAULTS = {
+    "enabled": False,
+    "operator_name": "",        # שם המפעיל / העסק (חובה ל-Meta)
+    "contact_email": "",        # כתובת לפניות ולבקשות מחיקה (חובה ל-Meta)
+    "effective_date": "",       # תאריך תחילת התוקף, למשל 15.12.2026
+    "deletion_days": 30,        # תוך כמה ימים מטפלים בבקשת מחיקה
+}
+
+PAGES = {
+    "privacy.html": ("privacy", "he"),
+    "privacy-en.html": ("privacy", "en"),
+    "terms.html": ("terms", "he"),
+    "terms-en.html": ("terms", "en"),
+}
+
+EXTRA_CSS = """
+.doc{background:#fff;border-radius:18px;box-shadow:0 3px 12px rgba(80,40,20,.10);padding:20px 18px;
+line-height:1.7;font-size:15px}
+.doc h2{font-size:18px;font-weight:800;margin:18px 0 6px;color:#e4572e}
+.doc h2:first-child{margin-top:0}
+.doc p,.doc li{margin-bottom:6px}
+.doc ul{padding-inline-start:20px}
+.lang{text-align:center;margin-bottom:14px;font-size:14px}
+.lang a,footer a{color:#e4572e}
+""".strip()
+
+
+def legal_settings(bio_cfg: dict) -> dict:
+    return {**LEGAL_DEFAULTS, **(bio_cfg.get("legal") or {})}
+
+
+def missing_fields(cfg: dict) -> list[str]:
+    """שדות חובה שחסרים (בלעדיהם הדף לא יעבור App Review)."""
+    return [k for k in ("operator_name", "contact_email", "effective_date") if not str(cfg.get(k) or "").strip()]
+
+
+def _sections(kind: str, lang: str, cfg: dict, retention_days: int) -> tuple[str, list]:
+    """(כותרת, [(כותרת סעיף, [פסקאות או ("list", [פריטים])])])"""
+    op = cfg.get("operator_name") or ("מפעיל הדף" if lang == "he" else "the page operator")
+    mail = cfg.get("contact_email") or ""
+    contact = mail or ("כתובת הקשר בפרופיל" if lang == "he" else "the contact address in our profile")
+    days = int(cfg.get("deletion_days") or 30)
+    persona = cfg.get("persona") or "נועה מהמטבח"
+    if kind == "privacy" and lang == "he":
+        return "מדיניות פרטיות", [
+            ("מי אנחנו", [f"הדף והחשבונות של \"{persona}\" ברשתות מופעלים על ידי {op}. "
+                          f"לכל שאלה או בקשה: {contact}."]),
+            ("אילו נתונים נאספים", [
+                "כשמגיבים על פוסט שלנו בפייסבוק או באינסטגרם עם מילה כמו \"לינק\", המערכת שולחת את הלינק למוצר. "
+                "לשם כך היא קוראת את תוכן התגובה דרך ה-API של Meta, רק כדי לזהות את מילת המפתח.",
+                ("list", ["נשמרים: מזהה המשתמש בפלטפורמה (מספר שהפלטפורמה מקצה, לא שם ולא תמונה), "
+                          "מזהה התגובה, הפוסט שעליו הגבת, מועד התשובה והאם נשלחה.",
+                          "לא נשמרים: תוכן התגובה, שם המשתמש, תמונת הפרופיל ותוכן ההודעות הפרטיות.",
+                          "סטטיסטיקה מצטברת על הפוסטים (חשיפות, צפיות, תגובות) - מספרים בלבד, בלי פרטים אישיים.",
+                          "נתוני הזמנות מתוכנית השותפים (סכום, מוצר, סטטוס) - בלי פרטי הקונה."])]),
+            ("למה", ["כדי לשלוח לך את הלינק שביקשת, ולא לשלוח אותו פעמיים. "
+                     "הנתונים לא נמכרים, לא משמשים לפרסום ממוקד ולא מועברים לאחרים."]),
+            ("כמה זמן נשמרים", [f"רשומות התשובות לתגובות נמחקות אוטומטית אחרי {retention_days} ימים."]),
+            ("בקשת מחיקה", [f"אפשר לבקש מחיקה של כל מידע שקשור אליך: שולחים ל-{contact} את שם המשתמש "
+                            "ואת הקישור לתגובה. נמחק את הרשומות תוך "
+                            f"{days} ימים ונאשר במייל. מחיקת התגובה עצמה נעשית בפלטפורמה."]),
+            ("הדפים האלה", ["דף הלינק בביו והדפים המשפטיים הם דפים סטטיים: בלי עוגיות, בלי כלי מדידה ובלי טפסים. "
+                            "הם מתארחים ב-GitHub Pages, שעשוי לרשום כתובות IP לפי מדיניות הפרטיות של GitHub. "
+                            "לחיצה על \"לקנייה\" מעבירה לאתר החנות (למשל AliExpress), שחלה עליו מדיניות הפרטיות שלו."]),
+            ("קישורי שותפים", ["הקישורים לחנויות הם קישורי שותפים: על קנייה דרכם אנחנו עשויים לקבל עמלה, "
+                               "בלי עלות נוספת לך. כל פוסט מסומן #פרסומת."]),
+            ("דמות AI", [f"{persona} היא דמות שנוצרה בבינה מלאכותית. הטקסטים, הקול והדמות בסרטונים "
+                         "נוצרים בעזרת כלי AI ונבדקים לפני פרסום."]),
+        ]
+    if kind == "privacy":
+        return "Privacy Policy", [
+            ("Who we are", [f"The \"{persona}\" page and social accounts are operated by {op}. "
+                            f"Questions or requests: {contact}."]),
+            ("What we collect", [
+                "When you comment on one of our Facebook or Instagram posts with a word like \"link\", our system "
+                "replies with the product link. To do that it reads the comment text through Meta's API, only to "
+                "detect the keyword.",
+                ("list", ["Stored: your platform user ID (a number assigned by the platform, not your name or "
+                          "photo), the comment ID, the post you commented on, the reply time and whether it was sent.",
+                          "Not stored: the comment text, your username, your profile picture or the content of "
+                          "private messages.",
+                          "Aggregate post statistics (reach, views, comments) - numbers only, no personal details.",
+                          "Affiliate order data (amount, product, status) - without any buyer details."])]),
+            ("Why", ["To send you the link you asked for, and to avoid sending it twice. The data is not sold, "
+                     "not used for targeted advertising and not shared with third parties."]),
+            ("Retention", [f"Comment-reply records are deleted automatically after {retention_days} days."]),
+            ("Deletion requests", [f"You can ask us to delete any data related to you: email {contact} with "
+                                   "your username and a link to the comment. We will delete the records within "
+                                   f"{days} days and confirm by email. Deleting the comment itself is done on the "
+                                   "platform."]),
+            ("These pages", ["The link-in-bio page and these legal pages are static: no cookies, no analytics, no "
+                             "forms. They are hosted on GitHub Pages, which may log IP addresses under GitHub's "
+                             "privacy statement. Tapping \"Buy\" takes you to the store (for example AliExpress), "
+                             "whose own privacy policy applies."]),
+            ("Affiliate links", ["Store links are affiliate links: we may earn a commission on purchases made "
+                                 "through them, at no extra cost to you. Every post is marked #ad."]),
+            ("AI persona", [f"{persona} is an AI-generated character. Texts, voice and the character in videos "
+                            "are created with AI tools and reviewed before publishing."]),
+        ]
+    if lang == "he":
+        return "תנאי שימוש", [
+            ("כללי", [f"השימוש בדף ובחשבונות של \"{persona}\" ({op}) כפוף לתנאים האלה. "
+                      "התוכן נועד להמלצה ולמידע כללי בלבד."]),
+            ("מוצרים ומחירים", ["אנחנו לא מוכרים מוצרים. הרכישה נעשית ישירות מול החנות, לפי התנאים שלה "
+                                "(משלוח, אחריות, החזרות). המחירים בש\"ח משוערים ועשויים להשתנות."]),
+            ("קישורי שותפים", ["חלק מהקישורים הם קישורי שותפים, ואנחנו עשויים לקבל עמלה על קנייה דרכם, "
+                               "בלי עלות נוספת לך. התוכן מסומן #פרסומת."]),
+            ("דמות AI", [f"{persona} היא דמות AI. התוכן נוצר בעזרת בינה מלאכותית ונבדק לפני פרסום, "
+                         "אבל ייתכנו טעויות. לפני קנייה כדאי לבדוק את פרטי המוצר בחנות."]),
+            ("תגובה ולינק", ["מי שמגיב על פוסט עם מילת מפתח מקבל את הלינק בתגובה או בהודעה פרטית. "
+                             "פרטי הנתונים בעמוד מדיניות הפרטיות."]),
+            ("אחריות", ["התוכן ניתן כמו שהוא (AS IS). איננו אחראים לנזק שנגרם משימוש במוצרים או מרכישה בחנות."]),
+            ("שינויים ויצירת קשר", [f"התנאים עשויים להתעדכן, והתאריך בראש הדף משתנה בהתאם. פניות: {contact}. "
+                                    "על התנאים חל הדין הישראלי."]),
+        ]
+    return "Terms of Use", [
+        ("General", [f"Use of the \"{persona}\" page and accounts ({op}) is subject to these terms. "
+                     "The content is for general information and recommendations only."]),
+        ("Products and prices", ["We do not sell products. Purchases are made directly with the store under its "
+                                 "own terms (shipping, warranty, returns). Prices in ILS are estimates and may change."]),
+        ("Affiliate links", ["Some links are affiliate links, and we may earn a commission on purchases made "
+                             "through them at no extra cost to you. Such content is marked #ad."]),
+        ("AI persona", [f"{persona} is an AI character. Content is created with AI and reviewed before publishing, "
+                        "but mistakes are possible. Check the product details in the store before buying."]),
+        ("Comment for a link", ["If you comment on a post with a keyword, you get the link as a reply or a private "
+                                "message. See the Privacy Policy for the data involved."]),
+        ("Liability", ["Content is provided as is. We are not liable for damage arising from use of the products "
+                       "or from purchases made in a store."]),
+        ("Changes and contact", [f"These terms may be updated; the date at the top changes accordingly. "
+                                 f"Contact: {contact}. These terms are governed by the laws of Israel."]),
+    ]
+
+
+def build_page(kind: str, lang: str, cfg: dict, bio_cfg: dict | None = None, retention_days: int = 90) -> str:
+    from src.publish.bio_page import CSS
+    esc = html.escape
+    bio_cfg = bio_cfg or {}
+    cfg = {**LEGAL_DEFAULTS, **cfg, "persona": bio_cfg.get("title") or "נועה מהמטבח"}
+    title, sections = _sections(kind, lang, cfg, retention_days)
+    parts = []
+    for heading, paras in sections:
+        parts.append(f"<h2>{esc(heading)}</h2>")
+        for para in paras:
+            if isinstance(para, tuple):
+                parts.append("<ul>" + "".join(f"<li>{esc(i)}</li>" for i in para[1]) + "</ul>")
+            else:
+                parts.append(f"<p>{esc(para)}</p>")
+    he = lang == "he"
+    other = f"{kind}-en.html" if he else f"{kind}.html"
+    switch = f'<p class="lang"><a href="{other}">{"English" if he else "עברית"}</a></p>'
+    date = str(cfg.get("effective_date") or "")
+    sub = (f"{'בתוקף מ-' if he else 'Effective '}{esc(date)}" if date else "")
+    persona = esc(str(cfg["persona"]))
+    back = "חזרה למציאות" if he else "Back to the finds"
+    return (
+        f'<!DOCTYPE html>\n<html lang="{lang}" dir="{"rtl" if he else "ltr"}">\n<head>\n<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        f'<title>{esc(title)} · {persona}</title>\n'
+        f'<style>{CSS}\n{EXTRA_CSS}</style>\n</head>\n<body>\n<div class="wrap">\n'
+        f'<header><h1>{esc(title)}</h1><p class="sub">{persona}{" · " + sub if sub else ""}</p></header>\n'
+        f'{switch}<main class="doc">{"".join(parts)}</main>\n'
+        f'<footer><a href="index.html">{back}</a></footer>\n</div>\n</body>\n</html>\n')
+
+
+def build_pages(bio_cfg: dict, retention_days: int = 90) -> dict[str, str]:
+    """שם קובץ -> HTML, לכל ארבעת הדפים. ריק כשהדפים כבויים."""
+    cfg = legal_settings(bio_cfg)
+    if not cfg["enabled"]:
+        return {}
+    for field in missing_fields(cfg):
+        log.warning("דפים משפטיים: חסר bio.legal.%s (נדרש לאישור האפליקציות)", field)
+    return {name: build_page(kind, lang, cfg, bio_cfg, retention_days) for name, (kind, lang) in PAGES.items()}
+
+
+def footer_links(bio_cfg: dict) -> str:
+    """קישורים לתחתית דף הביו, כשהדפים פעילים."""
+    if not legal_settings(bio_cfg)["enabled"]:
+        return ""
+    return ('<br><a href="privacy.html">פרטיות</a> · <a href="terms.html">תנאי שימוש</a> · '
+            '<a href="privacy-en.html">Privacy</a> · <a href="terms-en.html">Terms</a>')

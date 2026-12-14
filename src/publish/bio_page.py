@@ -57,6 +57,15 @@ def bio_settings(config: dict, options: dict | None = None) -> dict:
         if options.get(f"bio_{key}") not in (None, ""):
             result[key] = options[f"bio_{key}"]
     result["enabled"] = bool(result["enabled"])
+    # דפים משפטיים: options של ה-add-on (legal_*) דורסים את bio.legal מ-settings.yaml
+    legal = dict(result.get("legal") or {})
+    if options.get("legal_enabled") is not None:
+        legal["enabled"] = bool(options["legal_enabled"])
+    for key in ("operator_name", "contact_email", "effective_date"):
+        if str(options.get(f"legal_{key}") or "").strip():
+            legal[key] = str(options[f"legal_{key}"]).strip()
+    if legal:
+        result["legal"] = legal
     return result
 
 

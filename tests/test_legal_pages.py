@@ -68,3 +68,13 @@ def test_comment_records_purged_and_forgotten(tmp_path):
     assert comment_links.forget_user(db, "C2") == 2           # לפי מזהה תגובה: כל הרשומות של U2
     with comment_links._connect(db) as conn:
         assert conn.execute("SELECT COUNT(*) FROM comment_replies").fetchone()[0] == 0
+
+
+def test_addon_options_override_legal_settings():
+    from src.publish.bio_page import bio_settings
+    config = {"bio": {"legal": {"enabled": False, "operator_name": "מ-yaml"}}}
+    cfg = bio_settings(config, {"legal_enabled": True, "legal_contact_email": "a@b.c", "legal_operator_name": ""})
+    assert cfg["legal"]["enabled"] is True
+    assert cfg["legal"]["contact_email"] == "a@b.c"
+    assert cfg["legal"]["operator_name"] == "מ-yaml"  # ריק ב-options לא דורס
+    assert bio_settings(config, {})["legal"]["enabled"] is False

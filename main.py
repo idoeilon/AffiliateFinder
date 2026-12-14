@@ -339,6 +339,7 @@ def feature_states(config: dict) -> dict:
         "tiktok_manual": tiktok_settings(config, options)["manual"],
         "product_links": bool(options.get("product_links_enabled", False)),
         "ha_sensors": bool(options.get("ha_sensors_enabled", False)),
+        "legal": bool((bio_page.bio_settings(config, options).get("legal") or {}).get("enabled")),
     }
     return {name: (bool(values.get(name)), option in from_db) for name, (option, _) in FEATURES.items()}
 

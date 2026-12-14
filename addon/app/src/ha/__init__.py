@@ -1,0 +1,1 @@
+"""חיבור ל-Home Assistant."""

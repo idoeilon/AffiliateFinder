@@ -195,6 +195,7 @@ class Supervisor:
         self.elevenlabs_key = elevenlabs_key
         self.http_session = http_session
         self._last_check: dict[str, datetime] = {}
+        self.content_on: Callable[[], bool] = lambda: True   # main מחליף בבדיקה דינמית
 
     @property
     def backup_dir(self) -> Path:
@@ -213,7 +214,7 @@ class Supervisor:
             "publish_failures": check_publish_failures(self.db_path, int(self.cfg["publish_failures"])),
             "aliexpress": check_aliexpress(self.db_path),
         }
-        if self.cfg["check_drafts"]:
+        if self.cfg["check_drafts"] and self.content_on():
             found["no_drafts"] = check_no_drafts(self.db_path, now, str(self.cfg["drafts_deadline"]))
         if self.publisher and self._every("meta_token", float(self.cfg["token_check_hours"]), now):
             found["meta_token"] = check_meta_token(self.publisher, self.db_path)
