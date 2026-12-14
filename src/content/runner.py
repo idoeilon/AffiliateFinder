@@ -41,6 +41,20 @@ def structures_for_day(count: int, structures: list[str], day: datetime) -> list
     return [structures[(start + i) % len(structures)] for i in range(count)]
 
 
+def niche_rotation(config: dict, day: datetime) -> dict:
+    """לסירוגין בין הנישות של niche_split, והנישה הראשונה מתחלפת מיום ליום (50/50 לאורך זמן)."""
+    from src.core.niches import niche_map, niche_of
+
+    niches = [k for k, v in ((config.get("pipeline") or {}).get("niche_split") or {}).items()
+              if float(v) > 0]
+    if len(niches) < 2:
+        return {}
+    mapping = niche_map(config)
+    start = day.toordinal() % len(niches)
+    return {"niche_for": lambda p: niche_of(p, mapping),
+            "niche_order": niches[start:] + niches[:start]}
+
+
 def _phrases_in(draft: Draft, phrases: list[str]) -> list[str]:
     text = " ".join([draft.facebook_post, draft.instagram_caption, draft.reel_caption,
                      draft.reel_script])
@@ -169,7 +183,8 @@ def run_content(products: list[Product], config: dict, db_path: Path, output_dir
     now = now or datetime.now()
 
     exclude = recently_posted(db_path, int(cfg["cooldown_days"]), now)
-    chosen = select_for_content(products, int(cfg["posts_per_day"]), exclude)
+    chosen = select_for_content(products, int(cfg["posts_per_day"]), exclude,
+                                **niche_rotation(config, now))
     if not chosen:
         log.warning("אין מוצרים זמינים לתוכן (כולם פורסמו ב-%s הימים האחרונים?)", cfg["cooldown_days"])
         return []

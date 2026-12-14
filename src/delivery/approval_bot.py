@@ -37,7 +37,9 @@ def slot_text(slot: datetime, now: datetime) -> str:
 # גיבוי לטיוטות בלי short_name (מלפני שהשדה נוסף)
 CATEGORY_NAMES = {"kitchen_tools": "כלי מטבח", "cookware": "כלי בישול", "bakeware": "מוצר לאפייה",
                   "coffee_tea": "מוצר לקפה ותה", "kitchen_storage": "אחסון למטבח",
-                  "kitchen_appliances": "מכשיר חשמלי למטבח"}
+                  "kitchen_appliances": "מכשיר חשמלי למטבח", "cleaning": "מוצר ניקיון",
+                  "home_organization": "מוצר לארגון ואחסון", "bathroom": "מוצר לאמבטיה",
+                  "laundry": "מוצר לכביסה", "lighting": "תאורה לבית", "home_gadgets": "גאדג'ט לבית"}
 
 
 def display_name(row: dict) -> str:

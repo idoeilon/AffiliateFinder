@@ -11,6 +11,11 @@ pipeline:
   dedupe_price_tolerance: 0.10  # ...ומחיר בטווח ±10% = כפילות (נשאר זה עם הכי הרבה הזמנות)
   max_per_category: 12          # לכל היותר 12 מוצרים מכל קטגוריה ב-top_n, לגיוון (0 = בלי תקרה)
   min_per_category: 3           # לפחות 3 מכל קטגוריה (אם עברו סינון), גם אם ה-score נמוך (0 = בלי)
+  # חלוקת top_n בין הנישות (שדה niche בכל קטגוריה). 50/50 = 25 מטבח + 25 בית מתוך 50.
+  # נישה שאין בה מספיק מוצרים - השאר מתמלא מהנישה השנייה. גם התוכן היומי מתחלף ביניהן.
+  niche_split:
+    kitchen: 50
+    home: 50
 
 content:
   # מחולל התוכן "נועה מהמטבח". רץ אחרי האיתור היומי אם content_enabled ב-add-on,
@@ -79,7 +84,9 @@ sources:
       max_price: 40
     categories:
       - name: kitchen
+        niche: kitchen
       - name: home
+        niche: home
 
   aliexpress:
     enabled: true
@@ -110,26 +117,60 @@ sources:
         toy, toys,
       ]
     # ה-API חושף רק 2 רמות קטגוריה (אין Kitchen Tools / Cookware כקטגוריה),
-    # לכן תת-נישה = קטגוריית רמה 2 + מילות מפתח.
+    # לכן תת-נישה = קטגוריית רמה 2 + מילות מפתח. niche = kitchen / home (ל-niche_split).
     # 200000920 = Kitchen,Dining & Bar (תחת 15 Home & Garden)
     # 1541      = Home Storage & Organization (תחת 15)
     # 100000041 = Kitchen Appliances (תחת 6 Home Appliances)
+    # 15        = Home & Garden (רמה 1), 39 = Lights & Lighting (רמה 1)
+    # לבית: מזהי רמה 1 + מילות מפתח ממוקדות. לאמת/לדייק עם python main.py --list-categories
     categories:
+      # ---------- מטבח ----------
       - name: kitchen_tools
+        niche: kitchen
         category_ids: "200000920"
         keywords: kitchen tools gadgets
       # keywords כרשימה = חיפוש נפרד לכל ביטוי, התוצאות מאוחדות
       - name: cookware
+        niche: kitchen
         category_ids: "200000920"
         keywords: [pan, pot, wok, frying]
       - name: bakeware
+        niche: kitchen
         category_ids: "200000920"
         keywords: [baking, cake pan, muffin, silicone mold, cookie cutter, pastry]
       - name: coffee_tea
+        niche: kitchen
         category_ids: "200000920"
         keywords: coffee tea
       - name: kitchen_storage
+        niche: kitchen
         category_ids: "200000920,1541"
         keywords: kitchen storage organizer
       - name: kitchen_appliances
+        niche: kitchen
         category_ids: "100000041"
+      # ---------- בית ----------
+      - name: cleaning
+        niche: home
+        category_ids: "15"
+        keywords: [cleaning brush, mop, microfiber cloth, lint remover, dust cleaner, squeegee]
+      - name: home_organization
+        niche: home
+        category_ids: "1541"
+        keywords: [storage box, closet organizer, drawer organizer, storage rack, hanger]
+      - name: bathroom
+        niche: home
+        category_ids: "15"
+        keywords: [bathroom shelf, shower caddy, toothbrush holder, soap dispenser, toilet brush]
+      - name: laundry
+        niche: home
+        category_ids: "15,1541"
+        keywords: [laundry basket, laundry bag, clothes drying rack, clothespin, ironing]
+      - name: lighting
+        niche: home
+        category_ids: "39"
+        keywords: [led night light, motion sensor light, led strip, cabinet light, desk lamp]
+      - name: home_gadgets
+        niche: home
+        category_ids: "15"
+        keywords: home gadgets
