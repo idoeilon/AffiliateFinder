@@ -169,11 +169,14 @@ def expired_message(row: dict, hours: float):
 
 class ApprovalBot:
     def __init__(self, sender: TelegramSender, db_path: Path, settings: dict,
-                 now_fn: Callable[[], datetime] | None = None, publisher=None):
+                 now_fn: Callable[[], datetime] | None = None, publisher=None,
+                 after_publish: Callable[[], object] | None = None):
         self.sender = sender
         self.db_path = db_path
         self.settings = settings
         self.publisher = publisher  # MetaPublisher, או None = טיוטות שאושרו נשארות בתור
+        # נקרא אחרי כל פרסום מוצלח (עדכון דף הלינק בביו). כשל בו לא משפיע על הפרסום.
+        self.after_publish = after_publish
         self._warned_no_publisher = False
         self.now_fn = now_fn or (lambda: queue.local_now(settings["timezone"]))
         self.offset: int | None = None
@@ -396,6 +399,13 @@ class ApprovalBot:
             return
         self._edit(row, *published_message(updated, fb or {}, now, platforms))
         self._notify(links_message(row, fb or {}, ig, ig_error, fb_error))
+        if (fb or ig) and self.after_publish:
+            try:
+                self.after_publish()
+            except Exception as exc:
+                log.error("העדכון שאחרי הפרסום נכשל: %s", exc)
+                from src.core.events import record_event
+                record_event(self.db_path, "דף ביו", str(exc), at=now)
 
     def retry_comment(self, row: dict) -> str:
         if row["status"] != "published" or row.get("fb_comment_id") or not row.get("fb_video_id"):

@@ -200,7 +200,27 @@ def build_approval_bot(config: dict, db_path: Path):
     except MetaError as exc:
         log.error("פרסום ב-Meta כבוי: %s", exc)
         publisher = None
-    return ApprovalBot(sender, db_path, settings, publisher=publisher)
+    return ApprovalBot(sender, db_path, settings, publisher=publisher,
+                       after_publish=build_bio_updater(config, db_path))
+
+
+def build_bio_updater(config: dict, db_path: Path):
+    """אחרי כל פרסום מוצלח: בונה את דף הלינק בביו ודוחף ל-GitHub. None = כבוי."""
+    from src.publish import bio_page
+    from src.publish.queue import local_now, publish_settings
+
+    options = load_ha_options()
+    cfg = bio_page.bio_settings(config, options)
+    if not cfg["enabled"]:
+        log.info("דף הלינק בביו: כבוי (bio_enabled)")
+        return None
+    token = bio_page.get_token(options)
+    if not token or not cfg["repo"]:
+        log.error("דף הלינק בביו: חסרים bio_repo / bio_github_token - לא יעודכן")
+        return None
+    timezone = publish_settings(config)["timezone"]
+    return lambda: bio_page.update_bio_page(db_path, cfg, token, local_now(timezone),
+                                            output_dir=db_path.parent)
 
 
 def bot_settings(config: dict) -> dict:

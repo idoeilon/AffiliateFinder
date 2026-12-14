@@ -382,6 +382,23 @@ python main.py --content             # מהטופ האחרון ב-DB, שליחה
   (או בפייסבוק) שמפרסם רק במה שחסר.
 - נכשל בשתיהן: "❌ הפרסום נכשל" עם שתי השגיאות וכפתור **🔁 נסה שוב**.
 
+## דף "לינק בביו"
+
+אינסטגרם מפנה ל"🔗 הלינק בביו". `src/publish/bio_page.py` בונה דף HTML סטטי אחד (נייד, RTL):
+לוגו, ומתחתיו כרטיס לכל מוצר שפורסם – תמונה, שם קצר בעברית, מחיר בש"ח וכפתור **לקנייה**
+עם הלינק הקצר. החדשים למעלה, עד 30 מוצרים, ובתחתית גילוי נאות.
+
+אחרי כל פרסום מוצלח הדף נבנה מחדש ונדחף ל-repo נפרד דרך GitHub Contents API
+(דף זהה לא נדחף שוב). עותק מקומי: `bio/index.html` בתיקיית הפלט. ברירת מחדל: כבוי.
+
+הגדרה חד-פעמית:
+1. ליצור repo ציבורי ריק ב-GitHub (למשל `noa-bio`).
+2. Settings → Pages → Deploy from a branch → `main` / root. הכתובת: `https://<user>.github.io/noa-bio/`.
+3. טוקן fine-grained: Settings → Developer settings → Fine-grained tokens, **Only select repositories**
+   = ה-repo הזה בלבד, הרשאה **Contents: Read and write**.
+4. ב-add-on: `bio_enabled: true`, `bio_repo: <user>/noa-bio`, `bio_branch: main`, `bio_github_token`.
+5. לשים את כתובת ה-Pages בביו של אינסטגרם.
+
 ## דוח יומי בטלגרם
 
 כל יום ב-`report_time` (ברירת מחדל 21:00 שעון ישראל) הבוט שולח דוח:

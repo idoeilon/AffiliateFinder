@@ -91,6 +91,19 @@ publish:
   # כתובת ציבורית לתיקיית הריל (video_url). ריק = העלאה resumable ישירות מהקובץ (מומלץ ב-Pi)
   video_public_base_url: ""
 
+bio:
+  # דף "לינק בביו": HTML סטטי (נייד, RTL) עם המוצרים שפורסמו לאחרונה, נדחף ל-repo נפרד
+  # (GitHub Pages) אחרי כל פרסום מוצלח. הטוקן רק ב-.env (BIO_GITHUB_TOKEN) או ב-add-on
+  # (bio_github_token). bio_enabled / bio_repo / bio_branch ב-add-on דורסים.
+  enabled: false
+  repo: ""                 # owner/name
+  branch: main
+  path: index.html
+  max_items: 30
+  title: נועה מהמטבח
+  subtitle: Shopping time · המציאות האחרונות לבית ולמטבח
+  logo_url: ""             # ריק = לוגו טקסט
+
 sources:
   # מקור דמה - לבדיקות. --dry-run מריץ אותו גם כשהוא כבוי כאן.
   mock:
