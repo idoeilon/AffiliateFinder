@@ -56,6 +56,9 @@ options:
   render_alerts_enabled: false
   self_learning_enabled: false
   tiktok_interactive: false
+  bio_extras_enabled: false
+  bio_site_url: ""
+  bio_join_url: ""
 schema:
   app_key: str
   app_secret: password
@@ -100,3 +103,6 @@ schema:
   render_alerts_enabled: bool
   self_learning_enabled: bool
   tiktok_interactive: bool
+  bio_extras_enabled: bool
+  bio_site_url: str
+  bio_join_url: str

@@ -248,6 +248,14 @@ bio:
   title: נועה מהמטבח
   subtitle: Shopping time · המציאות האחרונות לבית ולמטבח
   logo_url: ""             # ריק = לוגו טקסט
+  # שיפורים (כבוי כברירת מחדל, bio_extras_enabled ב-add-on): סינון לפי נישה (CSS בלבד, בלי JavaScript),
+  # תגי Open Graph לשיתוף, ודף סטטי לכל מוצר ב-p/ (לשיתוף בוואטסאפ). בלי מעקב ובלי cookies.
+  extras: false
+  site_url: ""             # https://<user>.github.io/<repo>/ - ל-og:url ולכפתור השיתוף. bio_site_url דורס
+  niche_labels: {kitchen: "🍳 מטבח", home: "🏠 בית"}
+  # כפתור "הצטרפו לערוץ" (placeholder לערוץ טלגרם / וואטסאפ עתידי). ריק = מוסתר. bio_join_url דורס
+  join_url: ""
+  join_label: "📣 הצטרפו לערוץ"
   legal:
     # מדיניות פרטיות ותנאי שימוש (עברית + אנגלית), נדחפים יחד עם דף הביו:
     # privacy.html, privacy-en.html, terms.html, terms-en.html. Meta ו-TikTok דורשות את הכתובות האלה.

@@ -22,6 +22,7 @@ FEATURES: dict[str, tuple[str, str]] = {
     "publish": ("publish_enabled", "פרסום ב-Meta (פייסבוק + אינסטגרם)"),
     "comment_links": ("comment_links_enabled", "תגובה → לינק"),
     "bio": ("bio_enabled", "דף הלינק בביו"),
+    "bio_extras": ("bio_extras_enabled", "דף הביו: סינון לפי נישה, Open Graph ודף לכל מוצר"),
     "legal": ("legal_enabled", "דפים משפטיים (פרטיות ותנאי שימוש) לצד דף הביו"),
     "avatar": ("avatar_enabled", "פתיחה עם נועה (fal)"),
     "tiktok": ("tiktok_enabled", "TikTok - פרסום ישיר"),

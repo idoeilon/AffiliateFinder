@@ -409,6 +409,7 @@ def feature_states(config: dict) -> dict:
         "product_links": bool(options.get("product_links_enabled", False)),
         "ha_sensors": bool(options.get("ha_sensors_enabled", False)),
         "seasonal": seasonal_settings(config, options)["enabled"],
+        "bio_extras": bio_page.bio_settings(config, options)["extras"],
         "prerender": render_settings(config, options)["prerender"],
         "render_alerts": render_settings(config, options)["alerts"],
         "self_learning": examples_settings(config, options)["enabled"],
@@ -661,8 +662,11 @@ def build_bio_updater(config: dict, db_path: Path):
     timezone = publish_settings(config)["timezone"]
     retention = int(comment_settings(config)["retention_days"])
     log.info("דף הלינק בביו: פעיל%s", " + דפים משפטיים" if legal_settings(cfg)["enabled"] else "")
+    from src.core.niches import niche_map
+    niches = {category: niche for (_, category), niche in niche_map(config).items()}
     return lambda: bio_page.update_bio_page(db_path, cfg, token, local_now(timezone),
-                                            output_dir=db_path.parent, retention_days=retention)
+                                            output_dir=db_path.parent, retention_days=retention,
+                                            niches=niches)
 
 
 def bot_settings(config: dict) -> dict:
