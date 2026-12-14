@@ -351,6 +351,10 @@ class FakeClaude:
             return verdict(8)
         message = kw["messages"][0]["content"]
         message = message if isinstance(message, str) else json.dumps(message, ensure_ascii=False)
+        if "אתה מסווג מוצרים" in system:   # סינון לפי קהל: כל מוצרי הדמה מתאימים ובנישה
+            items = json.loads(message.split("\n", 1)[1])
+            return response({"items": [{"id": i["id"], "audience_fit": True, "is_core_niche": True,
+                                        "reason": "כלי מטבח"} for i in items]})
         payload = json.loads(message.split("\n", 1)[1].split("\n\n", 1)[0])
         price = int(re.sub(r"\D", "", payload["price_text"]))
         return response(good_data(price=price, orders=payload["orders_text"]))

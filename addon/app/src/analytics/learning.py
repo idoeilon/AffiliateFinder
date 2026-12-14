@@ -8,7 +8,7 @@
   כשיש, אחרת הערכה לפי מוצר + זמן). אם אין כאלה - רק צפיות.
 exploration: 20% מהבחירות נשארות אקראיות (ב-selector), כדי לא להינעל על מה שכבר ידוע.
 hooks: כל טיוטה שומרת את סוג ה-hook שנבחר; הסוג הכי חזק נשלח לקופירייטר כרמז (לא חובה).
-סיכום שבועי בטלגרם ביום ראשון: מה עובד ומה לא.
+סיכום שבועי בטלגרם ביום ראשון: מה עובד ומה לא, כולל core מול wildcard (צפיות, הזמנות, עמלה).
 """
 
 from __future__ import annotations
@@ -60,11 +60,31 @@ def clicks_by_draft(db_path: Path) -> dict[int, int]:
 
 
 def stats_with_clicks(db_path: Path, niches: dict | None = None) -> list[dict]:
+    from src.finance.orders import income_by_draft, orders_by_draft
     clicks = clicks_by_draft(db_path)
+    orders, income = orders_by_draft(db_path), income_by_draft(db_path)
     stats = post_stats(db_path, niches)
     for s in stats:
         s["clicks"] = clicks.get(s["id"], 0)
+        s["orders"] = orders.get(s["id"], 0)
+        s["commission"] = float(income.get(s["id"], 0.0) or 0.0)
     return stats
+
+
+SLOT_NAMES = {"core": "core (בית ומטבח)", "wildcard": "wildcard (מציאה חמה)"}
+
+
+def slot_comparison(stats: list[dict]) -> dict[str, dict]:
+    """core מול wildcard: לכל סוג - פוסטים, וממוצע לפוסט של צפיות, הזמנות ועמלה ($)."""
+    groups: dict[str, list[dict]] = {}
+    for s in stats:
+        if s.get("slot_type") in SLOT_NAMES:
+            groups.setdefault(s["slot_type"], []).append(s)
+    return {k: {"posts": len(v),
+                "views": sum(x["views"] for x in v) / len(v),
+                "orders": sum(x.get("orders", 0) for x in v) / len(v),
+                "commission": sum(x.get("commission", 0.0) for x in v) / len(v)}
+            for k, v in groups.items()}
 
 
 def group_stats(stats: list[dict], key: str) -> dict[str, dict]:
@@ -164,6 +184,18 @@ def weekly_summary(db_path: Path, cfg: dict | None = None, niches: dict | None =
     if len(slots) > 1:
         lines.append(f"\n🕐 הסלוט החזק: {slots[0][0]} ({_fmt(slots[0][1]['views'])}) · "
                      f"החלש: {slots[-1][0]} ({_fmt(slots[-1][1]['views'])})")
+
+    slots_cmp = slot_comparison(stats)
+    if slots_cmp:
+        lines.append("\n<b>core מול wildcard</b> (לפוסט: צפיות · הזמנות · עמלה)")
+        for key in ("core", "wildcard"):
+            g = slots_cmp.get(key)
+            if g:
+                lines.append(f"• {SLOT_NAMES[key]}: {_fmt(g['views'])} · {g['orders']:.2f} · "
+                             f"${g['commission']:.2f} ({g['posts']})")
+        if len(slots_cmp) == 2:
+            better = max(slots_cmp, key=lambda k: (slots_cmp[k]["commission"], slots_cmp[k]["views"]))
+            lines.append(f"→ מוביל כרגע: {SLOT_NAMES[better]}")
 
     strong = [n for n, w in weights.items() if w > 1]
     weak = [n for n, w in weights.items() if w < 1]

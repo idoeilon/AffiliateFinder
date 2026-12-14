@@ -56,6 +56,7 @@ def post_stats(db_path: Path, niches: dict[str, str] | None = None, tz=None) -> 
             "music": track_title(row["music_track"]) if row.get("music_track") else "בלי מוזיקה",
             "category": category,
             "hook_type": data.get("hook_type", ""),
+            "slot_type": data.get("slot_type", ""),   # core / wildcard ("" = לפני הסינון לפי קהל)
         })
     return stats
 

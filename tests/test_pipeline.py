@@ -225,7 +225,7 @@ def test_pipeline_dedupes(tmp_path):
     assert [p.id for p in result.products] == ["b"]
 
 
-# ---------- אימות עמלה ל-Top N ----------
+# ---------- אימות עמלה ----------
 
 def test_verify_commission_updates_and_reranks(tmp_path):
     products = [
@@ -235,24 +235,58 @@ def test_verify_commission_updates_and_reranks(tmp_path):
     ]
     # עמלה אמיתית: b קופץ ל-15% (3000$), a יורד ל-3% (מתחת לסף 5% -> נפסל)
     source = FixedSource(products, true_rates={"a": 3.0, "b": 15.0})
-    result = run_pipeline({"fixed": source}, fixed_config(verify_commission_top=2), tmp_path)
+    result = run_pipeline({"fixed": source}, fixed_config(), tmp_path)
 
-    assert source.verified_ids == ["a", "b"]  # רק ה-Top 2 אומתו
+    assert source.verified_ids == ["a", "b", "c"]  # ברירת המחדל: כולם מאומתים
     assert [p.id for p in result.products] == ["b", "c"]
     assert result.products[0].commission_rate == 15.0
-    assert result.products[0].commission_verified is True
-    assert result.products[1].commission_verified is False
+    assert all(p.commission_verified for p in result.products)
 
 
-def test_verify_commission_failure_keeps_search_rates(tmp_path):
+def test_verify_commission_top_limit_drops_the_rest(tmp_path):
+    """עם תקרה (verify_commission_top) - מי שלא אומת לא נכנס לטופ (require_verified_commission)."""
+    products = [make(id="a", title="Alpha Pan", orders=3000), make(id="b", title="Bravo Pot", orders=2000),
+                make(id="c", title="Charlie Mold", orders=1000)]
+    source = FixedSource(products)
+    result = run_pipeline({"fixed": source}, fixed_config(verify_commission_top=2), tmp_path)
+    assert source.verified_ids == ["a", "b"]
+    assert [p.id for p in result.products] == ["a", "b"]
+
+
+def test_product_missing_from_detail_is_dropped(tmp_path):
+    """productdetail.get לא החזיר את המוצר (או החזיר בלי עמלה) = לא בתוכנית השותפים."""
+    class Partial(FixedSource):
+        def get_commissions(self, products):
+            self.verified_ids = [p.id for p in products]
+            return {"a": 9.0, "b": None}   # c חסר לגמרי, b בלי עמלה
+
+    products = [make(id="a", title="Alpha Pan"), make(id="b", title="Bravo Pot"),
+                make(id="c", title="Charlie Mold")]
+    result = run_pipeline({"fixed": Partial(products)}, fixed_config(), tmp_path)
+    assert [p.id for p in result.products] == ["a"]
+    assert result.products[0].commission_rate == 9.0
+
+
+def test_unverified_can_be_kept_when_not_required(tmp_path):
+    class Partial(FixedSource):
+        def get_commissions(self, products):
+            return {}
+
+    result = run_pipeline({"fixed": Partial([make(id="a")])},
+                          fixed_config(require_verified_commission=False), tmp_path)
+    assert [p.id for p in result.products] == ["a"]
+    assert result.products[0].commission_verified is False
+
+
+def test_verify_commission_failure_writes_nothing(tmp_path):
+    """האימות נפל לגמרי: אין מוצר מאומת, אז לא נכתב פלט (התוצאות הקודמות נשמרות)."""
     class FailingVerify(FixedSource):
         def get_commissions(self, products):
             raise RuntimeError("api down")
 
     result = run_pipeline({"fixed": FailingVerify([make(id="a")])}, fixed_config(), tmp_path)
-    assert result.saved
-    assert result.products[0].commission_rate == 7.0
-    assert result.products[0].commission_verified is False
+    assert not result.saved
+    assert not (tmp_path / "latest.csv").exists()
 
 
 # ---------- גיוון: max_per_category ----------

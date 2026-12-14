@@ -71,6 +71,8 @@ WRONG_TERMS = {
     "מהדקי כביסה": "אטבי כביסה",
     "רצועת לד": "פס לד", "רצועת LED": "פס לד",
     "מנקה אוויר": "מטהר אוויר",
+    # פיד: גוללים (לגלול), לא "מגללים"
+    "מגללים": "גוללים", "מגללות": "גוללות", "מגללת": "גוללת", "שמגלל": "שגולל",
 }
 
 # מותגים: אסורים אלא אם הם בכותרת המוצר עצמה. שם -> כתיבים לבדיקה.
@@ -202,6 +204,8 @@ class Draft:
     hook_type: str = ""                   # סוג ה-hook שבריל (ללולאת הלמידה)
     hook_choice: str = ""                 # "A" / "B" לפי העורך ("" = העורך לא בחר)
     sub_id: str = ""                      # מזהה הטיוטה בלינק השותפים (מעקב הזמנות לפי פוסט)
+    slot_type: str = ""                   # core / wildcard ("מציאה חמה") - להשוואה בלולאת הלמידה
+    template: str = ""                    # תבנית הריל: video_first / images
     render_timings: dict = field(default_factory=dict)  # זמני רינדור לפי שלב (לא נשמר בטיוטה)
 
     def to_dict(self) -> dict:
@@ -234,6 +238,8 @@ class Draft:
             "hook_type": self.hook_type,
             "hook_choice": self.hook_choice,
             "sub_id": self.sub_id,
+            "slot_type": self.slot_type,
+            "template": self.template,
         }
 
 
