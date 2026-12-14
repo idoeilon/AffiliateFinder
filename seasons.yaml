@@ -1,0 +1,96 @@
+# לוח עונתי ישראלי: אירועים שמעלים משקל לקטגוריות ומוסיפים מילות חיפוש בחלון שלפניהם.
+# נטען רק כש-seasonal_enabled (add-on) או seasonal.enabled (settings.yaml). אפשר לערוך בחופשיות.
+#
+# כל אירוע:
+#   name        - השם (בלוג, בדוח ובהקשר לנועה)
+#   hebrew      - תאריך עברי {month, day}. החודשים: tishrei cheshvan kislev tevet shevat
+#                 adar1 adar nisan iyar sivan tammuz av elul (adar = אדר ב' בשנה מעוברת).
+#                 התאריך הלועזי מחושב בקוד לכל שנה.
+#   date        - תאריך לועזי קבוע "MM-DD" (במקום hebrew)
+#   rule        - חוק מיוחד (במקום hebrew/date): black_friday = יום שישי הרביעי בנובמבר
+#   lead_days   - כמה ימים לפני האירוע מתחילים (ברירת מחדל 28)
+#   after_days  - כמה ימים אחרי התאריך נשאר פעיל (ברירת מחדל 0). לעונות: אורך העונה
+#   categories  - {קטגוריה: משקל}. כפול המשקל מלולאת הלמידה, בבחירת המוצרים לתוכן
+#   keywords    - {קטגוריה: [ביטויי חיפוש]}. נוספים לחיפוש של הקטגוריה ב-AliExpress
+#   context     - משפט לנועה: הקשר עונתי לכתיבה. לא חובה להשתמש בו בכל טיוטה
+
+events:
+  - name: פסח
+    hebrew: {month: nisan, day: 15}
+    lead_days: 28
+    categories: {cleaning: 1.6, kitchen_storage: 1.3, home_organization: 1.3, cookware: 1.2}
+    keywords:
+      cleaning: [kitchen cleaning brush, oven cleaner tool, grout brush]
+      kitchen_storage: [refrigerator organizer, pantry storage container]
+    context: "מתכוננים לפסח: ניקיונות, סידור המטבח והחלפת כלים. אפשר לפתוח ב'מתכוננים לפסח?'"
+
+  - name: ראש השנה
+    hebrew: {month: tishrei, day: 1}
+    lead_days: 28
+    categories: {cookware: 1.4, bakeware: 1.4, kitchen_tools: 1.3, coffee_tea: 1.2}
+    keywords:
+      bakeware: [honey cake pan, round baking mold]
+      kitchen_tools: [serving tray, honey dispenser]
+    context: "לקראת ראש השנה: בישולים, אפייה ואירוח של המשפחה"
+
+  - name: סוכות
+    hebrew: {month: tishrei, day: 15}
+    lead_days: 21
+    after_days: 6
+    categories: {lighting: 1.6, kitchen_tools: 1.2, home_gadgets: 1.2}
+    keywords:
+      lighting: [outdoor string lights, fairy lights, solar lantern]
+      kitchen_tools: [serving tray, disposable cutlery organizer]
+    context: "סוכות: מקשטים את הסוכה, תאורה ואירוח בחוץ"
+
+  - name: חנוכה
+    hebrew: {month: kislev, day: 25}
+    lead_days: 21
+    after_days: 7
+    categories: {cookware: 1.3, kitchen_tools: 1.3, lighting: 1.2}
+    keywords:
+      kitchen_tools: [oil splatter guard, frying thermometer, donut filling]
+      cookware: [deep fry pot]
+    context: "חנוכה: לביבות, סופגניות ואורות"
+
+  - name: חזרה ללימודים
+    date: "09-01"
+    lead_days: 28
+    categories: {kitchen_storage: 1.4, home_organization: 1.3}
+    keywords:
+      kitchen_storage: [lunch box, bento box, water bottle]
+      home_organization: [desk organizer, backpack hook]
+    context: "חזרה ללימודים: קופסאות אוכל, בקבוקים וסדר בבית לפני השנה החדשה"
+
+  - name: קיץ
+    date: "06-21"
+    lead_days: 28
+    after_days: 70
+    categories: {home_gadgets: 1.4, kitchen_appliances: 1.3, kitchen_storage: 1.2}
+    keywords:
+      home_gadgets: [portable fan, neck fan, mosquito repellent lamp]
+      kitchen_storage: [cooler bag, ice cube tray, insulated bottle]
+    context: "קיץ: חום, מאווררים, צידניות ואוכל קר"
+
+  - name: חורף
+    date: "12-01"
+    lead_days: 28
+    after_days: 80
+    categories: {laundry: 1.4, home_gadgets: 1.3, coffee_tea: 1.2}
+    keywords:
+      laundry: [indoor drying rack, clothes dryer bag]
+      home_gadgets: [heated blanket, door draft stopper, hand warmer]
+    context: "חורף: חימום, ייבוש כביסה בבית ושתייה חמה"
+
+  - name: 11.11 של AliExpress
+    date: "11-11"
+    lead_days: 21
+    categories: {kitchen_appliances: 1.3, home_gadgets: 1.3}
+    context: "מבצעי 11.11 של AliExpress מתקרבים. לא להבטיח הנחה או מחיר שלא מופיעים בנתוני המוצר"
+
+  - name: בלאק פריידיי
+    rule: black_friday
+    lead_days: 21
+    after_days: 3
+    categories: {kitchen_appliances: 1.3, home_gadgets: 1.3}
+    context: "בלאק פריידיי מתקרב. לא להבטיח הנחה או מחיר שלא מופיעים בנתוני המוצר"

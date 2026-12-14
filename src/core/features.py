@@ -28,6 +28,7 @@ FEATURES: dict[str, tuple[str, str]] = {
     "tiktok_manual": ("tiktok_manual", "TikTok - שליחה לטלגרם להעלאה ידנית"),
     "product_links": ("product_links_enabled", "מוצר לפי לינק ששולחים לבוט"),
     "ha_sensors": ("ha_sensors_enabled", "חיישנים ב-Home Assistant"),
+    "seasonal": ("seasonal_enabled", "לוח עונתי (חגים ועונות: משקל, חיפוש והקשר לנועה)"),
 }
 
 

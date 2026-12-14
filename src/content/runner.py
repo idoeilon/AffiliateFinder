@@ -73,6 +73,17 @@ def learning_for(config: dict, db_path: Path, rng: random.Random | None = None) 
     return {"selection": selection, "hook_hint": hook_hint(db_path, cfg, rng)}
 
 
+def season_for(config: dict, now: datetime):
+    """הלוח העונתי של היום (ריק כשכבוי). כשל בקובץ = בלי עונה, לא מפיל את התוכן."""
+    from src.content.seasonal import Season, current_season
+    from src.core.settings import load_ha_options
+    try:
+        return current_season(config, now.date(), load_ha_options())
+    except Exception as exc:
+        log.warning("לוח עונתי: %s - ממשיכים בלי", exc)
+        return Season()
+
+
 def _phrases_in(draft: Draft, phrases: list[str]) -> list[str]:
     text = " ".join([draft.facebook_post, draft.instagram_caption, draft.reel_caption,
                      draft.reel_script])
@@ -308,14 +319,21 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
     now = now or datetime.now()
 
     learning = learning_for(config, db_path)
+    season = season_for(config, now)
     if requested:
         chosen = list(products)
     else:
         exclude = recently_posted(db_path, int(cfg["cooldown_days"]), now)
+        selection = dict(learning["selection"])
+        if season.weights:  # לוח עונתי: כפול משקלי הלמידה (כבוי = בלי שינוי)
+            from src.content.seasonal import combine_weights
+            selection["weights"] = combine_weights(selection.get("weights") or {}, season.weights)
         chosen = select_for_content(products, int(cfg["posts_per_day"]), exclude,
-                                    **niche_rotation(config, now), **learning["selection"])
+                                    **niche_rotation(config, now), **selection)
     if learning["hook_hint"]:
         cfg = {**cfg, "hook_hint": learning["hook_hint"]}
+    if season.events:
+        cfg = {**cfg, "extra_context": season.context()}
     if not chosen:
         log.warning("אין מוצרים זמינים לתוכן (כולם פורסמו ב-%s הימים האחרונים?)", cfg["cooldown_days"])
         return []

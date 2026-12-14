@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "addon" / "app"
-FILES = ["main.py", "settings.yaml", "requirements.txt"]
+FILES = ["main.py", "settings.yaml", "seasons.yaml", "requirements.txt"]
 DIRS = ["src", "prompts", "assets"]
 
 

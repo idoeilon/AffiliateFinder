@@ -315,7 +315,8 @@ def product_payload(product: Product, price_ils: int) -> dict:
 
 def user_message(product: Product, price_ils: int, problems: list[str] | None = None,
                  structure: str = "", avoid_phrases: list[str] | None = None,
-                 hook_hint: str = "") -> str:
+                 hook_hint: str = "", extra: str = "") -> str:
+    """extra = הקשר נוסף (לוח עונתי, דוגמאות מהעבר). ריק = ההודעה כמו קודם."""
     text = ("נתוני המוצר (רק אלה מותרים לשימוש):\n"
             + json.dumps(product_payload(product, price_ils), ensure_ascii=False, indent=2))
     if structure:
@@ -323,6 +324,8 @@ def user_message(product: Product, price_ils: int, problems: list[str] | None = 
     if hook_hint in HOOK_TYPES:
         text += (f"\n\nלפי הנתונים, פתיחות מסוג {hook_hint} ({HOOK_TYPES[hook_hint]}) עובדות אצלנו טוב"
                  " לאחרונה. כדאי שאחד משני ה-hooks יהיה מהסוג הזה.")
+    if extra:
+        text += "\n\n" + extra.strip()
     if avoid_phrases:
         text += ("\n\nהביטויים האלה כבר הופיעו היום בטיוטות אחרות, אל תשתמשי בהם: "
                  + ", ".join(f'"{p}"' for p in avoid_phrases))
@@ -678,13 +681,13 @@ def write_draft(client, product: Product, usd_to_ils: float, system_prompt: str,
     avoid = list(used_today or [])
     data = _call(client, system_prompt,
                  user_message(product, price_ils, feedback, structure, avoid,
-                              cfg.get("hook_hint", "")), cfg)
+                              cfg.get("hook_hint", ""), cfg.get("extra_context", "")), cfg)
     problems = validate(data, price_ils, cfg, media, avoid, product.orders, product.title)
     if problems:
         log.warning("טיוטה ל-%s לא עמדה בכללים, כותבים מחדש: %s", product.id, "; ".join(problems))
         data = _call(client, system_prompt,
                      user_message(product, price_ils, problems + list(feedback or []), structure,
-                                  avoid, cfg.get("hook_hint", "")), cfg)
+                                  avoid, cfg.get("hook_hint", ""), cfg.get("extra_context", "")), cfg)
         problems = validate(data, price_ils, cfg, media, avoid, product.orders, product.title)
         if problems:
             log.warning("גם הטיוטה החוזרת ל-%s לא עמדה בכללים: %s", product.id, "; ".join(problems))

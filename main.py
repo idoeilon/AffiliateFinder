@@ -119,8 +119,9 @@ def main(argv: list[str] | None = None) -> int:
 
     def job() -> RunResult:
         # בונים מקורות מחדש בכל ריצה, כדי לקלוט שינויי מפתחות
-        sources = build_sources(names, config)
-        return run_pipeline(sources, config, output_dir, top_n)
+        run_config = seasonal_config(config)
+        sources = build_sources(names, run_config)
+        return run_pipeline(sources, run_config, output_dir, top_n)
 
     db_path = output_dir / "affiliate_finder.db"
     if args.downgrade_db:
@@ -326,6 +327,7 @@ def feature_states(config: dict) -> dict:
     from src.core.settings import runtime_overrides
     from src.engage.comment_links import settings as comment_settings
     from src.publish import bio_page
+    from src.content.seasonal import seasonal_settings
     from src.publish.tiktok import tiktok_settings
     options = load_ha_options()
     from_db = runtime_overrides()
@@ -339,6 +341,7 @@ def feature_states(config: dict) -> dict:
         "tiktok_manual": tiktok_settings(config, options)["manual"],
         "product_links": bool(options.get("product_links_enabled", False)),
         "ha_sensors": bool(options.get("ha_sensors_enabled", False)),
+        "seasonal": seasonal_settings(config, options)["enabled"],
         "legal": bool((bio_page.bio_settings(config, options).get("legal") or {}).get("enabled")),
     }
     return {name: (bool(values.get(name)), option in from_db) for name, (option, _) in FEATURES.items()}
@@ -615,6 +618,19 @@ def report_command(config: dict, db_path: Path) -> int:
     except TelegramError as exc:
         log.warning("הדוח לא נשלח לטלגרם: %s", exc)
     return 0
+
+
+def seasonal_config(config: dict) -> dict:
+    """לוח עונתי: מילות חיפוש עונתיות נוספות לקטגוריות. כבוי / אין אירוע = אותן הגדרות בדיוק."""
+    from datetime import date
+
+    from src.content.seasonal import current_season, with_keywords
+    try:
+        season = current_season(config, date.today(), load_ha_options())
+    except Exception as exc:
+        log.warning("לוח עונתי: %s - איתור בלי תוספות", exc)
+        return config
+    return with_keywords(config, season.keywords)
 
 
 def content_on() -> bool:
