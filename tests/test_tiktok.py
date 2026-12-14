@@ -186,3 +186,76 @@ def test_direct_post_in_bot(tmp_path):
     assert row["tt_status"] == "published" and row["tt_publish_id"] == "PUB1" and row["tt_post_id"] == "9"
     assert ok.captions[0].rstrip().endswith("נועה היא דמות AI")
     assert "פורסם ב-TikTok" in session.of("sendMessage")[-1]["text"]
+
+
+# ---------- refresh token מתחלף (שמור ב-DB) ----------
+
+class RotatingTokens(FakeTikTok):
+    """כל רענון מחזיר refresh token חדש; טוקנים ב-rejected נדחים."""
+
+    def __init__(self, rejected=()):
+        super().__init__()
+        self.rejected, self.sent, self.n = set(rejected), [], 0
+
+    def post(self, url, headers=None, timeout=None, data=None, json=None):
+        if url.endswith("/v2/oauth/token/"):
+            self.sent.append(data["refresh_token"])
+            if data["refresh_token"] in self.rejected:
+                return self._resp({"error": "invalid_grant", "error_description": "expired"}, 400)
+            self.n += 1
+            return self._resp({"access_token": f"A{self.n}", "expires_in": 86400,
+                               "refresh_token": f"R{self.n}"})
+        return super().post(url, headers, timeout, data, json)
+
+
+def rotating_publisher(db, session, options_token="OPT"):
+    store = tiktok.TokenStore(db, options_token)
+    return tiktok.TikTokPublisher(KEY, SECRET, options_token, {}, session=session, sleep=lambda s: None,
+                                  token_store=store)
+
+
+def test_new_refresh_token_saved_and_used_after_restart(tmp_path):
+    from src.core.events import get_state
+    db = tmp_path / "a.db"
+    session = RotatingTokens()
+    rotating_publisher(db, session).access_token()
+    assert session.sent == ["OPT"] and get_state(db, tiktok.STATE_TOKEN) == "R1"
+    # הפעלה מחדש: קודם מה-DB
+    session2 = RotatingTokens()
+    rotating_publisher(db, session2).access_token()
+    assert session2.sent == ["R1"] and get_state(db, tiktok.STATE_TOKEN) == "R1"
+
+
+def test_options_token_replaced_manually_wins(tmp_path):
+    db = tmp_path / "a.db"
+    rotating_publisher(db, RotatingTokens()).access_token()        # שמור: R1 (מ-OPT)
+    session = RotatingTokens()
+    rotating_publisher(db, session, options_token="NEW-OPT").access_token()
+    assert session.sent == ["NEW-OPT"]
+
+
+def test_saved_token_without_options(tmp_path):
+    db = tmp_path / "a.db"
+    rotating_publisher(db, RotatingTokens()).access_token()
+    session = RotatingTokens()
+    store = tiktok.TokenStore(db, "")
+    tiktok.TikTokPublisher(KEY, SECRET, "", {}, session=session, token_store=store).access_token()
+    assert session.sent == ["R1"]
+
+
+def test_rejected_saved_token_falls_back_to_options(tmp_path):
+    from src.core.events import set_state
+    db = tmp_path / "a.db"
+    set_state(db, tiktok.STATE_TOKEN, "STALE")
+    set_state(db, tiktok.STATE_ORIGIN, tiktok._fingerprint("OPT"))
+    session = RotatingTokens(rejected={"STALE"})
+    rotating_publisher(db, session).access_token()
+    assert session.sent == ["STALE", "OPT"]
+
+
+def test_refresh_error_never_contains_tokens(tmp_path):
+    db = tmp_path / "a.db"
+    session = RotatingTokens(rejected={"OPT"})
+    with pytest.raises(tiktok.TikTokError) as exc:
+        rotating_publisher(db, session).access_token()
+    assert "OPT" not in str(exc.value) and SECRET not in str(exc.value)
