@@ -32,6 +32,7 @@ CONTENT_DEFAULTS = {
     "video_keep_days": 14,
     "music_dir": "assets/music",   # ריק/חסר = ריל בלי אודיו
     "voice_profile": "noa_he",     # קול ומודל מ-voice.profiles ב-settings.yaml
+    "editor": {},                  # העורך השיווקי (ברירות מחדל ב-src/content/editor.py)
 }
 
 
@@ -144,6 +145,8 @@ def print_drafts(drafts: list[Draft]) -> None:
         print(f"{i}/{len(drafts)}  {p.title}  [{p.category}]  ₪{d.price_ils}  ({p.orders} הזמנות)")
         if d.warnings:
             print("⚠️  לבדוק:", "; ".join(d.warnings))
+        if d.editor_score is not None:
+            print(f"⭐ עורך: {d.editor_score}/10 - {d.editor_reason}")
         print(f"מבנה: {d.structure}")
         for title, text in (("פייסבוק", d.facebook_post), ("אינסטגרם", d.instagram_caption),
                             ("ריל: טקסטים למסך", d.reel_script), ("ריל: כיתוב", d.reel_caption)):
@@ -204,6 +207,9 @@ def run_content(products: list[Product], config: dict, db_path: Path, output_dir
         return []
 
     client = client or make_client(credentials["anthropic_api_key"])
+    from src.content import editor
+    editor_cfg = editor.editor_settings(cfg)
+    editor_prompt = load_prompt(editor_cfg["prompt_file"]) if editor_cfg["enabled"] else ""
     drafts: list[Draft] = []
     failures: list[str] = []
     structures = structures_for_day(len(chosen), list(cfg["post_structures"]), now)
@@ -211,6 +217,9 @@ def run_content(products: list[Product], config: dict, db_path: Path, output_dir
     for product, structure in zip(chosen, structures):
         try:
             draft = write_draft(client, product, rate, system_prompt, cfg, structure, used_today)
+            if editor_cfg["enabled"]:  # ציון, ומתחת לסף - שכתוב אחד ובדיקה חוזרת
+                draft = editor.edit(client, draft, rate, system_prompt, cfg, structure, used_today,
+                                    editor_prompt)
             drafts.append(draft)
             used_today += [p for p in _phrases_in(draft, cfg["limited_phrases"]) if p not in used_today]
         except Exception as exc:  # מוצר אחד שנכשל לא עוצר את השאר

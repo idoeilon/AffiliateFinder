@@ -60,10 +60,21 @@ def track_title(filename: str) -> str:
     return stem.replace("_", " ").title()
 
 
+def score_line(row: dict) -> str:
+    """"⭐ עורך: 8/10 · נימוק" (או ריק אם אין ציון ואין נימוק)."""
+    data = json.loads(row.get("data") or "{}")
+    score, reason = data.get("editor_score"), data.get("editor_reason") or ""
+    if score is None and not reason:
+        return ""
+    rewritten = " (אחרי שכתוב)" if data.get("editor_rewritten") else ""
+    head = f"⭐ עורך: {score}/10{rewritten}" if score is not None else "⭐ עורך: בלי ציון"
+    return f"\n{head}" + (f" · {html.escape(reason[:200])}" if reason else "")
+
+
 def pending_message(row: dict, index: int | None = None, total: int | None = None):
     label = f"טיוטה {index}/{total}" if index else "טיוטה"
     music = f"\n🎵 {html.escape(track_title(row['music_track']))}" if row.get("music_track") else ""
-    text = f"🗳️ <b>{label}</b> · {_head(row)}{music}\nלפרסם כ-Reel?"
+    text = f"🗳️ <b>{label}</b> · {_head(row)}{score_line(row)}{music}\nלפרסם כ-Reel?"
     return text, [[("✅ פרסם", f"pub:{row['id']}"), ("❌ דלג", f"skip:{row['id']}")]]
 
 

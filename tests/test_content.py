@@ -363,8 +363,9 @@ def test_split_text_respects_limit_and_keeps_content():
 # ---------- תזמור + posts ----------
 
 def run(products, tmp_path, send=True, client=None, sender=None, now=None, credentials=None):
+    # העורך השיווקי כבוי כאן (הבדיקות שלו ב-test_editor.py), כדי שכל תשובה = טיוטה אחת
     config = {"content": {**CFG, "prompt_file": str(ROOT / "prompts" / "noa.md"),
-                          "video_enabled": False}}
+                          "video_enabled": False, "editor": {"enabled": False}}}
     return run_content(products, config, tmp_path / "db.sqlite", tmp_path,
                        credentials if credentials is not None else {"anthropic_api_key": "x"},
                        send=send, now=now or datetime(2026, 12, 12, 6, 0),

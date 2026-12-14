@@ -44,6 +44,13 @@ content:
   music_dir: assets/music
   # קריינות: איזה פרופיל קול מ-voice.profiles משמש את החשבון הזה
   voice_profile: noa_he
+  # עורך שיווקי: ציון 1-10 לכל טיוטה (hook, בהירות, עצירת גלילה, כללי נועה) עם נימוק קצר.
+  # מתחת ל-min_score - שכתוב אחד ובדיקה חוזרת (נשארת הגרסה הטובה). הציון מוצג בטלגרם.
+  editor:
+    enabled: true
+    min_score: 7
+    prompt_file: prompts/editor.md
+    effort: low
 
 voice:
   # שלב 4a: קריינות AI לריל. המפתח רק ב-.env (ELEVENLABS_API_KEY)
