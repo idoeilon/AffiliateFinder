@@ -111,7 +111,10 @@ def check_meta_token(publisher, db_path: Path) -> str | None:
     try:
         data = publisher._request("GET", "me/permissions", publisher.token)
     except MetaError as exc:
-        return f"🔑 הטוקן של Meta לא תקין: {html.escape(str(exc))[:300]}"
+        # 190 / 102 = טוקן לא תקין או שפג. שגיאה אחרת (Graph למטה, רשת) = הבדיקה עצמה נכשלה
+        if str(exc.code) in ("190", "102"):
+            return f"🔑 הטוקן של Meta לא תקין: {html.escape(str(exc))[:300]}"
+        return f"⚠️ בדיקת הטוקן של Meta נכשלה (Graph לא זמין?): {html.escape(str(exc))[:300]}"
     granted = sorted(p.get("permission", "") for p in data.get("data") or []
                      if p.get("status") == "granted" and p.get("permission"))
     set_state(db_path, STATE_SCOPES, ",".join(granted))

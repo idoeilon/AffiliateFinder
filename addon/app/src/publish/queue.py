@@ -60,7 +60,8 @@ CREATE TABLE IF NOT EXISTS drafts (
     reminder_sent_at TEXT,
     reminder_message_id INTEGER,
     tt_publish_id TEXT,
-    tt_status TEXT,          -- published / processing / manual_sent / failed
+    tt_status TEXT,          -- published / processing / manual_sent / failed / awaiting / skipped
+                             -- uploading = התהליך נעצר באמצע ההעלאה: לא מנסים שוב לבד
     tt_post_id TEXT,
     tt_error TEXT,
     tt_at TEXT,
@@ -267,6 +268,26 @@ def reschedule_overdue(db_path: Path, now: datetime, slots: list[str],
     return moved
 
 
+def postpone(db_path: Path, draft_id: int, now: datetime, slots: list[str],
+             lead_minutes: float = 60) -> datetime | None:
+    """טיוטה בתור עוברת לסלוט הפנוי הבא (למשל: הריל לא רונדר בזמן). אוטומטית - עם מרווח
+    לתזכורת חדשה (עם ❌ ביטול). None = הטיוטה כבר לא בתור."""
+    row = get_draft(db_path, draft_id)
+    if not row or row["status"] != "queued":
+        return None
+    lead = timedelta(minutes=lead_minutes) if row.get("auto") else timedelta(0)
+    slot = next_free_slot(now + lead, slots, taken_slots(db_path) - {row.get("scheduled_for")})
+    ok = transition(db_path, draft_id, ("queued",), "queued", now,
+                    scheduled_for=slot.isoformat(timespec="seconds"),
+                    reminder_sent_at=None, reminder_message_id=None)
+    return slot if ok else None
+
+
+def fail_queued(db_path: Path, draft_id: int, now: datetime, error: str) -> bool:
+    """queued -> failed (למשל: הריל לא רונדר אחרי כמה סלוטים). 🔁 מחזיר לתור."""
+    return transition(db_path, draft_id, ("queued",), "failed", now, error=error[:1000])
+
+
 def unqueue(db_path: Path, draft_id: int, now: datetime) -> bool:
     """ביטול אישור: queued -> pending, והסלוט מתפנה."""
     return transition(db_path, draft_id, ("queued",), "pending", now, scheduled_for=None)
@@ -324,6 +345,23 @@ def due(db_path: Path, now: datetime) -> list[dict]:
 def start_publishing(db_path: Path, draft_id: int, now: datetime) -> bool:
     """queued -> publishing. False = מישהו אחר כבר התחיל (או שבוטלה בינתיים)."""
     return transition(db_path, draft_id, ("queued",), "publishing", now)
+
+
+def save_platform(db_path: Path, draft_id: int, now: datetime, fb: dict | None = None,
+                  ig: dict | None = None) -> None:
+    """תוצאה של פלטפורמה אחת, מיד אחרי שהצליחה (הסטטוס נשאר publishing).
+
+    אם התהליך נעצר לפני finish_publishing, recover_interrupted יודע מה כבר עלה,
+    ו-🔁 משלים רק את מה שחסר - בלי לפרסם שוב באותה פלטפורמה."""
+    fields: dict = {}
+    if fb:
+        fields.update(fb_video_id=fb.get("video_id"), fb_post_id=fb.get("post_id"), fb_url=fb.get("url"),
+                      fb_published_at=stamp(now))
+    if ig:
+        fields.update(ig_media_id=ig.get("media_id"), ig_container_id=ig.get("container_id"),
+                      ig_url=ig.get("url") or None, ig_published_at=stamp(now))
+    if fields:
+        transition(db_path, draft_id, ("publishing",), "publishing", now, **fields)
 
 
 def finish_publishing(db_path: Path, draft_id: int, now: datetime, fb: dict | None = None,

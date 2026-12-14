@@ -47,12 +47,12 @@
 
 ## 2. התקנת 0.14.x
 
-`main` עדיין על 0.9.1. הגרסה החדשה נמצאת ב-branch `feature/batch-dec14-f` (0.14.0).
+`main` עדיין על 0.9.1. הגרסה החדשה נמצאת ב-branch `feature/batch-dec14-g` (0.14.1).
 
 - [ ] **להחליף את כתובת המאגר.** Settings → Add-ons → Add-on Store → ⋮ → Repositories:
-  1. להסיר את `https://github.com/idoeilon/AffiliateFinder` (או branch קודם, למשל `#feature/batch-dec14-e`, אם הוא כבר מותקן)
-  2. להוסיף `https://github.com/idoeilon/AffiliateFinder#feature/batch-dec14-f`
-- [ ] **לרענן ולעדכן.** ⋮ → Check for updates. ה-add-on אמור להציע 0.14.0. Update.
+  1. להסיר את `https://github.com/idoeilon/AffiliateFinder` (או branch קודם, למשל `#feature/batch-dec14-f`, אם הוא כבר מותקן)
+  2. להוסיף `https://github.com/idoeilon/AffiliateFinder#feature/batch-dec14-g`
+- [ ] **לרענן ולעדכן.** ⋮ → Check for updates. ה-add-on אמור להציע 0.14.1. Update.
       הבנייה על ה-Pi לוקחת כמה דקות.
 - [ ] **HA יבקש לאשר הרשאה חדשה:** `homeassistant_api`. היא נדרשת לחיישנים (5.13) ולא עושה כלום כל עוד הם כבויים.
 - [ ] **לא להפעיל עדיין.** קודם לעבור על ה-options בסעיף 3.
@@ -204,7 +204,7 @@
    - טבלאות שנוספו ב-0.10 עד 0.14 (טיוטות, הזמנות, עלויות...) נשארות, ו-0.9.1 פשוט מתעלם מהן.
 3. [ ] להחזיר את ה-add-on ל-0.9.1, באחת משתי דרכים:
    - **לשחזר את הגיבוי של HA** (סעיף 1). זה מחזיר את ה-add-on ואת ה-options. אם הגיבוי כלל את share, הוא מחזיר גם את ה-DB הישן.
-   - **או להתקין מחדש:** להסיר את המאגר עם `#feature/batch-dec14-f`, להוסיף שוב את `https://github.com/idoeilon/AffiliateFinder` (main = 0.9.1), Uninstall/Install, ולהזין את ה-options מצילום המסך.
+   - **או להתקין מחדש:** להסיר את המאגר עם `#feature/batch-dec14-g`, להוסיף שוב את `https://github.com/idoeilon/AffiliateFinder` (main = 0.9.1), Uninstall/Install, ולהזין את ה-options מצילום המסך.
 4. [ ] להפעיל ולוודא בלוג שהריצה היומית כותבת בלי שגיאות SQLite.
 
 ### דרך ב: לחזור למצב של לפני העדכון

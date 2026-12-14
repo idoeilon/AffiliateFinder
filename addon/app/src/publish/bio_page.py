@@ -51,6 +51,8 @@ BIO_DEFAULTS = {
 LAST_HASH_KEY = "bio_page_hash"
 LEGAL_HASH_PREFIX = "bio_legal_hash:"
 PRODUCT_HASH_PREFIX = "bio_product_hash:"
+PRODUCT_SEEN_PREFIX = "bio_product_seen:"   # slug -> היום האחרון שבו המוצר היה ברשימה
+PRODUCT_KEEP_DAYS = 30   # דף מוצר שיצא מהרשימה נמחק אחרי 30 יום (לינקים ששותפו ממשיכים לעבוד עד אז)
 _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
@@ -373,6 +375,16 @@ class GitHubPublisher:
         return {"commit": (data.get("commit") or {}).get("sha", ""),
                 "url": (data.get("content") or {}).get("html_url", "")}
 
+    def delete_file(self, path: str, message: str) -> bool:
+        """מוחק קובץ מה-repo. False = הקובץ כבר לא קיים."""
+        sha = self.current_sha(path)
+        if not sha:
+            return False
+        resp = self._call("DELETE", path, json={"message": message, "sha": sha, "branch": self.branch})
+        if resp.status_code not in (200, 204):
+            raise self._error("DELETE", path, resp)
+        return True
+
 
 def get_token(options: dict | None = None) -> str:
     """BIO_GITHUB_TOKEN ב-.env, או bio_github_token ב-add-on."""
@@ -424,4 +436,55 @@ def update_bio_page(db_path: Path, cfg: dict, token: str, now: datetime | None =
         set_state(db_path, key, digest)
         pushed += 1
         log.info("דף הביו: %s עודכן (%s)", path, result.get("commit", "")[:7])
+    if cfg.get("extras"):
+        removed = cleanup_product_pages(db_path, cfg, items, token, now, session, output_dir, folder)
+        pushed += removed
     return "pushed" if pushed else "unchanged"
+
+
+def _state_keys(db_path: Path, prefix: str) -> dict[str, str]:
+    from src.core.events import _connect
+    with _connect(db_path) as conn:
+        rows = conn.execute("SELECT key, value FROM state WHERE key LIKE ?", (prefix + "%",)).fetchall()
+    return {key[len(prefix):]: value or "" for key, value in rows}
+
+
+def _delete_state(db_path: Path, *keys: str) -> None:
+    from src.core.events import _connect
+    with _connect(db_path) as conn:
+        conn.executemany("DELETE FROM state WHERE key = ?", [(k,) for k in keys])
+
+
+def cleanup_product_pages(db_path: Path, cfg: dict, items: list[dict], token: str,
+                          now: datetime | None = None, session=None, output_dir: Path | None = None,
+                          folder: str = "") -> int:
+    """דפי מוצר (p/) של מוצרים שיצאו מהרשימה יותר מ-PRODUCT_KEEP_DAYS יום - נמחקים מה-repo
+    ומהעותק המקומי. מחזיר כמה נמחקו. דף שנדחף לפני שהיה מעקב: השעון מתחיל היום."""
+    from src.core.events import set_state
+    today = (now or datetime.now().astimezone()).date()
+    current = {product_slug(item) for item in items}
+    for slug in current:
+        set_state(db_path, PRODUCT_SEEN_PREFIX + slug, today.isoformat())
+    seen = _state_keys(db_path, PRODUCT_SEEN_PREFIX)
+    pushed = set(_state_keys(db_path, PRODUCT_HASH_PREFIX))
+    products_dir = str(cfg.get("products_dir") or BIO_DEFAULTS["products_dir"]).strip("/")
+    publisher = None
+    removed = 0
+    for slug in sorted((set(seen) | pushed) - current):
+        try:
+            last = datetime.fromisoformat(seen.get(slug, "")).date()
+        except ValueError:
+            set_state(db_path, PRODUCT_SEEN_PREFIX + slug, today.isoformat())
+            continue
+        if (today - last).days <= PRODUCT_KEEP_DAYS:
+            continue
+        path = f"{folder}{products_dir}/{slug}.html"
+        publisher = publisher or GitHubPublisher(token, str(cfg.get("repo") or ""),
+                                                 str(cfg.get("branch") or "main"), session=session)
+        publisher.delete_file(path, f"מחיקת {path} (יצא מהרשימה)")
+        if output_dir:
+            (output_dir / "bio" / products_dir / f"{slug}.html").unlink(missing_ok=True)
+        _delete_state(db_path, PRODUCT_SEEN_PREFIX + slug, PRODUCT_HASH_PREFIX + slug)
+        removed += 1
+        log.info("דף הביו: %s נמחק (לא ברשימה מאז %s)", path, last.isoformat())
+    return removed
