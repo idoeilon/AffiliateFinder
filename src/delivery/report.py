@@ -149,7 +149,7 @@ def build_report(db_path: Path, now: datetime, paused: bool = False, mode: str =
         lines += finance_lines(db_path, now, context["finance"])
 
     from src.analytics.summary import performance_lines
-    lines += performance_lines(db_path, context.get("niches"), now.tzinfo)
+    lines += performance_lines(db_path, context.get("niches"), now.tzinfo, now)
     return "\n".join(lines)
 
 

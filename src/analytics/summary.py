@@ -50,6 +50,9 @@ def post_stats(db_path: Path, niches: dict[str, str] | None = None, tz=None) -> 
             "id": draft_id, "name": display_name(row),
             "views": fb.get("views", 0) + ig.get("views", 0),
             "fb_views": fb.get("views", 0), "ig_views": ig.get("views", 0),
+            # None = הנתון לא נאסף (שגיאה / עוד אין), שונה מ-0 צפיות
+            "fb_known": "views" in fb or not row.get("fb_video_id"),
+            "ig_known": "views" in ig or not row.get("ig_media_id"),
             "engagement": sum(p.get(m, 0) for p in (fb, ig) for m in ("likes", "comments", "shares", "saves")),
             "niche": (niches or {}).get(category, "kitchen"),
             "slot": slot,
@@ -59,6 +62,14 @@ def post_stats(db_path: Path, niches: dict[str, str] | None = None, tz=None) -> 
             "slot_type": data.get("slot_type", ""),   # core / wildcard ("" = לפני הסינון לפי קהל)
         })
     return stats
+
+
+def without_data(db_path: Path, have: set[int], now: datetime | None = None, days: int = 14) -> list[str]:
+    """פוסטים שפורסמו ב-days הימים האחרונים ועוד אין להם אף נתון (כדי שלא ייעלמו מהדוח)."""
+    from src.analytics.insights import recent_posts
+    from src.delivery.approval_bot import display_name
+    rows = recent_posts(db_path, now or datetime.now().astimezone(), days)
+    return [display_name(r) for r in rows if r["id"] not in have]
 
 
 def averages(stats: list[dict], key: str) -> list[tuple[str, float, int]]:
@@ -75,16 +86,24 @@ def _n(value: float) -> str:
     return f"{value:,.0f}"
 
 
-def performance_lines(db_path: Path, niches: dict[str, str] | None = None, tz=None) -> list[str]:
+def performance_lines(db_path: Path, niches: dict[str, str] | None = None, tz=None,
+                      now: datetime | None = None) -> list[str]:
     """שורות לדוח (HTML של טלגרם). ריק אם עוד אין נתונים."""
     stats = post_stats(db_path, niches, tz)
-    if not stats:
+    waiting = without_data(db_path, {s["id"] for s in stats}, now)
+    if not stats and not waiting:
         return []
     lines = ["\n📈 <b>ביצועים (14 יום, צפיות פייסבוק + אינסטגרם)</b>"]
     top = sorted(stats, key=lambda s: (s["views"], s["engagement"]), reverse=True)[:3]
     for i, s in enumerate(top, start=1):
+        fb = _n(s["fb_views"]) if s.get("fb_known", True) else "—"
+        ig = _n(s["ig_views"]) if s.get("ig_known", True) else "—"
         lines.append(f"{i}. {html.escape(s['name'])} · {_n(s['views'])} צפיות "
-                     f"(📘 {_n(s['fb_views'])} · 📸 {_n(s['ig_views'])}) · {_n(s['engagement'])} מעורבות")
+                     f"(📘 {fb} · 📸 {ig}) · {_n(s['engagement'])} מעורבות")
+    if any(not (s.get("fb_known", True) and s.get("ig_known", True)) for s in top):
+        lines.append("— = הנתון לא נאסף (ראו בלוג: \"אנליסט: ... דולג\")")
+    if waiting:
+        lines.append("⏳ עוד בלי נתונים: " + ", ".join(html.escape(n) for n in waiting))
     for title, key, names in (("לפי נישה", "niche", NICHE_NAMES), ("לפי סלוט", "slot", {}),
                               ("לפי מוזיקה", "music", {})):
         parts = [f"{html.escape(names.get(k, k))} {_n(avg)} ({count})" for k, avg, count in averages(stats, key)]

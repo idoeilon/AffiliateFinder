@@ -119,8 +119,18 @@ def run_forever(enabled: Callable[[], bool], make_publisher: Callable[[], Sensor
         stop.wait(minutes * 60)
 
 
-def supervisor_token() -> str:
-    return os.environ.get("SUPERVISOR_TOKEN", "")
+CONTAINER_ENV = Path("/run/s6/container_environment")
+
+
+def supervisor_token(env_dir: Path = CONTAINER_ENV) -> str:
+    """הטוקן מהסביבה, ואם חסר - מהקובץ ש-s6-overlay שומר (תהליך שלא עלה דרך with-contenv)."""
+    token = os.environ.get("SUPERVISOR_TOKEN", "")
+    if not token:
+        try:
+            token = (env_dir / "SUPERVISOR_TOKEN").read_text(encoding="utf-8").strip()
+        except OSError:
+            token = ""
+    return token
 
 
 def start_in_thread(enabled, make_publisher, collect, stop: threading.Event | None = None) -> threading.Thread:

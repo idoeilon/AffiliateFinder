@@ -404,11 +404,14 @@ def run_content(products: list[Product], config: dict, db_path: Path, output_dir
     from src.finance.ledger import CostLedger, get_ledger, set_ledger
     previous = get_ledger()
     prices = (config.get("finance") or {}).get("prices")
-    set_ledger(CostLedger(db_path, prices))
+    ledger = CostLedger(db_path, prices)
+    set_ledger(ledger)
     try:
         return _run_content(products, config, db_path, output_dir, credentials, send, now,
                             client, sender, fx_session, voice, link_tagger, requested)
     finally:
+        log.info("עלויות הריצה: %s", ledger.totals_text())
+        # חזרה ליומן הקודם (ב-add-on: היומן הקבוע של התהליך), לא ל"אין יומן"
         set_ledger(previous)
 
 
