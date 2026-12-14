@@ -1,0 +1,249 @@
+"""TikTok: Content Posting API (direct post), או מצב ידני דרך טלגרם.
+
+direct post (https://open.tiktokapis.com, כל הטוקנים ב-header בלבד):
+  1. POST /v2/oauth/token/           refresh_token -> access_token (תקף 24 שעות). הסודות בגוף הבקשה
+  2. POST /v2/post/publish/creator_info/query/   רמות הפרטיות המותרות ואורך מקסימלי
+  3. POST /v2/post/publish/video/init/           post_info + source_info (FILE_UPLOAD) -> publish_id, upload_url
+  4. PUT  upload_url                             הסרטון בחלקים (Content-Range)
+  5. POST /v2/post/publish/status/fetch/         עד PUBLISH_COMPLETE / FAILED
+אפליקציה שעוד לא עברה audit יכולה לפרסם רק SELF_ONLY (פרטי), ולכן זו ברירת המחדל.
+
+מצב ידני (tiktok_manual): עד שיש אישור API, הבוט שולח לטלגרם את הסרטון ואת הכיתוב
+מוכן להעתקה, להעלאה ידנית מהנייד.
+
+הכיתוב: גוף הכיתוב של הריל, "הלינק בפרופיל", עד 5 האשטגים, ושורת הגילוי (פרסומת + דמות AI) תמיד בסוף.
+"""
+
+from __future__ import annotations
+
+import html
+import logging
+import re
+import time
+from pathlib import Path
+
+log = logging.getLogger(__name__)
+
+API = "https://open.tiktokapis.com"
+TIMEOUT = 60
+CAPTION_LIMIT = 2200
+MIN_CHUNK, MAX_CHUNK = 5 * 1024 * 1024, 64 * 1024 * 1024
+CHUNK = 10 * 1024 * 1024
+LINK_NOTE = "🔗 הלינק בפרופיל"
+
+DEFAULTS = {
+    "enabled": False,            # direct post (צריך אפליקציה מאושרת ב-TikTok for Developers)
+    "manual": False,             # שולח לטלגרם להעלאה ידנית
+    "privacy_level": "SELF_ONLY",  # עד ה-audit מותר רק פרטי. אחר כך: PUBLIC_TO_EVERYONE
+    "is_aigc": True,             # תווית "AI-generated" (נועה היא דמות AI)
+    "brand_content": True,       # Branded content (קישורי שותפים). לא אפשרי עם SELF_ONLY
+    "disable_comment": False,
+    "disable_duet": False,
+    "disable_stitch": False,
+    "hashtags_max": 5,
+    "extra_hashtags": [],
+    "status_checks": 10,
+    "status_wait": 6,
+}
+
+CREDENTIAL_KEYS = {
+    "tiktok_client_key": "TIKTOK_CLIENT_KEY",
+    "tiktok_client_secret": "TIKTOK_CLIENT_SECRET",
+    "tiktok_refresh_token": "TIKTOK_REFRESH_TOKEN",
+}
+
+
+class TikTokError(RuntimeError):
+    pass
+
+
+def tiktok_settings(config: dict, options: dict | None = None) -> dict:
+    """tiktok מ-settings.yaml; tiktok_enabled / tiktok_manual ב-add-on דורסים."""
+    cfg = {**DEFAULTS, **((config or {}).get("tiktok") or {})}
+    for key, option in (("enabled", "tiktok_enabled"), ("manual", "tiktok_manual")):
+        if options and option in options:
+            cfg[key] = bool(options[option])
+    return cfg
+
+
+# ---------- כיתוב ----------
+
+_HASHTAG = re.compile(r"#[^\s#]+")
+
+
+def tiktok_caption(data: dict, cfg: dict | None = None) -> str:
+    """כיתוב מותאם ל-TikTok מטיוטה שמורה. שורת הגילוי תמיד בסוף ולא נחתכת."""
+    from src.content.writer import DISCLOSURE, STORE_NAMES
+    cfg = {**DEFAULTS, **(cfg or {})}
+    caption = (data.get("reel_caption") or data.get("instagram_caption") or "").strip()
+    body = caption.split("\n\n")[0].strip()
+    tags = [t for t in _HASHTAG.findall(caption) if t != "#פרסומת"]
+    tags = list(dict.fromkeys(tags))[:int(cfg["hashtags_max"])] + list(cfg["extra_hashtags"] or [])
+    store = STORE_NAMES.get(data.get("source", ""), data.get("source", "") or "AliExpress")
+    disclosure = DISCLOSURE.format(store=store)
+    tail = f"\n\n{LINK_NOTE}\n\n{' '.join(tags)}\n{disclosure}".replace("\n\n\n", "\n\n")
+    room = CAPTION_LIMIT - len(tail)
+    if len(body) > room:
+        body = body[:max(room - 1, 0)].rstrip() + "…"
+    return body + tail
+
+
+# ---------- direct post ----------
+
+class TikTokPublisher:
+    def __init__(self, client_key: str, client_secret: str, refresh_token: str, cfg: dict | None = None,
+                 session=None, sleep=time.sleep):
+        if not (client_key and client_secret and refresh_token):
+            raise TikTokError("חסרים tiktok_client_key / tiktok_client_secret / tiktok_refresh_token")
+        import requests
+        self.client_key, self._secret, self._refresh = client_key, client_secret, refresh_token
+        self.cfg = {**DEFAULTS, **(cfg or {})}
+        self.session = session or requests.Session()
+        self.sleep = sleep
+        self._access: str = ""
+        self._expires = 0.0
+
+    def _mask(self, text: str) -> str:
+        for secret in (self._secret, self._refresh, self._access):
+            if secret:
+                text = text.replace(secret, "***")
+        return text
+
+    def access_token(self) -> str:
+        """מרענן לפי הצורך. נשמר בזיכרון בלבד."""
+        if self._access and time.time() < self._expires - 300:
+            return self._access
+        resp = self.session.post(f"{API}/v2/oauth/token/", timeout=TIMEOUT,
+                                 headers={"Content-Type": "application/x-www-form-urlencoded"},
+                                 data={"client_key": self.client_key, "client_secret": self._secret,
+                                       "grant_type": "refresh_token", "refresh_token": self._refresh})
+        data = _json(resp)
+        if resp.status_code != 200 or not data.get("access_token"):
+            raise TikTokError(self._mask(f"רענון הטוקן נכשל: HTTP {resp.status_code} "
+                                         f"{data.get('error', '')} {data.get('error_description', '')}".strip()))
+        self._access = data["access_token"]
+        self._expires = time.time() + float(data.get("expires_in") or 86400)
+        if data.get("refresh_token"):   # TikTok יכולה להחזיר refresh token חדש
+            self._refresh = data["refresh_token"]
+        return self._access
+
+    def _api(self, path: str, body: dict) -> dict:
+        resp = self.session.post(f"{API}{path}", json=body, timeout=TIMEOUT,
+                                 headers={"Authorization": f"Bearer {self.access_token()}",
+                                          "Content-Type": "application/json; charset=UTF-8"})
+        payload = _json(resp)
+        error = payload.get("error") or {}
+        if resp.status_code != 200 or error.get("code", "ok") != "ok":
+            raise TikTokError(self._mask(f"{path.rsplit('/', 2)[-2]}: HTTP {resp.status_code} "
+                                         f"{error.get('code', '')} {error.get('message', '')}".strip()))
+        return payload.get("data") or {}
+
+    def creator_info(self) -> dict:
+        return self._api("/v2/post/publish/creator_info/query/", {})
+
+    def post_info(self, caption: str, creator: dict) -> dict:
+        allowed = creator.get("privacy_level_options") or []
+        privacy = self.cfg["privacy_level"]
+        if allowed and privacy not in allowed:
+            raise TikTokError(f"privacy_level {privacy} לא מותר לחשבון (מותר: {allowed})")
+        brand = bool(self.cfg["brand_content"])
+        if brand and privacy == "SELF_ONLY":
+            # TikTok לא מאפשרת תוכן ממותג פרטי. הגילוי (#פרסומת) נשאר בכיתוב
+            log.warning("TikTok: brand_content כבוי בפרסום פרטי (SELF_ONLY)")
+            brand = False
+        return {"title": caption, "privacy_level": privacy,
+                "disable_comment": bool(self.cfg["disable_comment"]) or bool(creator.get("comment_disabled")),
+                "disable_duet": bool(self.cfg["disable_duet"]) or bool(creator.get("duet_disabled")),
+                "disable_stitch": bool(self.cfg["disable_stitch"]) or bool(creator.get("stitch_disabled")),
+                "is_aigc": bool(self.cfg["is_aigc"]),
+                "brand_content_toggle": brand, "brand_organic_toggle": False}
+
+    def publish(self, video_path: str | Path, caption: str) -> dict:
+        video = Path(video_path)
+        if not video.exists():
+            raise TikTokError("אין קובץ וידאו לפרסום")
+        size = video.stat().st_size
+        chunk, count = chunk_plan(size)
+        init = self._api("/v2/post/publish/video/init/", {
+            "post_info": self.post_info(caption, self.creator_info()),
+            "source_info": {"source": "FILE_UPLOAD", "video_size": size, "chunk_size": chunk,
+                            "total_chunk_count": count}})
+        publish_id, upload_url = init.get("publish_id"), init.get("upload_url")
+        if not publish_id or not upload_url:
+            raise TikTokError("init לא החזיר publish_id / upload_url")
+        self._upload(video, upload_url, size, chunk, count)
+        return {"publish_id": publish_id, **self.wait(publish_id)}
+
+    def _upload(self, video: Path, url: str, size: int, chunk: int, count: int) -> None:
+        with open(video, "rb") as f:
+            for i in range(count):
+                start = i * chunk
+                end = size - 1 if i == count - 1 else start + chunk - 1   # החלק האחרון לוקח את השארית
+                f.seek(start)
+                resp = self.session.put(url, data=f.read(end - start + 1), timeout=TIMEOUT * 5,
+                                        headers={"Content-Type": "video/mp4",
+                                                 "Content-Range": f"bytes {start}-{end}/{size}"})
+                if resp.status_code not in (200, 201, 206):
+                    raise TikTokError(f"העלאת הסרטון נכשלה (חלק {i + 1}/{count}): HTTP {resp.status_code}")
+
+    def wait(self, publish_id: str) -> dict:
+        status = {}
+        for _ in range(int(self.cfg["status_checks"])):
+            status = self._api("/v2/post/publish/status/fetch/", {"publish_id": publish_id})
+            state = status.get("status", "")
+            if state == "PUBLISH_COMPLETE":
+                ids = status.get("publicaly_available_post_id") or status.get("publicly_available_post_id") or []
+                return {"status": "published", "post_id": str(ids[0]) if ids else ""}
+            if state == "FAILED":
+                raise TikTokError(f"TikTok דחתה את הסרטון: {status.get('fail_reason', '')}")
+            self.sleep(float(self.cfg["status_wait"]))
+        return {"status": "processing", "post_id": ""}
+
+
+def chunk_plan(size: int) -> tuple[int, int]:
+    """(chunk_size, total_chunk_count) לפי הכללים: עד 64MB בחלק אחד, אחרת חלקים של 10MB."""
+    if size <= MAX_CHUNK:
+        return size, 1
+    return CHUNK, size // CHUNK
+
+
+def _json(resp) -> dict:
+    try:
+        return resp.json() or {}
+    except ValueError:
+        return {}
+
+
+# ---------- מצב ידני ----------
+
+class ManualTikTok:
+    """שולח לטלגרם את הסרטון ואת הכיתוב, להעלאה ידנית מהנייד."""
+
+    def __init__(self, sender):
+        self.sender = sender
+
+    def publish(self, video_path: str | Path, caption: str) -> dict:
+        if video_path and Path(video_path).exists():
+            self.sender.send_video(video_path, "🎵 TikTok · להעלאה ידנית")
+        self.sender.send_text("🎵 <b>TikTok · הכיתוב להעתקה</b>\n"
+                              "בהעלאה: לסמן \"AI-generated content\" ו-\"Branded content\"\n\n"
+                              f"<code>{html.escape(caption)}</code>")
+        return {"status": "manual_sent", "publish_id": "", "post_id": ""}
+
+
+def build_tiktok(config: dict, sender, options: dict | None = None):
+    """(מפרסם, הגדרות), או (None, הגדרות) כשכבוי / חסרים מפתחות. ידני גובר על direct post."""
+    from src.core.settings import get_credentials, load_ha_options
+    options = load_ha_options() if options is None else options
+    cfg = tiktok_settings(config, options)
+    if cfg["manual"]:
+        return ManualTikTok(sender), cfg
+    if not cfg["enabled"]:
+        return None, cfg
+    creds = get_credentials(keys=CREDENTIAL_KEYS)
+    try:
+        return TikTokPublisher(creds["tiktok_client_key"], creds["tiktok_client_secret"],
+                               creds["tiktok_refresh_token"], cfg), cfg
+    except TikTokError as exc:
+        log.error("TikTok כבוי: %s", exc)
+        return None, cfg

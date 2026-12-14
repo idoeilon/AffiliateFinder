@@ -140,6 +140,10 @@ def build_report(db_path: Path, now: datetime, paused: bool = False, mode: str =
     else:
         lines.append("• אין עדיין" + (" (ריצת התוכן של מחר תמלא את הסלוטים)" if mode == "auto" else ""))
 
+    if context.get("comment_links"):
+        from src.engage.comment_links import report_lines
+        lines += report_lines(db_path, now, context["comment_links"])
+
     if context.get("finance"):
         from src.finance.summary import finance_lines
         lines += finance_lines(db_path, now, context["finance"])

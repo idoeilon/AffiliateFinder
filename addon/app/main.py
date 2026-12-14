@@ -118,6 +118,7 @@ def main(argv: list[str] | None = None) -> int:
         return run_pipeline(sources, config, output_dir, top_n)
 
     db_path = output_dir / "affiliate_finder.db"
+    prepare_accounts(config, db_path)
 
     if args.content:
         return content_command(args.dry_run, job, config, db_path, output_dir)
@@ -202,11 +203,65 @@ def build_approval_bot(config: dict, db_path: Path):
         publisher = None
     from src.core.niches import niche_map
     from src.finance.summary import finance_settings
+    from src.engage.comment_links import settings as comment_settings
     niches = {category: niche for (_, category), niche in niche_map(config).items()}
-    return ApprovalBot(sender, db_path, settings, publisher=publisher,
-                       after_publish=build_bio_updater(config, db_path),
-                       daily_jobs=build_daily_jobs(config, db_path, publisher),
-                       report_context={"niches": niches, "finance": finance_settings(config)})
+    from src.publish.tiktok import build_tiktok
+    tiktok, tiktok_cfg = build_tiktok(config, sender)
+    bot = ApprovalBot(sender, db_path, settings, publisher=publisher, tiktok=tiktok, tiktok_cfg=tiktok_cfg,
+                      after_publish=build_bio_updater(config, db_path),
+                      daily_jobs=build_daily_jobs(config, db_path, publisher),
+                      report_context={"niches": niches, "finance": finance_settings(config),
+                                      "comment_links": comment_settings(config)},
+                      interval_jobs=build_interval_jobs(config, db_path, publisher))
+    supervisor = build_supervisor(config, db_path, publisher, bot._notify,
+                                  credentials.get("elevenlabs_api_key", ""))
+    if supervisor:
+        bot.interval_jobs["מפקח"] = (float(supervisor.cfg["interval_minutes"]), supervisor.run)
+    weekly = build_weekly_summary(config, db_path, bot._notify, niches)
+    if weekly:
+        bot.daily_jobs["סיכום שבועי"] = weekly
+    return bot
+
+
+def build_weekly_summary(config: dict, db_path: Path, notify, niches: dict | None = None):
+    """לולאת הלמידה: סיכום "מה עובד ומה לא" בטלגרם ביום ראשון (לפני הדוח היומי)."""
+    from src.analytics.learning import learning_settings, weekly_due, weekly_summary
+    cfg = learning_settings(config)
+    if not cfg["enabled"]:
+        return None
+
+    def job(now):
+        if weekly_due(now, cfg):
+            notify(weekly_summary(db_path, cfg, niches))
+    return job
+
+
+def prepare_accounts(config: dict, db_path: Path) -> None:
+    """מיגרציה בטוחה של ה-DB (account_id) ובדיקת החשבונות. רק default רץ כרגע."""
+    from src.core.accounts import AccountError, check_personas, load_accounts
+    from src.core.migrations import migrate
+    migrate(db_path, db_path.parent / "backups")
+    try:
+        accounts = load_accounts(config)
+    except AccountError as exc:
+        log.error("הגדרות accounts לא תקינות: %s", exc)
+        return
+    for problem in check_personas(accounts):
+        log.warning(problem)
+    extra = [a.id for a in accounts if a.active and not a.is_default]
+    if extra:
+        log.warning("חשבונות נוספים פעילים (%s), אבל כרגע רץ רק default", ", ".join(extra))
+
+
+def build_supervisor(config: dict, db_path: Path, publisher, notify, elevenlabs_key: str = ""):
+    """המפקח: התראות בטלגרם וגיבוי יומי. None = כבוי (supervisor.enabled)."""
+    from src.supervisor.watchdog import Supervisor, settings as supervisor_settings
+    cfg = supervisor_settings(config)
+    if not cfg["enabled"]:
+        log.info("המפקח: כבוי")
+        return None
+    # בלי מפתח ElevenLabs פשוט לא בודקים מכסה
+    return Supervisor(db_path, notify, cfg, publisher=publisher, elevenlabs_key=elevenlabs_key)
 
 
 def build_daily_jobs(config: dict, db_path: Path, publisher, order_source=None) -> dict:
@@ -225,6 +280,22 @@ def build_daily_jobs(config: dict, db_path: Path, publisher, order_source=None) 
             from src.finance.orders import sync_orders
             jobs["הזמנות"] = lambda now: sync_orders(source, db_path, now, finance["order_lookback_days"],
                                                      finance["order_statuses"])
+    return jobs
+
+
+def build_interval_jobs(config: dict, db_path: Path, publisher) -> dict:
+    """עבודות מחזוריות בבוט: תגובה->לינק (כל 15 דקות, אם הופעל)."""
+    from src.engage.comment_links import CommentResponder, settings as comment_settings
+    jobs = {}
+    cfg = comment_settings(config)
+    options = load_ha_options()
+    if "comment_links_enabled" in options:
+        cfg["enabled"] = bool(options["comment_links_enabled"])
+    if cfg["enabled"] and publisher:
+        responder = CommentResponder(publisher, db_path, cfg)
+        jobs["תגובה->לינק"] = (float(cfg["interval_minutes"]), responder.run)
+    elif cfg["enabled"]:
+        log.error("תגובה->לינק מופעל, אבל אין חיבור ל-Meta - כבוי")
     return jobs
 
 

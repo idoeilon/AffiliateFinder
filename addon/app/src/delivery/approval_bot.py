@@ -172,7 +172,9 @@ class ApprovalBot:
                  now_fn: Callable[[], datetime] | None = None, publisher=None,
                  after_publish: Callable[[], object] | None = None,
                  daily_jobs: dict[str, Callable[[datetime], object]] | None = None,
-                 report_context: dict | None = None):
+                 report_context: dict | None = None,
+                 interval_jobs: dict[str, tuple[float, Callable[[datetime], object]]] | None = None,
+                 tiktok=None, tiktok_cfg: dict | None = None):
         self.sender = sender
         self.db_path = db_path
         self.settings = settings
@@ -182,6 +184,12 @@ class ApprovalBot:
         # איסוף יומי לפני הדוח (אנליסט, הזמנות): שם -> פונקציה(now). כשל באחת לא עוצר את הדוח.
         self.daily_jobs = daily_jobs or {}
         self.report_context = report_context or {}
+        # עבודות מחזוריות: שם -> (דקות, פונקציה(now)). למשל תגובה->לינק כל 15 דקות, המפקח
+        self.interval_jobs = interval_jobs or {}
+        self._last_run: dict[str, datetime] = {}
+        # TikTok: TikTokPublisher (direct post) או ManualTikTok (טלגרם). None = כבוי
+        self.tiktok = tiktok
+        self.tiktok_cfg = tiktok_cfg or {}
         self._warned_no_publisher = False
         self.now_fn = now_fn or (lambda: queue.local_now(settings["timezone"]))
         self.offset: int | None = None
@@ -448,6 +456,7 @@ class ApprovalBot:
             return
         self._edit(row, *published_message(updated, fb or {}, now, platforms))
         self._notify(links_message(row, fb or {}, ig, ig_error, fb_error))
+        self.publish_tiktok(updated, data)
         if (fb or ig) and self.after_publish:
             try:
                 self.after_publish()
@@ -455,6 +464,31 @@ class ApprovalBot:
                 log.error("העדכון שאחרי הפרסום נכשל: %s", exc)
                 from src.core.events import record_event
                 record_event(self.db_path, "דף ביו", str(exc), at=now)
+
+    def publish_tiktok(self, row: dict, data: dict) -> str:
+        """אחרי פרסום ב-Meta: TikTok (אוטומטי או ידני), פעם אחת לכל טיוטה. כשל לא משפיע על Meta."""
+        if not self.tiktok or row.get("tt_status") in ("published", "processing", "manual_sent"):
+            return ""
+        from src.publish.tiktok import tiktok_caption
+        now = self.now_fn()
+        try:
+            result = self.tiktok.publish(row.get("video_path") or "", tiktok_caption(data, self.tiktok_cfg))
+        except Exception as exc:
+            error = str(exc) or type(exc).__name__
+            log.error("TikTok נכשל לטיוטה %d: %s", row["id"], error)
+            queue.set_tiktok(self.db_path, row["id"], now, "failed", error=error)
+            from src.core.events import record_event
+            record_event(self.db_path, "TikTok", error[:500], at=now)
+            self._notify(f"❌ <b>TikTok נכשל</b> · {_head(row)}\n<code>{html.escape(error[:400])}</code>")
+            return "failed"
+        status = result.get("status", "")
+        queue.set_tiktok(self.db_path, row["id"], now, status, result.get("publish_id", ""),
+                         result.get("post_id", ""))
+        if status == "published":
+            self._notify(f"🎵 <b>פורסם ב-TikTok</b> · {_head(row)}")
+        elif status == "processing":
+            self._notify(f"🎵 TikTok עוד מעבד את הסרטון · {_head(row)}")
+        return status
 
     def retry_comment(self, row: dict) -> str:
         if row["status"] != "published" or row.get("fb_comment_id") or not row.get("fb_video_id"):
@@ -512,6 +546,21 @@ class ApprovalBot:
                 from src.core.events import record_event
                 record_event(self.db_path, name, str(exc)[:500], at=now)
 
+    def run_interval_jobs(self) -> None:
+        """כל עבודה מחזורית רצה כשעבר הזמן שלה. כשל נרשם ל-events ולא עוצר את הבוט."""
+        now = self.now_fn()
+        for name, (minutes, job) in self.interval_jobs.items():
+            last = self._last_run.get(name)
+            if last and (now - last).total_seconds() < float(minutes) * 60:
+                continue
+            self._last_run[name] = now
+            try:
+                job(now)
+            except Exception as exc:
+                log.exception("העבודה המחזורית %s נכשלה", name)
+                from src.core.events import record_event
+                record_event(self.db_path, name, str(exc)[:500], at=now)
+
     def _notify(self, text: str) -> None:
         try:
             self.sender.send_text(text)
@@ -559,6 +608,7 @@ class ApprovalBot:
                 self.maybe_send_report()
                 self.send_reminders()
                 self.publish_due()
+                self.run_interval_jobs()
                 self.poll_once()
                 self.publish_due()  # "פרסם עכשיו" שנלחץ הרגע - בלי לחכות לסבב הבא
             except Exception:

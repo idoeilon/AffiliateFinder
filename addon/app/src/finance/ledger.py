@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS costs (
     units REAL NOT NULL,       -- כמות (טוקנים / תווים / קליפים)
     unit TEXT NOT NULL,        -- tokens / chars / clips / images
     amount_usd REAL NOT NULL,  -- העלות המוערכת בדולרים
-    detail TEXT                -- מודל / פרופיל / סוג
+    detail TEXT,  -- מודל / פרופיל / סוג
+    account_id TEXT NOT NULL DEFAULT 'default'   -- חשבון (ריבוי חשבונות)
 );
 """
 
@@ -76,7 +77,7 @@ class CostLedger:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
             with sqlite3.connect(self.db_path) as conn:
                 conn.executescript(SCHEMA)
-                conn.execute("INSERT INTO costs VALUES (?, ?, ?, ?, ?, ?)",
+                conn.execute("INSERT INTO costs (at, service, units, unit, amount_usd, detail) VALUES (?, ?, ?, ?, ?, ?)",
                              (self.now_fn().isoformat(timespec="seconds"), service, units, unit,
                               round(amount_usd, 6), detail))
         except sqlite3.Error:

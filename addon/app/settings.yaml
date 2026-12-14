@@ -105,12 +105,82 @@ avatar:
   # avatar_enabled / avatar_image_path ב-add-on דורסים. משפט פתיחה זהה = מה-cache, בלי לייצר מחדש.
   enabled: false
   image_path: assets/avatar/noa.png     # תמונת הבסיס של נועה (פנים מול המצלמה, 9:16 או ריבוע)
-  model: fal-ai/sadtalker               # מודל talking-head ב-fal (לבדוק מול החשבון)
-  image_field: source_image_url         # שם שדה התמונה בקלט המודל
-  audio_field: driven_audio_url         # שם שדה האודיו בקלט המודל
-  extra_input: {}
+  # מודל talking-head ב-fal (ניתן להחלפה). ברירת מחדל: Kling AI Avatar v2 Standard
+  model: fal-ai/kling-video/ai-avatar/v2/standard
+  image_field: image_url                # שם שדה התמונה בקלט המודל
+  audio_field: audio_url                # שם שדה האודיו בקלט המודל
+  extra_input: {prompt: "."}            # פרמטרים נוספים למודל
   max_seconds: 3
   crossfade: 0.4
+
+# ריבוי חשבונות (תשתית): חשבון = פרסונה, נישות, שפה, פלטפורמות ו-credentials, על אותו מנוע.
+# החשבון "default" נבנה אוטומטית מההגדרות למעלה (content / pipeline / publish), כך שאין שינוי
+# בהתנהגות. כל טבלה ב-DB כוללת account_id ('default' לכל מה שקיים).
+# credentials = שמות משתני סביבה / options לחשבון (אף פעם לא הערכים עצמם). כרגע רץ רק default.
+accounts:
+  - id: noa_en
+    name: Noa - Home Finds (EN)
+    active: false                      # תבנית בלבד, לא פעיל
+    persona: prompts/persona_en.md
+    language: en
+    niches: [kitchen, home]
+    platforms: [instagram, tiktok]
+    voice_profile: noa_en              # עוד לא מוגדר ב-voice.profiles
+    credentials:
+      meta_access_token: META_ACCESS_TOKEN_EN
+      tiktok_refresh_token: TIKTOK_REFRESH_TOKEN_EN
+
+# TikTok: direct post דרך Content Posting API, או ידני (manual: הסרטון והכיתוב נשלחים לטלגרם).
+# רץ אחרי הפרסום ב-Meta, פעם אחת לכל טיוטה. tiktok_enabled / tiktok_manual ב-add-on דורסים.
+# עד שהאפליקציה עוברת audit מותר רק SELF_ONLY (פרטי); אחר כך PUBLIC_TO_EVERYONE
+tiktok:
+  enabled: false
+  manual: false
+  privacy_level: SELF_ONLY
+  is_aigc: true            # תווית AI-generated (נועה היא דמות AI)
+  brand_content: true      # Branded content (קישורי שותפים). TikTok לא מאפשרת אותו בפרסום פרטי
+  hashtags_max: 5
+  extra_hashtags: []
+
+# לולאת למידה: נתוני האנליסט נותנים משקל לבחירת המוצרים (×0.7 עד ×1.5 לקטגוריה,
+# רק אחרי min_posts פוסטים), explore = חלק הבחירות שנשארות אקראיות.
+# הקופירייטר כותב 2 hooks, העורך בוחר, והסוג נשמר. סיכום שבועי בטלגרם ביום ראשון (weekly_day 6)
+learning:
+  enabled: true
+  min_posts: 5
+  min_weight: 0.7
+  max_weight: 1.5
+  explore: 0.2
+  weekly_day: 6           # 0=שני ... 6=ראשון
+
+# מפקח: התראות בטלגרם על תקלות (אותה התראה פעם ב-repeat_hours) וגיבוי יומי של ה-DB.
+# רץ בתוך בוט האישור (content_enabled). ההתראות: אין טיוטות עד drafts_deadline,
+# כישלונות פרסום רצופים, טוקן Meta לא תקין, שגיאה מ-AliExpress, מכסה נמוכה ב-ElevenLabs
+supervisor:
+  enabled: true
+  interval_minutes: 10
+  repeat_hours: 6
+  drafts_deadline: "10:00"
+  publish_failures: 2
+  elevenlabs_min_ratio: 0.2
+  token_check_hours: 6
+  quota_check_hours: 6
+  backup_dir: ""          # ריק = <תיקיית הפלט>/backups, ב-add-on: /share/affiliate-finder/backups
+  backup_keep: 14
+
+comment_links:
+  # תגובה -> לינק: מי שמגיב עם מילת מפתח מקבל את הלינק הקצר. פייסבוק: תשובה בתגובה.
+  # אינסטגרם: הלינק בהודעה פרטית (private reply) + תגובה ציבורית "שלחתי לך בפרטי 💌".
+  # פעם אחת לכל משתמש בכל פוסט, בלי לענות לדף עצמו. comment_links_enabled ב-add-on דורס.
+  # הרשאות: pages_read_engagement, pages_read_user_content, pages_manage_engagement,
+  # instagram_manage_comments, instagram_manage_messages, pages_messaging
+  enabled: false
+  keywords: [לינק, קישור, איפה קונים]
+  lookback_days: 7
+  interval_minutes: 15
+  max_per_run: 10          # מגבלת קצב: תשובות בסבב
+  max_per_hour: 30         # ובשעה
+  pause_seconds: 3         # המתנה בין תשובות
 
 finance:
   # כספים לדוח היומי: הכנסה (עמלות מ-aliexpress.affiliate.order.list), עלות ורווח,

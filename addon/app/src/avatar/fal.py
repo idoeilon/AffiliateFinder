@@ -12,8 +12,8 @@
 cache: משפט פתיחה זהה (עם אותה תמונה ואותו מודל) = אותו קובץ, בלי לייצר מחדש.
 המפתח (FAL_KEY) נשלח רק ב-header, ולא מופיע בלוג או בהודעות שגיאה.
 
-הערה: שם המודל ושמות שדות הקלט ניתנים להגדרה (avatar.model / image_field / audio_field),
-כי הם משתנים בין מודלים ב-fal ולא נבדקו מול חשבון אמיתי.
+ברירת המחדל: Kling AI Avatar v2 Standard. שם המודל ושמות שדות הקלט ניתנים להחלפה
+בהגדרות (avatar.model / image_field / audio_field / extra_input), כי הם משתנים בין מודלים.
 """
 
 from __future__ import annotations
@@ -36,10 +36,12 @@ QUEUE_URL = "https://queue.fal.run"
 AVATAR_DEFAULTS = {
     "enabled": False,
     "image_path": "assets/avatar/noa.png",
-    "model": "fal-ai/sadtalker",
-    "image_field": "source_image_url",
-    "audio_field": "driven_audio_url",
-    "extra_input": {},             # פרמטרים נוספים למודל (למשל still_mode)
+    # Kling AI Avatar v2 Standard. הסכמה (image_url, audio_url, prompt -> video.url, duration)
+    # נלקחה מהטיפוסים הרשמיים של @fal-ai/client 1.11.0 (src/types/endpoints.d.ts).
+    "model": "fal-ai/kling-video/ai-avatar/v2/standard",
+    "image_field": "image_url",
+    "audio_field": "audio_url",
+    "extra_input": {"prompt": "."},  # פרמטרים נוספים למודל (prompt, enable_safety_checker...)
     "max_seconds": 3.0,
     "crossfade": 0.4,
     "poll_seconds": 3,

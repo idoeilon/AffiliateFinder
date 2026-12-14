@@ -56,7 +56,13 @@ CREATE TABLE IF NOT EXISTS drafts (
     editor_score INTEGER,
     auto INTEGER,
     reminder_sent_at TEXT,
-    reminder_message_id INTEGER
+    reminder_message_id INTEGER,
+    tt_publish_id TEXT,
+    tt_status TEXT,          -- published / processing / manual_sent / failed
+    tt_post_id TEXT,
+    tt_error TEXT,
+    tt_at TEXT,
+    account_id TEXT NOT NULL DEFAULT 'default'   -- חשבון (ריבוי חשבונות)
 );
 CREATE INDEX IF NOT EXISTS drafts_status ON drafts(status);
 """
@@ -77,7 +83,7 @@ PUBLISH_MODES = ("auto", "approve")
 _ADDED_COLUMNS = ["music_track", "short_name", "fb_video_id", "fb_post_id", "fb_url", "fb_comment_id",
                   "fb_comment_url", "fb_published_at", "ig_container_id", "ig_media_id", "ig_url",
                   "ig_published_at", "ig_error", "editor_score", "auto", "reminder_sent_at",
-                  "reminder_message_id"]
+                  "reminder_message_id", "tt_publish_id", "tt_status", "tt_post_id", "tt_error", "tt_at"]
 
 # סטטוסים שתופסים סלוט
 _SLOT_TAKEN = ("queued", "publishing", "published")
@@ -328,6 +334,15 @@ def finish_publishing(db_path: Path, draft_id: int, now: datetime, fb: dict | No
         fields["error"] = ig_error[:1000]
     transition(db_path, draft_id, ("publishing",), "published" if live else "failed", now, **fields)
     return get_draft(db_path, draft_id) or row
+
+
+def set_tiktok(db_path: Path, draft_id: int, now: datetime, status: str, publish_id: str = "",
+               post_id: str = "", error: str = "") -> None:
+    """תוצאת TikTok, בלי לשנות את הסטטוס של הטיוטה (הוא נקבע לפי Meta)."""
+    with _connect(db_path) as conn:
+        conn.execute("UPDATE drafts SET tt_status = ?, tt_publish_id = ?, tt_post_id = ?, tt_error = ?,"
+                     " tt_at = ? WHERE id = ?",
+                     (status, publish_id or None, post_id or None, error[:1000] or None, stamp(now), draft_id))
 
 
 def mark_published(db_path: Path, draft_id: int, now: datetime, result: dict) -> None:

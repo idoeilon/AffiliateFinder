@@ -1,0 +1,212 @@
+"""מפקח (watchdog): בודק תקלות ומתריע בטלגרם, בלי הצפה.
+
+בדיקות:
+  no_drafts        - לא נוצרה אף טיוטה היום עד drafts_deadline (ברירת מחדל 10:00)
+  publish_failures - N כישלונות פרסום רצופים (ברירת מחדל 2)
+  meta_token       - הטוקן של Meta לא תקין. נבדק דרך /me/permissions (הטוקן ב-header בלבד),
+                     וההרשאות שניתנו נשמרות ב-state (meta_scopes) לדוח של תגובה->לינק
+  aliexpress       - שגיאה חדשה מ-AliExpress ביומן האירועים (איתור / הזמנות)
+  elevenlabs_quota - נשארו פחות מ-20% תווים במנוי ElevenLabs
+
+אותה התראה נשלחת פעם אחת ב-repeat_hours (6) לכל היותר. הזמן נשמר ב-state, כך שגם
+הפעלה מחדש לא שולחת שוב. גיבוי יומי של ה-DB רץ מאותה עבודה (ראו backup.py).
+"""
+
+from __future__ import annotations
+
+import html
+import logging
+import sqlite3
+from datetime import datetime, time, timedelta
+from pathlib import Path
+from typing import Callable
+
+from src.core.events import events, get_state, set_state
+from src.supervisor.backup import backup_db
+
+log = logging.getLogger(__name__)
+
+DEFAULTS = {
+    "enabled": True,
+    "interval_minutes": 10,
+    "repeat_hours": 6,
+    "drafts_deadline": "10:00",
+    "publish_failures": 2,
+    "elevenlabs_min_ratio": 0.2,
+    "token_check_hours": 6,       # כל כמה זמן בודקים את הטוקן של Meta
+    "quota_check_hours": 6,       # וכל כמה זמן את המכסה ב-ElevenLabs
+    "backup_dir": "",             # ריק = <תיקיית ה-DB>/backups (ב-add-on: /share/affiliate-finder/backups)
+    "backup_keep": 14,
+}
+
+ELEVENLABS_API = "https://api.elevenlabs.io"
+ALIEXPRESS_KINDS = ("איתור", "הזמנות")
+STATE_PREFIX = "alert:"
+STATE_LAST_EVENT = "supervisor_last_event"
+STATE_SCOPES = "meta_scopes"   # נקרא ע"י src.engage.comment_links
+
+
+def settings(config: dict) -> dict:
+    return {**DEFAULTS, **((config or {}).get("supervisor") or {})}
+
+
+# ---------- בדיקות (כל אחת מחזירה הודעה, או None כשהכול תקין) ----------
+
+def check_no_drafts(db_path: Path, now: datetime, deadline: str) -> str | None:
+    hour, minute = (int(x) for x in deadline.split(":"))
+    if now.time() < time(hour, minute):
+        return None
+    if _drafts_today(db_path, now) > 0:
+        return None
+    return f"📭 לא נוצרו טיוטות היום עד {deadline}. כדאי לבדוק את האיתור ואת מחולל התוכן."
+
+
+def _drafts_today(db_path: Path, now: datetime) -> int:
+    if not db_path.exists():
+        return 0
+    with sqlite3.connect(db_path) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'drafts'").fetchone():
+            return 0
+        return conn.execute("SELECT COUNT(*) FROM drafts WHERE created_at LIKE ?",
+                            (now.date().isoformat() + "%",)).fetchone()[0]
+
+
+def check_publish_failures(db_path: Path, limit: int) -> str | None:
+    """הניסיונות האחרונים (published / failed לפי updated_at): כולם נכשלו?"""
+    if limit <= 0 or not db_path.exists():
+        return None
+    with sqlite3.connect(db_path) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'drafts'").fetchone():
+            return None
+        rows = conn.execute(
+            "SELECT status, error FROM drafts WHERE status IN ('published', 'failed')"
+            " ORDER BY updated_at DESC, id DESC LIMIT ?", (limit,)).fetchall()
+    if len(rows) < limit or any(status != "failed" for status, _ in rows):
+        return None
+    last_error = html.escape(str(rows[0][1] or ""))[:300]
+    return f"🚨 {limit} כישלונות פרסום רצופים. השגיאה האחרונה: {last_error}"
+
+
+def check_meta_token(publisher, db_path: Path) -> str | None:
+    """הטוקן ב-header בלבד. שומר את ההרשאות שניתנו ב-state (לדוח הרשאות חסרות)."""
+    from src.publish.meta import MetaError
+    try:
+        data = publisher._request("GET", "me/permissions", publisher.token)
+    except MetaError as exc:
+        return f"🔑 הטוקן של Meta לא תקין: {html.escape(str(exc))[:300]}"
+    granted = sorted(p.get("permission", "") for p in data.get("data") or []
+                     if p.get("status") == "granted" and p.get("permission"))
+    set_state(db_path, STATE_SCOPES, ",".join(granted))
+    if not granted:
+        return "🔑 הטוקן של Meta תקין, אבל בלי אף הרשאה. צריך לבדוק את ה-System User."
+    return None
+
+
+def check_aliexpress(db_path: Path) -> str | None:
+    """שגיאות חדשות מאז הבדיקה הקודמת, ממה שקשור ל-AliExpress."""
+    last = get_state(db_path, STATE_LAST_EVENT)
+    fresh = [e for e in events(db_path, level="error") if e["at"] > last]
+    if fresh:
+        set_state(db_path, STATE_LAST_EVENT, fresh[-1]["at"])
+    related = [e for e in fresh if e["kind"] in ALIEXPRESS_KINDS
+               and ("aliexpress" in (e["message"] or "").lower() or e["kind"] == "הזמנות")]
+    if not related:
+        return None
+    message = html.escape(related[-1]["message"] or "")[:300]
+    return f"🛒 שגיאה מ-AliExpress ({related[-1]['kind']}): {message}"
+
+
+def elevenlabs_quota(api_key: str, session=None) -> tuple[int, int]:
+    """(תווים שנוצלו, מגבלה) מהמנוי. המפתח ב-header בלבד."""
+    import requests
+    session = session or requests.Session()
+    resp = session.get(f"{ELEVENLABS_API}/v1/user/subscription",
+                       headers={"xi-api-key": api_key}, timeout=30)
+    if resp.status_code != 200:
+        raise RuntimeError(f"ElevenLabs subscription: HTTP {resp.status_code}")
+    data = resp.json()
+    return int(data.get("character_count") or 0), int(data.get("character_limit") or 0)
+
+
+def check_elevenlabs(api_key: str, min_ratio: float, session=None) -> str | None:
+    try:
+        used, limit = elevenlabs_quota(api_key, session)
+    except Exception as exc:
+        return f"🎙️ בדיקת המכסה ב-ElevenLabs נכשלה: {html.escape(str(exc))[:200]}"
+    if limit <= 0:
+        return None
+    left = max(limit - used, 0) / limit
+    if left >= min_ratio:
+        return None
+    return (f"🎙️ נשארה מכסה נמוכה ב-ElevenLabs: {left:.0%} "
+            f"({limit - used:,} מתוך {limit:,} תווים)")
+
+
+# ---------- המפקח ----------
+
+class Supervisor:
+    def __init__(self, db_path: Path, notify: Callable[[str], None], cfg: dict | None = None,
+                 publisher=None, elevenlabs_key: str = "", http_session=None):
+        self.db_path = db_path
+        self.notify = notify
+        self.cfg = {**DEFAULTS, **(cfg or {})}
+        self.publisher = publisher
+        self.elevenlabs_key = elevenlabs_key
+        self.http_session = http_session
+        self._last_check: dict[str, datetime] = {}
+
+    @property
+    def backup_dir(self) -> Path:
+        return Path(self.cfg["backup_dir"]) if self.cfg["backup_dir"] else self.db_path.parent / "backups"
+
+    def _every(self, name: str, hours: float, now: datetime) -> bool:
+        """בדיקות שעולות קריאת רשת: לא בכל סבב."""
+        last = self._last_check.get(name)
+        if last and now - last < timedelta(hours=hours):
+            return False
+        self._last_check[name] = now
+        return True
+
+    def checks(self, now: datetime) -> dict[str, str | None]:
+        found = {
+            "no_drafts": check_no_drafts(self.db_path, now, str(self.cfg["drafts_deadline"])),
+            "publish_failures": check_publish_failures(self.db_path, int(self.cfg["publish_failures"])),
+            "aliexpress": check_aliexpress(self.db_path),
+        }
+        if self.publisher and self._every("meta_token", float(self.cfg["token_check_hours"]), now):
+            found["meta_token"] = check_meta_token(self.publisher, self.db_path)
+        if self.elevenlabs_key and self._every("elevenlabs", float(self.cfg["quota_check_hours"]), now):
+            found["elevenlabs_quota"] = check_elevenlabs(self.elevenlabs_key,
+                                                         float(self.cfg["elevenlabs_min_ratio"]),
+                                                         self.http_session)
+        return found
+
+    def alert(self, name: str, message: str, now: datetime) -> bool:
+        """שולח, אלא אם אותה התראה נשלחה ב-repeat_hours האחרונות."""
+        key = STATE_PREFIX + name
+        last = get_state(self.db_path, key)
+        if last and now - datetime.fromisoformat(last) < timedelta(hours=float(self.cfg["repeat_hours"])):
+            return False
+        self.notify("🛡️ <b>מפקח</b>\n" + message)
+        set_state(self.db_path, key, now.isoformat(timespec="seconds"))
+        return True
+
+    def run(self, now: datetime) -> dict:
+        """עבודה מחזורית בבוט. בדיקה שנכשלה לא עוצרת את השאר."""
+        sent = []
+        try:
+            found = self.checks(now)
+        except Exception:
+            log.exception("בדיקות המפקח נכשלו")
+            found = {}
+        for name, message in found.items():
+            if message and self.alert(name, message, now):
+                sent.append(name)
+        backup = None
+        try:
+            backup = backup_db(self.db_path, self.backup_dir, now, int(self.cfg["backup_keep"]))
+        except Exception as exc:
+            log.exception("הגיבוי נכשל")
+            if self.alert("backup", f"💾 הגיבוי היומי של ה-DB נכשל: {html.escape(str(exc))[:200]}", now):
+                sent.append("backup")
+        return {"sent": sent, "backup": str(backup) if backup else ""}

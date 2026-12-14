@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import logging
+import random
 from typing import Callable
 
 from src.core.models import Product
+
+log = logging.getLogger(__name__)
 
 
 def select_for_content(products: list[Product], count: int = 3,
                        exclude: set[tuple[str, str]] | None = None,
                        niche_for: Callable[[Product], str] | None = None,
-                       niche_order: list[str] | None = None) -> list[Product]:
+                       niche_order: list[str] | None = None,
+                       weights: dict[str, float] | None = None, explore: float = 0.0,
+                       rng: random.Random | None = None) -> list[Product]:
     """בוחר count מוצרים מהטופ.
 
     סבב על הקטגוריות לפי סדר החוזק שלהן (המוצר הכי טוב בכל אחת): בכל סבב
@@ -19,10 +25,35 @@ def select_for_content(products: list[Product], count: int = 3,
 
     niche_for + niche_order: לסירוגין בין הנישות (בית, מטבח, בית...), ובתוך כל
     נישה אותו סבב קטגוריות. נישה שנגמרו לה המוצרים - האחרות ממשיכות.
+
+    weights = משקל לקטגוריה מלולאת הלמידה (0.7-1.5): הציון כפול המשקל קובע את הסדר.
+    explore = חלק הבחירות שמוחלפות במוצר אקראי (מאותה נישה), כדי להמשיך ללמוד.
     """
     exclude = exclude or set()
+    weights = weights or {}
     eligible = sorted((p for p in products if (p.source, p.id) not in exclude),
-                      key=lambda p: p.score, reverse=True)
+                      key=lambda p: p.score * weights.get(p.category, 1.0), reverse=True)
+    chosen = _choose(eligible, count, niche_for, niche_order)
+    if explore > 0:
+        chosen = _explore(chosen, eligible, explore, rng or random.Random(), niche_for)
+    return chosen
+
+
+def _explore(chosen: list[Product], eligible: list[Product], share: float, rng: random.Random,
+             niche_for: Callable[[Product], str] | None) -> list[Product]:
+    result = list(chosen)
+    for i, product in enumerate(result):
+        if rng.random() >= share:
+            continue
+        pool = [p for p in eligible if p not in result
+                and (niche_for is None or niche_for(p) == niche_for(product))]
+        if pool:
+            result[i] = rng.choice(pool)
+            log.info("exploration: %s [%s] במקום %s", result[i].id, result[i].category, product.id)
+    return result
+
+
+def _choose(eligible: list[Product], count: int, niche_for, niche_order) -> list[Product]:
     if niche_for is None or not niche_order:
         return _round_robin_categories(eligible, count)
 

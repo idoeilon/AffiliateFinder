@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import json
 import logging
+import random
 from datetime import datetime
 from pathlib import Path
 
@@ -55,6 +56,20 @@ def niche_rotation(config: dict, day: datetime) -> dict:
     start = day.toordinal() % len(niches)
     return {"niche_for": lambda p: niche_of(p, mapping),
             "niche_order": niches[start:] + niches[:start]}
+
+
+def learning_for(config: dict, db_path: Path, rng: random.Random | None = None) -> dict:
+    """משקלים לבחירה ורמז ל-hook מלולאת הלמידה. בלי נתונים = בחירה רגילה (בלי אקראיות)."""
+    from src.analytics.learning import category_weights, hook_hint, learning_settings
+    cfg = learning_settings(config)
+    if not cfg["enabled"]:
+        return {"selection": {}, "hook_hint": ""}
+    rng = rng or random.Random()
+    weights = category_weights(db_path, cfg)
+    if weights:
+        log.info("משקלי קטגוריות: %s", ", ".join(f"{k} ×{v}" for k, v in sorted(weights.items())))
+    selection = {"weights": weights, "explore": float(cfg["explore"]), "rng": rng} if weights else {}
+    return {"selection": selection, "hook_hint": hook_hint(db_path, cfg, rng)}
 
 
 def _phrases_in(draft: Draft, phrases: list[str]) -> list[str]:
@@ -262,8 +277,11 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
     now = now or datetime.now()
 
     exclude = recently_posted(db_path, int(cfg["cooldown_days"]), now)
+    learning = learning_for(config, db_path)
     chosen = select_for_content(products, int(cfg["posts_per_day"]), exclude,
-                                **niche_rotation(config, now))
+                                **niche_rotation(config, now), **learning["selection"])
+    if learning["hook_hint"]:
+        cfg = {**cfg, "hook_hint": learning["hook_hint"]}
     if not chosen:
         log.warning("אין מוצרים זמינים לתוכן (כולם פורסמו ב-%s הימים האחרונים?)", cfg["cooldown_days"])
         return []

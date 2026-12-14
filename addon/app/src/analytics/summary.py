@@ -40,7 +40,8 @@ def post_stats(db_path: Path, niches: dict[str, str] | None = None, tz=None) -> 
         if not row:
             continue
         fb, ig = platforms.get("facebook", {}), platforms.get("instagram", {})
-        category = json.loads(row.get("data") or "{}").get("category", "")
+        data = json.loads(row.get("data") or "{}")
+        category = data.get("category", "")
         slot = ""
         if row.get("scheduled_for"):
             moment = datetime.fromisoformat(row["scheduled_for"])
@@ -53,6 +54,8 @@ def post_stats(db_path: Path, niches: dict[str, str] | None = None, tz=None) -> 
             "niche": (niches or {}).get(category, "kitchen"),
             "slot": slot,
             "music": track_title(row["music_track"]) if row.get("music_track") else "בלי מוזיקה",
+            "category": category,
+            "hook_type": data.get("hook_type", ""),
         })
     return stats
 
