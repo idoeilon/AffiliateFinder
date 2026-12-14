@@ -161,8 +161,8 @@ def test_generate_submits_polls_downloads_and_records_cost(tmp_path, noa_image):
     assert post["url"] == "https://queue.fal.run/fal-ai/test-model"
     assert post["headers"]["Authorization"] == f"Key {KEY}"
     assert post["json"]["still_mode"] is True
-    assert post["json"]["source_image_url"].startswith("data:image/png;base64,")
-    audio_uri = post["json"]["driven_audio_url"]
+    assert post["json"]["image_url"].startswith("data:image/png;base64,")
+    audio_uri = post["json"]["audio_url"]
     assert audio_uri.startswith("data:audio/mpeg;base64,")
     assert base64.b64decode(audio_uri.split(",", 1)[1]) == b"ID3audio"
     assert len([r for r in fal.requests if r["url"].endswith("/status")]) == 3
