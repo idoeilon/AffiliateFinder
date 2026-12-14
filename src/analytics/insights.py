@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS post_metrics (
     value REAL,
     day TEXT NOT NULL,             -- היום שבו נאסף (YYYY-MM-DD, שעון מקומי)
     collected_at TEXT NOT NULL,
+    account_id TEXT NOT NULL DEFAULT 'default',  -- חשבון (ריבוי חשבונות)
     PRIMARY KEY (draft_id, platform, metric, day)
 );
 """
@@ -50,7 +51,8 @@ def save_metrics(db_path: Path, draft_id: int, platform: str, values: dict[str, 
                  now: datetime) -> None:
     with _connect(db_path) as conn:
         conn.executemany(
-            "INSERT INTO post_metrics VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(draft_id, platform, metric, day)"
+            "INSERT INTO post_metrics (draft_id, platform, metric, value, day, collected_at)"
+            " VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(draft_id, platform, metric, day)"
             " DO UPDATE SET value = excluded.value, collected_at = excluded.collected_at",
             [(draft_id, platform, metric, float(value), now.date().isoformat(),
               now.isoformat(timespec="seconds")) for metric, value in values.items()])

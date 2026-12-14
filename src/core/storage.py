@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS products (
     score REAL,
     first_seen TEXT,
     last_seen TEXT,
+    account_id TEXT NOT NULL DEFAULT 'default',  -- חשבון (ריבוי חשבונות)
     PRIMARY KEY (source, id)
 );
 CREATE TABLE IF NOT EXISTS snapshots (
@@ -47,7 +48,8 @@ CREATE TABLE IF NOT EXISTS snapshots (
     price REAL,
     orders INTEGER,
     commission_rate REAL,
-    score REAL
+    score REAL,
+    account_id TEXT NOT NULL DEFAULT 'default'   -- חשבון (ריבוי חשבונות)
 );
 """
 
@@ -79,7 +81,8 @@ def save_sqlite(products: list[Product], db_path: Path, run_at: str) -> None:
                 [row[c] for c in cols] + [run_at, run_at],
             )
             conn.execute(
-                "INSERT INTO snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO snapshots (run_at, rank, source, id, price, orders, commission_rate, score)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (run_at, rank, p.source, p.id, p.price, p.orders, p.commission_rate, p.score),
             )
 
@@ -106,7 +109,8 @@ CREATE TABLE IF NOT EXISTS posts (
     source TEXT NOT NULL,
     product_id TEXT NOT NULL,
     posted_at TEXT NOT NULL,     -- ISO, זמן מקומי
-    channel TEXT                 -- לאן נשלח (כרגע: telegram)
+    channel TEXT,  -- לאן נשלח (כרגע: telegram)
+    account_id TEXT NOT NULL DEFAULT 'default'   -- חשבון (ריבוי חשבונות)
 );
 """
 
@@ -159,5 +163,5 @@ def record_posts(db_path: Path, products: list[Product], posted_at: datetime,
     with sqlite3.connect(db_path) as conn:
         conn.executescript(POSTS_SCHEMA)
         conn.executemany(
-            "INSERT INTO posts VALUES (?, ?, ?, ?)",
+            "INSERT INTO posts (source, product_id, posted_at, channel) VALUES (?, ?, ?, ?)",
             [(p.source, p.id, posted_at.isoformat(timespec="seconds"), channel) for p in products])

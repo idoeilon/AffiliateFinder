@@ -18,11 +18,13 @@ CREATE TABLE IF NOT EXISTS events (
     at TEXT NOT NULL,          -- ISO (עם אזור זמן אם ידוע)
     kind TEXT NOT NULL,        -- pipeline / content / publish ...
     level TEXT NOT NULL,       -- error / info
-    message TEXT
+    message TEXT,
+    account_id TEXT NOT NULL DEFAULT 'default'   -- חשבון (ריבוי חשבונות)
 );
 CREATE TABLE IF NOT EXISTS state (
     key TEXT PRIMARY KEY,
-    value TEXT
+    value TEXT,
+    account_id TEXT NOT NULL DEFAULT 'default'   -- חשבון (ריבוי חשבונות)
 );
 """
 
@@ -40,7 +42,7 @@ def record_event(db_path: Path, kind: str, message: str, at: datetime | None = N
     at = at or datetime.now().astimezone()
     try:
         with _connect(db_path) as conn:
-            conn.execute("INSERT INTO events VALUES (?, ?, ?, ?)",
+            conn.execute("INSERT INTO events (at, kind, level, message) VALUES (?, ?, ?, ?)",
                          (at.isoformat(timespec="seconds"), kind, level, message[:2000]))
     except sqlite3.Error:
         log.exception("רישום אירוע נכשל")
@@ -65,5 +67,5 @@ def get_state(db_path: Path, key: str, default: str = "") -> str:
 
 def set_state(db_path: Path, key: str, value: str) -> None:
     with _connect(db_path) as conn:
-        conn.execute("INSERT INTO state VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        conn.execute("INSERT INTO state (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                      (key, value))

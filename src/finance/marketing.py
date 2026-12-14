@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS ad_spend_requests (
     draft_id INTEGER,          -- הפוסט לקידום, אם יש
     status TEXT NOT NULL,      -- pending / approved / rejected
     decided_at TEXT,
-    telegram_message_id INTEGER
+    telegram_message_id INTEGER,
+    account_id TEXT NOT NULL DEFAULT 'default'   -- חשבון (ריבוי חשבונות)
 );
 """
 

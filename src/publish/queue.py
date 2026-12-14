@@ -61,7 +61,8 @@ CREATE TABLE IF NOT EXISTS drafts (
     tt_status TEXT,          -- published / processing / manual_sent / failed
     tt_post_id TEXT,
     tt_error TEXT,
-    tt_at TEXT
+    tt_at TEXT,
+    account_id TEXT NOT NULL DEFAULT 'default'   -- חשבון (ריבוי חשבונות)
 );
 CREATE INDEX IF NOT EXISTS drafts_status ON drafts(status);
 """

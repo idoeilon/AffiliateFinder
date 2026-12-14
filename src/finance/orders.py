@@ -38,7 +38,8 @@ CREATE TABLE IF NOT EXISTS orders (
     paid_amount REAL,
     commission REAL,            -- עמלה משוערת (או סופית כשיש)
     currency TEXT,
-    synced_at TEXT
+    synced_at TEXT,
+    account_id TEXT NOT NULL DEFAULT 'default'   -- חשבון (ריבוי חשבונות)
 );
 """
 
@@ -108,7 +109,8 @@ def save_orders(db_path: Path, orders: list[dict], now: datetime) -> int:
         for o in orders:
             draft_id = match_draft(conn, o["product_id"], o["paid_time"])
             conn.execute(
-                "INSERT INTO orders VALUES (:sub_order_id, :order_id, :product_id, :draft_id, :paid_time, "
+                "INSERT INTO orders (sub_order_id, order_id, product_id, draft_id, paid_time, status, "
+                "paid_amount, commission, currency, synced_at) VALUES (:sub_order_id, :order_id, :product_id, :draft_id, :paid_time, "
                 ":status, :paid_amount, :commission, :currency, :synced_at) "
                 "ON CONFLICT(sub_order_id) DO UPDATE SET status = excluded.status, "
                 "commission = excluded.commission, paid_amount = excluded.paid_amount, "

@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS comment_replies (
     replied_at TEXT NOT NULL,
     status TEXT NOT NULL,        -- sent / failed
     error TEXT,
+    account_id TEXT NOT NULL DEFAULT 'default',  -- חשבון (ריבוי חשבונות)
     PRIMARY KEY (platform, draft_id, user_id)
 );
 """
@@ -95,7 +96,8 @@ def sent_since(db_path: Path, since: datetime) -> int:
 def record(db_path: Path, platform: str, draft_id: int, user_id: str, comment_id: str, now: datetime,
            status: str = "sent", error: str = "") -> None:
     with _connect(db_path) as conn:
-        conn.execute("INSERT OR IGNORE INTO comment_replies VALUES (?, ?, ?, ?, ?, ?, ?)",
+        conn.execute("INSERT OR IGNORE INTO comment_replies (platform, draft_id, user_id, comment_id, replied_at,"
+                     " status, error) VALUES (?, ?, ?, ?, ?, ?, ?)",
                      (platform, draft_id, user_id, comment_id, now.isoformat(timespec="seconds"),
                       status, error[:300] or None))
 

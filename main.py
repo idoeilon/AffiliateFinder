@@ -118,6 +118,7 @@ def main(argv: list[str] | None = None) -> int:
         return run_pipeline(sources, config, output_dir, top_n)
 
     db_path = output_dir / "affiliate_finder.db"
+    prepare_accounts(config, db_path)
 
     if args.content:
         return content_command(args.dry_run, job, config, db_path, output_dir)
@@ -233,6 +234,23 @@ def build_weekly_summary(config: dict, db_path: Path, notify, niches: dict | Non
         if weekly_due(now, cfg):
             notify(weekly_summary(db_path, cfg, niches))
     return job
+
+
+def prepare_accounts(config: dict, db_path: Path) -> None:
+    """מיגרציה בטוחה של ה-DB (account_id) ובדיקת החשבונות. רק default רץ כרגע."""
+    from src.core.accounts import AccountError, check_personas, load_accounts
+    from src.core.migrations import migrate
+    migrate(db_path, db_path.parent / "backups")
+    try:
+        accounts = load_accounts(config)
+    except AccountError as exc:
+        log.error("הגדרות accounts לא תקינות: %s", exc)
+        return
+    for problem in check_personas(accounts):
+        log.warning(problem)
+    extra = [a.id for a in accounts if a.active and not a.is_default]
+    if extra:
+        log.warning("חשבונות נוספים פעילים (%s), אבל כרגע רץ רק default", ", ".join(extra))
 
 
 def build_supervisor(config: dict, db_path: Path, publisher, notify, elevenlabs_key: str = ""):

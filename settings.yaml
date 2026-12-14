@@ -113,6 +113,23 @@ avatar:
   max_seconds: 3
   crossfade: 0.4
 
+# ריבוי חשבונות (תשתית): חשבון = פרסונה, נישות, שפה, פלטפורמות ו-credentials, על אותו מנוע.
+# החשבון "default" נבנה אוטומטית מההגדרות למעלה (content / pipeline / publish), כך שאין שינוי
+# בהתנהגות. כל טבלה ב-DB כוללת account_id ('default' לכל מה שקיים).
+# credentials = שמות משתני סביבה / options לחשבון (אף פעם לא הערכים עצמם). כרגע רץ רק default.
+accounts:
+  - id: noa_en
+    name: Noa - Home Finds (EN)
+    active: false                      # תבנית בלבד, לא פעיל
+    persona: prompts/persona_en.md
+    language: en
+    niches: [kitchen, home]
+    platforms: [instagram, tiktok]
+    voice_profile: noa_en              # עוד לא מוגדר ב-voice.profiles
+    credentials:
+      meta_access_token: META_ACCESS_TOKEN_EN
+      tiktok_refresh_token: TIKTOK_REFRESH_TOKEN_EN
+
 # TikTok: direct post דרך Content Posting API, או ידני (manual: הסרטון והכיתוב נשלחים לטלגרם).
 # רץ אחרי הפרסום ב-Meta, פעם אחת לכל טיוטה. tiktok_enabled / tiktok_manual ב-add-on דורסים.
 # עד שהאפליקציה עוברת audit מותר רק SELF_ONLY (פרטי); אחר כך PUBLIC_TO_EVERYONE
