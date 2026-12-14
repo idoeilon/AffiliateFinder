@@ -139,6 +139,9 @@ pytest                                # בדיקות
 git config core.hooksPath .githooks
 ```
 
+**מעבר מ-0.9.1 לגרסה חדשה, וחזרה אחורה:** ראו [docs/TESTING_TONIGHT.md](docs/TESTING_TONIGHT.md)
+(צ'קליסט הדלקה הדרגתית, פקודת בדיקה לכל רכיב, ו-`--downgrade-db` לחזרה ל-0.9.1).
+
 כדי לשחרר גרסה: מעלים את `version` בקובץ `addon/config.yaml`, עושים commit ו-push.
 ב-HA: **Add-on Store → ⋮ → Check for updates**, ואז **Update** ב-add-on.
 
@@ -321,7 +324,7 @@ python main.py --content             # מהטופ האחרון ב-DB, שליחה
 
 ## מצב פרסום אוטומטי (`publish_mode`)
 
-`publish_mode: auto` (ברירת מחדל) או `approve`. ב-add-on: האפשרות `publish_mode`;
+`publish_mode: approve` (ברירת מחדל מ-0.12.1) או `auto`. ב-add-on: האפשרות `publish_mode`;
 מקומית: `PUBLISH_MODE` ב-.env או `publish.mode` ב-settings.
 
 **auto** – טיוטה שעומדת בכל אלה מתפרסמת לבד בסלוט הפנוי הבא, בפייסבוק ובאינסטגרם:

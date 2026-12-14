@@ -76,7 +76,7 @@ publish:
   #   מתפרסמת לבד בסלוט הבא (פייסבוק + אינסטגרם), עם הודעת ❌ ביטול reminder_minutes לפני.
   #   טיוטה שנכשלה בבדיקות מחכה ל-✅ ידני. approve = הכול רק אחרי ✅.
   #   publish_mode ב-add-on / PUBLISH_MODE ב-.env דורסים. בטלגרם: /pause /resume /status
-  mode: auto
+  mode: approve     # ברירת מחדל בטוחה. auto רק אחרי כמה ימים תקינים (docs/TESTING_TONIGHT.md)
   auto_min_score: 7
   reminder_minutes: 60
   timezone: Asia/Jerusalem
