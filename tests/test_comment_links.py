@@ -127,14 +127,47 @@ def test_permission_error_blocks_platform_records_missing_and_retries_later(tmp_
     db = tmp_path / "db.sqlite"
     published(db)
     graph = FakeCommentsGraph(fb_comments=[fb("c1", "U1", "לינק")],
-                              ig_comments=[ig("i1", "A", "לינק")], deny=("/messages",))
+                              ig_comments=[ig("i1", "A", "לינק")], deny=("IGMEDIA1/comments",))
     result = responder(graph, db).run(at(13, 10))
     assert result == {"sent": 1, "blocked": ["instagram"]}
-    assert "instagram_manage_messages" in cl.missing_permissions(db)
+    assert "instagram_manage_comments" in cl.missing_permissions(db)
     text = report.build_report(db, at(13, 21), context={"comment_links": CFG})
-    assert "💬 <b>תגובה → לינק</b>: נשלחו היום 1" in text and "instagram_manage_messages" in text
+    assert "💬 <b>תגובה → לינק</b>: נשלחו היום 1" in text and "instagram_manage_comments" in text
     # אחרי שההרשאה נוספה: המשתמש מאינסטגרם מקבל תשובה
     assert responder(FakeCommentsGraph(ig_comments=[ig("i1", "A", "לינק")]), db).run(at(13, 10, 30))["sent"] == 1
+
+
+def test_instagram_without_dm_permission_public_link_reply(tmp_path):
+    db = tmp_path / "db.sqlite"
+    published(db)
+    # DM נדחה בשגיאת הרשאה: באותה תגובה עונים ציבורית "הלינק בביו", בלי לעצור את אינסטגרם
+    graph = FakeCommentsGraph(ig_comments=[ig("i1", "A", "לינק"), ig("i2", "B", "קישור")],
+                              deny=("/messages",))
+    assert responder(graph, db).run(at(13, 10)) == {"sent": 2, "blocked": []}
+    assert len([c for c in graph.calls if c["path"].endswith("/messages")]) == 1   # DM נוסה פעם אחת
+    replies = graph.posts("/replies")
+    assert [r["data"]["message"] for r in replies] == ["הלינק בביו 🔗", "הלינק בביו 🔗"]
+    assert "instagram_manage_messages" in cl.missing_permissions(db)
+    assert "בלי DM" in "\n".join(cl.report_lines(db, at(13, 21), CFG))
+    # סבב הבא: לא מנסים DM בכלל
+    graph2 = FakeCommentsGraph(ig_comments=[ig("i3", "C", "לינק")])
+    responder(graph2, db).run(at(13, 10, 30))
+    assert not graph2.posts("/messages") and graph2.posts("/replies")[0]["data"]["message"] == "הלינק בביו 🔗"
+
+
+def test_dm_decided_by_token_scopes(tmp_path):
+    db = tmp_path / "db.sqlite"
+    published(db)
+    ev.set_state(db, cl.SCOPES_KEY, "instagram_basic,instagram_manage_comments")
+    graph = FakeCommentsGraph(ig_comments=[ig("i1", "A", "לינק")])
+    responder(graph, db).run(at(13, 10))
+    assert not graph.posts("/messages")                    # ידוע מראש: אין הרשאת DM
+    # ההרשאה נוספה (המפקח שמר scopes חדשים): חוזרים ל-DM, גם אם DM נדחה בעבר
+    ev.set_state(db, cl.DM_DENIED_KEY, "2026-12-13T10:00:00")
+    ev.set_state(db, cl.SCOPES_KEY, "instagram_basic,instagram_manage_comments,instagram_manage_messages")
+    graph2 = FakeCommentsGraph(ig_comments=[ig("i2", "B", "לינק")])
+    responder(graph2, db).run(at(13, 11))
+    assert graph2.posts("/messages") and graph2.posts("/replies")[0]["data"]["message"] == "שלחתי לך בפרטי 💌"
 
 
 def test_missing_permissions_from_token_scopes(tmp_path):
