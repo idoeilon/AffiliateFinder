@@ -91,6 +91,12 @@ publish:
   # כתובת ציבורית לתיקיית הריל (video_url). ריק = העלאה resumable ישירות מהקובץ (מומלץ ב-Pi)
   video_public_base_url: ""
 
+analytics:
+  # האנליסט: פעם ביום (לפני הדוח) אוסף מ-Graph API נתונים על כל פוסט מ-lookback_days הימים
+  # האחרונים, לטבלה post_metrics. metric בלי הרשאה - מדלגים ורושמים לוג.
+  enabled: true
+  lookback_days: 14
+
 bio:
   # דף "לינק בביו": HTML סטטי (נייד, RTL) עם המוצרים שפורסמו לאחרונה, נדחף ל-repo נפרד
   # (GitHub Pages) אחרי כל פרסום מוצלח. הטוקן רק ב-.env (BIO_GITHUB_TOKEN) או ב-add-on
