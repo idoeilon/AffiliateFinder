@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import html
 import json
 import logging
@@ -254,10 +255,12 @@ def send_approval(sender, db_path: Path, draft: Draft, index: int, total: int,
 
 def run_content(products: list[Product], config: dict, db_path: Path, output_dir: Path,
                 credentials: dict, send: bool = True, now: datetime | None = None,
-                client=None, sender=None, fx_session=None, voice=None) -> list[Draft]:
+                client=None, sender=None, fx_session=None, voice=None,
+                link_tagger=None) -> list[Draft]:
     """מריץ את מחולל התוכן על הטופ שהתקבל. send=False = טיוטות בלבד, בלי טלגרם ובלי posts.
 
     voice = ספק קריינות (לבדיקות); בלי - נבנה מ-settings (voice + content.voice_profile).
+    link_tagger(product, sub_id) = לינק שותפים עם מזהה ייחודי לטיוטה (מעקב הזמנות לפי פוסט).
     במהלך הריצה יומן העלויות פעיל: כל קריאה ל-Claude / ElevenLabs / fal נרשמת בטבלת costs.
     """
     from src.finance.ledger import CostLedger, get_ledger, set_ledger
@@ -266,13 +269,39 @@ def run_content(products: list[Product], config: dict, db_path: Path, output_dir
     set_ledger(CostLedger(db_path, prices))
     try:
         return _run_content(products, config, db_path, output_dir, credentials, send, now,
-                            client, sender, fx_session, voice)
+                            client, sender, fx_session, voice, link_tagger)
     finally:
         set_ledger(previous)
 
 
+def sub_id_for(product: Product, now: datetime) -> str:
+    """מזהה ייחודי לטיוטה: תאריך + מזהה המוצר (מוצר לא חוזר באותו יום, cooldown)."""
+    return f"af{now:%y%m%d}{product.id}"[:40]
+
+
+def tag_links(products: list[Product], now: datetime,
+              link_tagger) -> tuple[list[Product], dict[tuple[str, str], str]]:
+    """לינק עם sub ID לכל מוצר שנבחר (על עותק). כשל או None = הלינק הקיים, וה-sub ID לא נרשם
+    (כדי שהטיוטה לא תיחשב כמסומנת כשהלינק בפועל לא נושא אותו)."""
+    tagged: dict[tuple[str, str], str] = {}
+    if not link_tagger:
+        return products, tagged
+    products = [dataclasses.replace(p) for p in products]
+    for product in products:
+        sub_id = sub_id_for(product, now)
+        try:
+            link = link_tagger(product, sub_id)
+        except Exception as exc:
+            log.warning("לינק עם sub ID נכשל ל-%s: %s", product.id, exc)
+            continue
+        if link:
+            product.affiliate_url = link
+            tagged[(product.source, product.id)] = sub_id
+    return products, tagged
+
+
 def _run_content(products, config, db_path, output_dir, credentials, send, now,
-                 client, sender, fx_session, voice) -> list[Draft]:
+                 client, sender, fx_session, voice, link_tagger=None) -> list[Draft]:
     cfg = {**CONTENT_DEFAULTS, **(config.get("content") or {})}
     now = now or datetime.now()
 
@@ -308,12 +337,14 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
     failures: list[str] = []
     structures = structures_for_day(len(chosen), list(cfg["post_structures"]), now)
     used_today: list[str] = []  # ביטויים מוגבלים שכבר הופיעו בטיוטות של היום
+    chosen, sub_ids = tag_links(chosen, now, link_tagger)
     for product, structure in zip(chosen, structures):
         try:
             draft = write_draft(client, product, rate, system_prompt, cfg, structure, used_today)
             if editor_cfg["enabled"]:  # ציון, ומתחת לסף - שכתוב אחד ובדיקה חוזרת
                 draft = editor.edit(client, draft, rate, system_prompt, cfg, structure, used_today,
                                     editor_prompt)
+            draft.sub_id = sub_ids.get((product.source, product.id), "")
             drafts.append(draft)
             used_today += [p for p in _phrases_in(draft, cfg["limited_phrases"]) if p not in used_today]
         except Exception as exc:  # מוצר אחד שנכשל לא עוצר את השאר

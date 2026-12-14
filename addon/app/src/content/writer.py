@@ -201,6 +201,7 @@ class Draft:
     hook_options: list[dict] = field(default_factory=list)  # [{text, type}] - א' (בריל) ו-ב' (חלופה)
     hook_type: str = ""                   # סוג ה-hook שבריל (ללולאת הלמידה)
     hook_choice: str = ""                 # "A" / "B" לפי העורך ("" = העורך לא בחר)
+    sub_id: str = ""                      # מזהה הטיוטה בלינק השותפים (מעקב הזמנות לפי פוסט)
 
     def to_dict(self) -> dict:
         p = self.product
@@ -229,6 +230,7 @@ class Draft:
             "hook_options": self.hook_options,
             "hook_type": self.hook_type,
             "hook_choice": self.hook_choice,
+            "sub_id": self.sub_id,
         }
 
 
@@ -334,12 +336,6 @@ def user_message(product: Product, price_ils: int, problems: list[str] | None = 
 
 def _amounts(text: str) -> list[str]:
     return [(a or b).replace(",", "") for a, b in _SHEKEL.findall(text)]
-
-
-def phrases_used(data: dict, phrases: list[str] = LIMITED_PHRASES) -> list[str]:
-    """אילו ביטויים מוגבלים מופיעים בטיוטה (בכל הטקסטים שלה)."""
-    text = _all_text(data)
-    return [p for p in phrases if p in text]
 
 
 def _all_text(data: dict) -> str:

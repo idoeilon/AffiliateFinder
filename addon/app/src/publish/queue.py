@@ -24,6 +24,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from src.core.migrations import add_column
+
 DRAFTS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS drafts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -62,6 +64,7 @@ CREATE TABLE IF NOT EXISTS drafts (
     tt_post_id TEXT,
     tt_error TEXT,
     tt_at TEXT,
+    sub_id TEXT,             -- המזהה בלינק השותפים (custom_parameters), לקישור הזמנות
     account_id TEXT NOT NULL DEFAULT 'default'   -- חשבון (ריבוי חשבונות)
 );
 CREATE INDEX IF NOT EXISTS drafts_status ON drafts(status);
@@ -83,7 +86,7 @@ PUBLISH_MODES = ("auto", "approve")
 _ADDED_COLUMNS = ["music_track", "short_name", "fb_video_id", "fb_post_id", "fb_url", "fb_comment_id",
                   "fb_comment_url", "fb_published_at", "ig_container_id", "ig_media_id", "ig_url",
                   "ig_published_at", "ig_error", "editor_score", "auto", "reminder_sent_at",
-                  "reminder_message_id", "tt_publish_id", "tt_status", "tt_post_id", "tt_error", "tt_at"]
+                  "reminder_message_id", "tt_publish_id", "tt_status", "tt_post_id", "tt_error", "tt_at", "sub_id"]
 
 # סטטוסים שתופסים סלוט
 _SLOT_TAKEN = ("queued", "publishing", "published")
@@ -119,7 +122,7 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     columns = {row[1] for row in conn.execute("PRAGMA table_info(drafts)")}
     for column in _ADDED_COLUMNS:
         if column not in columns:
-            conn.execute(f"ALTER TABLE drafts ADD COLUMN {column} TEXT")
+            add_column(conn, "drafts", f"{column} TEXT")
     return conn
 
 
@@ -130,11 +133,12 @@ def add_draft(db_path: Path, draft, created_at: datetime) -> int:
     with _connect(db_path) as conn:
         cur = conn.execute(
             "INSERT INTO drafts (source, product_id, title, price_ils, created_at, status, data,"
-            " video_path, music_track, short_name, updated_at, editor_score)"
-            " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)",
+            " video_path, music_track, short_name, updated_at, editor_score, sub_id)"
+            " VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)",
             (p.source, p.id, p.title, draft.price_ils, stamp,
              json.dumps(draft.to_dict(), ensure_ascii=False), draft.video_path,
-             draft.music_track, draft.short_name, stamp, getattr(draft, "editor_score", None)))
+             draft.music_track, draft.short_name, stamp, getattr(draft, "editor_score", None),
+             getattr(draft, "sub_id", "") or None))
         return int(cur.lastrowid)
 
 
@@ -343,15 +347,6 @@ def set_tiktok(db_path: Path, draft_id: int, now: datetime, status: str, publish
         conn.execute("UPDATE drafts SET tt_status = ?, tt_publish_id = ?, tt_post_id = ?, tt_error = ?,"
                      " tt_at = ? WHERE id = ?",
                      (status, publish_id or None, post_id or None, error[:1000] or None, stamp(now), draft_id))
-
-
-def mark_published(db_path: Path, draft_id: int, now: datetime, result: dict) -> None:
-    """פייסבוק בלבד (תאימות לאחור)."""
-    finish_publishing(db_path, draft_id, now, fb=result)
-
-
-def mark_failed(db_path: Path, draft_id: int, now: datetime, error: str) -> None:
-    finish_publishing(db_path, draft_id, now, fb_error=error)
 
 
 def retry_missing(db_path: Path, draft_id: int, now: datetime) -> bool:

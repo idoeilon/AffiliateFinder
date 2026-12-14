@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from src.core.models import Product
+from src.core.migrations import add_column
 
 PRODUCT_COLUMNS = [
     "source", "id", "title", "price", "currency", "orders", "rating",
@@ -59,7 +60,7 @@ def _add_missing_columns(conn: sqlite3.Connection) -> None:
     existing = {row[1] for row in conn.execute("PRAGMA table_info(products)")}
     for col in PRODUCT_COLUMNS:
         if col not in existing:
-            conn.execute(f"ALTER TABLE products ADD COLUMN {col}")
+            add_column(conn, "products", col)
 
 
 def save_sqlite(products: list[Product], db_path: Path, run_at: str) -> None:

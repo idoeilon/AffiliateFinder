@@ -15,6 +15,15 @@ import logging
 import sqlite3
 from pathlib import Path
 
+
+def add_column(conn: sqlite3.Connection, table: str, column: str) -> None:
+    """ALTER TABLE ADD COLUMN שלא נכשל כשעמודה כבר נוספה (גם ע"י thread אחר באותו רגע)."""
+    try:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
+    except sqlite3.OperationalError as exc:
+        if "duplicate column" not in str(exc).lower():
+            raise
+
 log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
@@ -74,5 +83,39 @@ def migrate(db_path: Path, backup_dir: Path | None = None) -> list[str]:
         if missing:
             log.info("מיגרציה v%d: account_id נוסף ל-%s", SCHEMA_VERSION, ", ".join(missing))
         return missing
+    finally:
+        conn.close()
+
+
+def downgrade(db_path: Path, backup_dir: Path | None = None) -> list[str]:
+    """חזרה לגרסה ישנה (0.9.1): מסיר את account_id, כי קוד ישן כותב לחלק מהטבלאות בלי רשימת
+    עמודות (INSERT INTO snapshots VALUES ...) ונכשל כשיש עמודה נוספת. שאר הנתונים נשמרים.
+    לפני השינוי - גיבוי מלא (pre-downgrade-...). דורש SQLite 3.35 ומעלה (DROP COLUMN)."""
+    if not db_path.exists():
+        return []
+    backup_dir = backup_dir or db_path.parent / "backups"
+    conn = sqlite3.connect(db_path, isolation_level=None)
+    try:
+        existing = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        with_column = [t for t in ACCOUNT_TABLES if t in existing
+                       and "account_id" in {r[1] for r in conn.execute(f"PRAGMA table_info({t})")}]
+        if with_column:
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            target = backup_dir / f"pre-downgrade-{db_path.name}"
+            dst = sqlite3.connect(target)
+            try:
+                conn.backup(dst)
+            finally:
+                dst.close()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for table in with_column:
+                conn.execute(f"ALTER TABLE {table} DROP COLUMN account_id")
+            conn.execute("PRAGMA user_version = 0")
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        return with_column
     finally:
         conn.close()

@@ -29,7 +29,8 @@ def period(db_path: Path, start: datetime, end: datetime) -> dict:
     income = income_between(db_path, start, end)
     costs = costs_between(db_path, start, end)
     cost = sum(costs.values())
-    return {"income": income["commission"], "orders": income["orders"], "cost": cost,
+    return {"income": income["commission"], "orders": income["orders"],
+            "by_sub_id": income.get("by_sub_id", 0), "cost": cost,
             "by_service": costs, "profit": income["commission"] - cost}
 
 
@@ -49,6 +50,8 @@ def finance_lines(db_path: Path, now: datetime, cfg: dict) -> list[str]:
         p = period(db_path, start, end)
         lines.append(f"• {label}: הכנסה {_ils(p['income'], rate)} ({p['orders']} הזמנות) · "
                      f"עלות {_ils(p['cost'], rate)} · רווח {_ils(p['profit'], rate)}")
+        if label == "מתחילת החודש" and p["by_sub_id"]:
+            lines.append(f"  🔗 {p['by_sub_id']} מתוך {p['orders']} הזמנות קושרו לפוסט לפי sub ID")
         if label == "מתחילת החודש" and p["by_service"]:
             parts = ", ".join(f"{SERVICE_NAMES.get(k, k)} {_ils(v, rate)}"
                               for k, v in sorted(p["by_service"].items()))

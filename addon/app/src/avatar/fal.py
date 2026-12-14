@@ -173,6 +173,9 @@ class FalAvatar:
         status_url, response_url = job.get("status_url"), job.get("response_url")
         if not status_url or not response_url:
             raise AvatarError("fal: התור לא החזיר status_url / response_url")
+        if not all(u.startswith(QUEUE_URL + "/") for u in (status_url, response_url)):
+            # המפתח נשלח ב-header לכתובות האלה - רק לשרת של fal
+            raise AvatarError("fal: התור החזיר כתובת מחוץ ל-queue.fal.run")
         deadline = time.monotonic() + float(self.cfg["timeout_seconds"])
         while True:
             status = self._json("GET", status_url).get("status")
@@ -203,6 +206,8 @@ class FalAvatar:
         if cached.exists() and cached.stat().st_size > 0:
             log.info("קליפ פתיחה מה-cache: \"%s\"", text)
             return cached, seconds
+        workdir.mkdir(parents=True, exist_ok=True)   # בהתקנה חדשה התיקייה עוד לא קיימת
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
         audio = cut_audio(voice, seconds, workdir / "opening.mp3")
         tmp = cached.with_suffix(".part.mp4")
         self.generate(audio, tmp)

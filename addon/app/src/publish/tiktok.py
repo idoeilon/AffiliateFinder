@@ -57,6 +57,42 @@ class TikTokError(RuntimeError):
     pass
 
 
+STATE_TOKEN = "tiktok_refresh_token"
+STATE_ORIGIN = "tiktok_refresh_origin"   # hash של הטוקן מה-options שממנו נגזר הטוקן השמור
+
+
+def _fingerprint(token: str) -> str:
+    import hashlib
+    return hashlib.sha256(token.encode()).hexdigest()[:16] if token else ""
+
+
+class TokenStore:
+    """ה-refresh token האחרון ב-DB (טבלת state), כי TikTok יכולה להחליף אותו בכל רענון.
+
+    בהפעלה: קודם מה-DB, ורק אם אין שם - מה-options. אם הטוקן ב-options הוחלף ידנית
+    (התחברות מחדש), הוא גובר על השמור. הטוקן לא נכתב ללוג.
+    """
+
+    def __init__(self, db_path: Path, options_token: str = ""):
+        self.db_path = db_path
+        self.options_token = options_token
+
+    def initial(self) -> str:
+        from src.core.events import get_state
+        saved = get_state(self.db_path, STATE_TOKEN)
+        origin = get_state(self.db_path, STATE_ORIGIN)
+        if saved and (not self.options_token or origin == _fingerprint(self.options_token)):
+            return saved
+        if saved:
+            log.info("TikTok: הטוקן ב-options הוחלף, משתמשים בו ולא בשמור")
+        return self.options_token or saved
+
+    def save(self, token: str) -> None:
+        from src.core.events import set_state
+        set_state(self.db_path, STATE_TOKEN, token)
+        set_state(self.db_path, STATE_ORIGIN, _fingerprint(self.options_token))
+
+
 def tiktok_settings(config: dict, options: dict | None = None) -> dict:
     """tiktok מ-settings.yaml; tiktok_enabled / tiktok_manual ב-add-on דורסים."""
     cfg = {**DEFAULTS, **((config or {}).get("tiktok") or {})}
@@ -92,7 +128,10 @@ def tiktok_caption(data: dict, cfg: dict | None = None) -> str:
 
 class TikTokPublisher:
     def __init__(self, client_key: str, client_secret: str, refresh_token: str, cfg: dict | None = None,
-                 session=None, sleep=time.sleep):
+                 session=None, sleep=time.sleep, token_store: TokenStore | None = None):
+        self.token_store = token_store
+        if token_store:
+            refresh_token = token_store.initial() or refresh_token
         if not (client_key and client_secret and refresh_token):
             raise TikTokError("חסרים tiktok_client_key / tiktok_client_secret / tiktok_refresh_token")
         import requests
@@ -104,7 +143,8 @@ class TikTokPublisher:
         self._expires = 0.0
 
     def _mask(self, text: str) -> str:
-        for secret in (self._secret, self._refresh, self._access):
+        options_token = self.token_store.options_token if self.token_store else ""
+        for secret in (self._secret, self._refresh, self._access, options_token):
             if secret:
                 text = text.replace(secret, "***")
         return text
@@ -113,22 +153,49 @@ class TikTokPublisher:
         """מרענן לפי הצורך. נשמר בזיכרון בלבד."""
         if self._access and time.time() < self._expires - 300:
             return self._access
-        resp = self.session.post(f"{API}/v2/oauth/token/", timeout=TIMEOUT,
-                                 headers={"Content-Type": "application/x-www-form-urlencoded"},
-                                 data={"client_key": self.client_key, "client_secret": self._secret,
-                                       "grant_type": "refresh_token", "refresh_token": self._refresh})
-        data = _json(resp)
+        resp, data = self._refresh_request(self._refresh)
+        options_token = self.token_store.options_token if self.token_store else ""
+        if (resp.status_code != 200 or not data.get("access_token")) and options_token \
+                and options_token != self._refresh:
+            # הטוקן השמור נדחה: ניסיון אחד עם הטוקן מה-options
+            log.warning("TikTok: הטוקן השמור נדחה, מנסים את הטוקן מה-options")
+            resp, data = self._refresh_request(options_token)
+            if resp.status_code == 200 and data.get("access_token"):
+                self._refresh = options_token
         if resp.status_code != 200 or not data.get("access_token"):
             raise TikTokError(self._mask(f"רענון הטוקן נכשל: HTTP {resp.status_code} "
                                          f"{data.get('error', '')} {data.get('error_description', '')}".strip()))
         self._access = data["access_token"]
         self._expires = time.time() + float(data.get("expires_in") or 86400)
-        if data.get("refresh_token"):   # TikTok יכולה להחזיר refresh token חדש
-            self._refresh = data["refresh_token"]
+        new_refresh = data.get("refresh_token") or ""
+        if new_refresh:   # TikTok יכולה להחזיר refresh token חדש - נשמר ב-DB לפעם הבאה
+            self._refresh = new_refresh
+        if self.token_store and self._refresh:
+            try:
+                self.token_store.save(self._refresh)
+            except Exception as exc:
+                log.error("שמירת הטוקן של TikTok נכשלה: %s", type(exc).__name__)
         return self._access
 
+    def _http(self, step: str, method: str, url: str, **kw):
+        """קריאת רשת. שגיאת רשת מדווחת רק בשם הסוג: הטקסט של requests כולל את ה-URL,
+        ו-upload_url של TikTok מכיל upload_token."""
+        try:
+            return getattr(self.session, method)(url, **kw)
+        except Exception as exc:
+            if type(exc).__module__.split(".")[0] not in ("requests", "urllib3"):
+                raise
+            raise TikTokError(f"{step}: שגיאת רשת ({type(exc).__name__})") from None
+
+    def _refresh_request(self, refresh_token: str):
+        resp = self._http("רענון טוקן", "post", f"{API}/v2/oauth/token/", timeout=TIMEOUT,
+                                 headers={"Content-Type": "application/x-www-form-urlencoded"},
+                                 data={"client_key": self.client_key, "client_secret": self._secret,
+                                       "grant_type": "refresh_token", "refresh_token": refresh_token})
+        return resp, _json(resp)
+
     def _api(self, path: str, body: dict) -> dict:
-        resp = self.session.post(f"{API}{path}", json=body, timeout=TIMEOUT,
+        resp = self._http(path.rsplit('/', 2)[-2], "post", f"{API}{path}", json=body, timeout=TIMEOUT,
                                  headers={"Authorization": f"Bearer {self.access_token()}",
                                           "Content-Type": "application/json; charset=UTF-8"})
         payload = _json(resp)
@@ -180,7 +247,7 @@ class TikTokPublisher:
                 start = i * chunk
                 end = size - 1 if i == count - 1 else start + chunk - 1   # החלק האחרון לוקח את השארית
                 f.seek(start)
-                resp = self.session.put(url, data=f.read(end - start + 1), timeout=TIMEOUT * 5,
+                resp = self._http(f"העלאה {i + 1}/{count}", "put", url, data=f.read(end - start + 1), timeout=TIMEOUT * 5,
                                         headers={"Content-Type": "video/mp4",
                                                  "Content-Range": f"bytes {start}-{end}/{size}"})
                 if resp.status_code not in (200, 201, 206):
@@ -231,8 +298,10 @@ class ManualTikTok:
         return {"status": "manual_sent", "publish_id": "", "post_id": ""}
 
 
-def build_tiktok(config: dict, sender, options: dict | None = None):
-    """(מפרסם, הגדרות), או (None, הגדרות) כשכבוי / חסרים מפתחות. ידני גובר על direct post."""
+def build_tiktok(config: dict, sender, options: dict | None = None, db_path: Path | None = None):
+    """(מפרסם, הגדרות), או (None, הגדרות) כשכבוי / חסרים מפתחות. ידני גובר על direct post.
+
+    db_path = לשמירת ה-refresh token המתחלף (ראו TokenStore)."""
     from src.core.settings import get_credentials, load_ha_options
     options = load_ha_options() if options is None else options
     cfg = tiktok_settings(config, options)
@@ -242,8 +311,9 @@ def build_tiktok(config: dict, sender, options: dict | None = None):
         return None, cfg
     creds = get_credentials(keys=CREDENTIAL_KEYS)
     try:
+        store = TokenStore(db_path, creds["tiktok_refresh_token"]) if db_path else None
         return TikTokPublisher(creds["tiktok_client_key"], creds["tiktok_client_secret"],
-                               creds["tiktok_refresh_token"], cfg), cfg
+                               creds["tiktok_refresh_token"], cfg, token_store=store), cfg
     except TikTokError as exc:
         log.error("TikTok כבוי: %s", exc)
         return None, cfg

@@ -167,6 +167,9 @@ def expired_message(row: dict, hours: float):
     return f"⌛ <b>פג תוקף</b> (לא אושר תוך {hours:g} שעות) · {_head(row)}", None
 
 
+DAILY_JOBS_KEY = "daily_jobs_last_run"
+DAILY_JOBS_TIME = "21:00"   # שעת העבודות היומיות כשהדוח כבוי (report_time ריק)
+
 class ApprovalBot:
     def __init__(self, sender: TelegramSender, db_path: Path, settings: dict,
                  now_fn: Callable[[], datetime] | None = None, publisher=None,
@@ -515,9 +518,15 @@ class ApprovalBot:
     def maybe_send_report(self) -> bool:
         """שולח את הדוח היומי פעם אחת ביום, בשעה report_time (גם אחרי הפעלה מחדש)."""
         from src.delivery import report
+        from src.core.events import get_state
         now = self.now_fn()
-        if not report.report_due(now, str(self.settings.get("report_time") or ""),
-                                 report.last_sent(self.db_path)):
+        report_time = str(self.settings.get("report_time") or "")
+        if not report_time:
+            # הדוח כבוי, אבל האנליסט, ההזמנות והסיכום השבועי עדיין רצים פעם ביום
+            if report.report_due(now, DAILY_JOBS_TIME, get_state(self.db_path, DAILY_JOBS_KEY)):
+                self.run_daily_jobs(now)
+            return False
+        if not report.report_due(now, report_time, report.last_sent(self.db_path)):
             return False
         self.run_daily_jobs(now)
         try:
@@ -533,11 +542,14 @@ class ApprovalBot:
 
     def run_daily_jobs(self, now: datetime) -> None:
         """פעם ביום (לפני הדוח): כל עבודה בנפרד, וכשל נרשם ל-events ולא מפיל את השאר."""
+        from src.core.events import get_state, set_state
         from src.delivery import report
         today = now.date().isoformat()
-        if report.last_sent(self.db_path) == today or getattr(self, "_jobs_ran_on", "") == today:
+        if today in (report.last_sent(self.db_path), get_state(self.db_path, DAILY_JOBS_KEY),
+                     getattr(self, "_jobs_ran_on", "")):
             return
         self._jobs_ran_on = today  # גם אם שליחת הדוח תיכשל, לא אוספים שוב כל סבב
+        set_state(self.db_path, DAILY_JOBS_KEY, today)
         for name, job in self.daily_jobs.items():
             try:
                 job(now)

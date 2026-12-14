@@ -78,6 +78,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="בוט האישור בלבד (כפתורי ✅/❌ בטלגרם), עד Ctrl+C")
     parser.add_argument("--report", action="store_true",
                         help="הדוח היומי עכשיו: מודפס, ונשלח לטלגרם אם מוגדר")
+    parser.add_argument("--supervisor", action="store_true",
+                        help="המפקח בלבד (התראות + גיבוי), עד Ctrl+C")
+    parser.add_argument("--once", action="store_true", help="עם --supervisor: סבב אחד ויציאה")
+    parser.add_argument("--downgrade-db", action="store_true",
+                        help="הכנת ה-DB לחזרה ל-0.9.1 (מסיר account_id, עם גיבוי) ויציאה")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
@@ -118,6 +123,11 @@ def main(argv: list[str] | None = None) -> int:
         return run_pipeline(sources, config, output_dir, top_n)
 
     db_path = output_dir / "affiliate_finder.db"
+    if args.downgrade_db:
+        from src.core.migrations import downgrade
+        tables = downgrade(db_path)
+        print(f"{db_path}: account_id הוסר מ-{len(tables)} טבלאות" if tables else f"{db_path}: אין מה לשנות")
+        return 0
     prepare_accounts(config, db_path)
 
     if args.content:
@@ -126,10 +136,27 @@ def main(argv: list[str] | None = None) -> int:
     if args.report:
         return report_command(config, db_path)
 
+    if args.supervisor:
+        from src.publish.queue import local_now
+        from src.supervisor import watchdog
+        supervisor = build_supervisor(config, db_path, bool(load_ha_options().get("content_enabled", False)))
+        if not supervisor:
+            return 1
+        timezone = bot_settings(config)["timezone"]
+        if args.once:
+            print(supervisor.run(local_now(timezone)))
+            return 0
+        try:
+            watchdog.run_forever(supervisor, lambda: local_now(timezone))
+        except KeyboardInterrupt:
+            pass
+        return 0
+
     if args.bot:
         bot = build_approval_bot(config, db_path)
         if not bot:
             return 1
+        start_supervisor(config, db_path, True)
         try:
             bot.run_forever()
         except KeyboardInterrupt:
@@ -140,6 +167,7 @@ def main(argv: list[str] | None = None) -> int:
         options = load_ha_options()
         content_enabled = bool(options.get("content_enabled", False))
         log.info("מחולל התוכן: %s", "פעיל" if content_enabled else "כבוי (content_enabled)")
+        start_supervisor(config, db_path, content_enabled)
         if content_enabled:
             from src.delivery.approval_bot import start_in_thread
             bot = build_approval_bot(config, db_path)
@@ -206,17 +234,13 @@ def build_approval_bot(config: dict, db_path: Path):
     from src.engage.comment_links import settings as comment_settings
     niches = {category: niche for (_, category), niche in niche_map(config).items()}
     from src.publish.tiktok import build_tiktok
-    tiktok, tiktok_cfg = build_tiktok(config, sender)
+    tiktok, tiktok_cfg = build_tiktok(config, sender, db_path=db_path)
     bot = ApprovalBot(sender, db_path, settings, publisher=publisher, tiktok=tiktok, tiktok_cfg=tiktok_cfg,
                       after_publish=build_bio_updater(config, db_path),
                       daily_jobs=build_daily_jobs(config, db_path, publisher),
                       report_context={"niches": niches, "finance": finance_settings(config),
-                                      "comment_links": comment_settings(config)},
+                                      "comment_links": comment_settings(config, load_ha_options())},
                       interval_jobs=build_interval_jobs(config, db_path, publisher))
-    supervisor = build_supervisor(config, db_path, publisher, bot._notify,
-                                  credentials.get("elevenlabs_api_key", ""))
-    if supervisor:
-        bot.interval_jobs["מפקח"] = (float(supervisor.cfg["interval_minutes"]), supervisor.run)
     weekly = build_weekly_summary(config, db_path, bot._notify, niches)
     if weekly:
         bot.daily_jobs["סיכום שבועי"] = weekly
@@ -253,18 +277,59 @@ def prepare_accounts(config: dict, db_path: Path) -> None:
         log.warning("חשבונות נוספים פעילים (%s), אבל כרגע רץ רק default", ", ".join(extra))
 
 
-def build_supervisor(config: dict, db_path: Path, publisher, notify, elevenlabs_key: str = ""):
-    """המפקח: התראות בטלגרם וגיבוי יומי. None = כבוי (supervisor.enabled)."""
+def build_supervisor(config: dict, db_path: Path, content_enabled: bool = True):
+    """המפקח: התראות בטלגרם וגיבוי יומי, עצמאי מבוט האישור. None = כבוי (supervisor.enabled)."""
+    from src.delivery.telegram import TelegramError, TelegramSender
+    from src.publish.meta import MetaError, build_publisher
     from src.supervisor.watchdog import Supervisor, settings as supervisor_settings
     cfg = supervisor_settings(config)
     if not cfg["enabled"]:
         log.info("המפקח: כבוי")
         return None
+    cfg["check_drafts"] = bool(cfg["check_drafts"]) and content_enabled
+    from src.supervisor.watchdog import drafts_deadline_for
+    cfg["drafts_deadline"] = drafts_deadline_for(str(cfg["drafts_deadline"]),
+                                                 str(load_ha_options().get("run_time") or ""))
+    credentials = get_content_credentials()
+    try:
+        sender = TelegramSender(credentials.get("telegram_bot_token", ""),
+                                credentials.get("telegram_chat_id", ""))
+    except TelegramError as exc:
+        # בלי טלגרם אין לאן להתריע, אבל הגיבוי היומי עדיין רץ
+        log.error("המפקח בלי התראות: %s", exc)
+        sender = None
+
+    def notify(text: str) -> None:
+        if sender is None:
+            log.warning("מפקח (בלי טלגרם): %s", text)
+            return
+        try:
+            sender.send_text(text)
+        except Exception as exc:
+            log.error("התראת המפקח לא נשלחה: %s", type(exc).__name__)
+
+    try:
+        publisher = build_publisher(bot_settings(config))
+    except MetaError as exc:
+        log.info("המפקח בלי בדיקת טוקן Meta: %s", exc)
+        publisher = None
     # בלי מפתח ElevenLabs פשוט לא בודקים מכסה
-    return Supervisor(db_path, notify, cfg, publisher=publisher, elevenlabs_key=elevenlabs_key)
+    return Supervisor(db_path, notify, cfg, publisher=publisher,
+                      elevenlabs_key=credentials.get("elevenlabs_api_key", ""))
 
 
-def build_daily_jobs(config: dict, db_path: Path, publisher, order_source=None) -> dict:
+def start_supervisor(config: dict, db_path: Path, content_enabled: bool):
+    """thread נפרד מבוט האישור: רץ גם כשמחולל התוכן כבוי."""
+    from src.publish.queue import local_now
+    from src.supervisor.watchdog import start_in_thread
+    supervisor = build_supervisor(config, db_path, content_enabled)
+    if not supervisor:
+        return None
+    timezone = bot_settings(config)["timezone"]
+    return start_in_thread(supervisor, lambda: local_now(timezone))
+
+
+def build_daily_jobs(config: dict, db_path: Path, publisher) -> dict:
     """עבודות יומיות לפני הדוח: אנליסט (Graph insights) והזמנות (AliExpress order.list)."""
     jobs = {}
     if publisher and (config.get("analytics") or {}).get("enabled", True):
@@ -275,7 +340,7 @@ def build_daily_jobs(config: dict, db_path: Path, publisher, order_source=None) 
     from src.finance.summary import finance_settings
     finance = finance_settings(config)
     if finance["enabled"]:
-        source = order_source or build_order_source(config)
+        source = build_order_source(config)
         if source:
             from src.finance.orders import sync_orders
             jobs["הזמנות"] = lambda now: sync_orders(source, db_path, now, finance["order_lookback_days"],
@@ -287,16 +352,23 @@ def build_interval_jobs(config: dict, db_path: Path, publisher) -> dict:
     """עבודות מחזוריות בבוט: תגובה->לינק (כל 15 דקות, אם הופעל)."""
     from src.engage.comment_links import CommentResponder, settings as comment_settings
     jobs = {}
-    cfg = comment_settings(config)
-    options = load_ha_options()
-    if "comment_links_enabled" in options:
-        cfg["enabled"] = bool(options["comment_links_enabled"])
+    cfg = comment_settings(config, load_ha_options())
     if cfg["enabled"] and publisher:
         responder = CommentResponder(publisher, db_path, cfg)
         jobs["תגובה->לינק"] = (float(cfg["interval_minutes"]), responder.run)
     elif cfg["enabled"]:
         log.error("תגובה->לינק מופעל, אבל אין חיבור ל-Meta - כבוי")
     return jobs
+
+
+def build_link_tagger(config: dict):
+    """לינק שותפים עם sub ID לכל טיוטה (מעקב הזמנות לפי פוסט). None = כבוי / אין מפתחות."""
+    if not ((config.get("finance") or {}).get("sub_id_tracking", True)):
+        return None
+    source = build_order_source(config)
+    if not source:
+        return None
+    return source.tagged_link   # None = בלי sub ID: הטיוטה לא תסומן, ההזמנות יקושרו לפי זמן
 
 
 def build_order_source(config: dict):
@@ -362,7 +434,8 @@ def run_content_safely(products: list[Product], config: dict, db_path: Path,
 
     credentials = get_content_credentials()
     try:
-        run_content(products, config, db_path, output_dir, credentials, send=True)
+        run_content(products, config, db_path, output_dir, credentials, send=True,
+                    link_tagger=build_link_tagger(config))
     except Exception as exc:
         log.exception("מחולל התוכן נכשל")
         from src.core.events import record_event
@@ -388,7 +461,7 @@ def content_command(dry_run: bool, job, config: dict, db_path: Path, output_dir:
         log.error("אין מוצרים לתוכן (%s). צריך קודם ריצת איתור.", db_path)
         return 1
     drafts = run_content(products, config, db_path, output_dir, get_content_credentials(),
-                         send=not dry_run)
+                         send=not dry_run, link_tagger=None if dry_run else build_link_tagger(config))
     if dry_run:
         print_drafts(drafts)
     elif drafts:

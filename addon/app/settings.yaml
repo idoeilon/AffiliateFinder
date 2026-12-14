@@ -76,7 +76,7 @@ publish:
   #   מתפרסמת לבד בסלוט הבא (פייסבוק + אינסטגרם), עם הודעת ❌ ביטול reminder_minutes לפני.
   #   טיוטה שנכשלה בבדיקות מחכה ל-✅ ידני. approve = הכול רק אחרי ✅.
   #   publish_mode ב-add-on / PUBLISH_MODE ב-.env דורסים. בטלגרם: /pause /resume /status
-  mode: auto
+  mode: approve     # ברירת מחדל בטוחה. auto רק אחרי כמה ימים תקינים (docs/TESTING_TONIGHT.md)
   auto_min_score: 7
   reminder_minutes: 60
   timezone: Asia/Jerusalem
@@ -154,7 +154,7 @@ learning:
   weekly_day: 6           # 0=שני ... 6=ראשון
 
 # מפקח: התראות בטלגרם על תקלות (אותה התראה פעם ב-repeat_hours) וגיבוי יומי של ה-DB.
-# רץ בתוך בוט האישור (content_enabled). ההתראות: אין טיוטות עד drafts_deadline,
+# רץ ב-thread נפרד, גם כש-content_enabled כבוי (אז בלי בדיקת הטיוטות). ההתראות: אין טיוטות עד drafts_deadline,
 # כישלונות פרסום רצופים, טוקן Meta לא תקין, שגיאה מ-AliExpress, מכסה נמוכה ב-ElevenLabs
 supervisor:
   enabled: true
@@ -189,6 +189,9 @@ finance:
   usd_to_ils: 3.3                 # להצגה בשקלים (ריק = content.usd_to_ils)
   order_lookback_days: 14         # כמה ימים אחורה למשוך הזמנות בכל יום
   order_statuses: [Payment Completed, Buyer Confirmed Receipt]
+  # מעקב הזמנות לפי פוסט: לכל טיוטה לינק עם sub ID ייחודי (custom_parameters ב-link.generate).
+  # order.list מחזיר אותו, וההזמנה מקושרת לפוסט במדויק. בלי - הערכה לפי מוצר + זמן פרסום
+  sub_id_tracking: true
   # תקציב שיווק ממומן בשקלים לחודש. 0 = אין הוצאות. כל הוצאה דורשת ✅ בטלגרם.
   # כרגע מודל בלבד: אישור לא מוציא כסף בפועל.
   marketing_budget_monthly_ils: 0

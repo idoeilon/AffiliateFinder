@@ -2,6 +2,8 @@
 
 - פייסבוק: הדף עונה בתגובה (reply) עם הלינק וגילוי נאות.
 - אינסטגרם: הלינק נשלח בהודעה פרטית (private reply), ובתגובה הציבורית: "שלחתי לך בפרטי 💌".
+  בלי הרשאת instagram_manage_messages: עונים רק בתגובה ציבורית "הלינק בביו 🔗", בלי לנסות DM.
+  ידוע שחסרה = לפי ההרשאות שהמפקח שמר (meta_scopes), או אחרי DM שנדחה בשגיאת הרשאה.
 - כל משתמש מקבל תשובה פעם אחת לכל פוסט (טבלת comment_replies), בלי תשובה לתגובות של הדף.
 - מגבלת קצב: עד max_per_run תשובות בסבב, עד max_per_hour בשעה, והמתנה בין תשובות.
 - רץ כל interval_minutes (15) על פוסטים מ-lookback_days (7) הימים האחרונים. ברירת מחדל: כבוי.
@@ -33,6 +35,7 @@ DEFAULTS = {
     "pause_seconds": 3,
     "facebook_reply": "הנה הלינק 👇\n{link}\n#פרסומת · קישור שותפים",
     "instagram_public_reply": "שלחתי לך בפרטי 💌",
+    "instagram_public_link_reply": "הלינק בביו 🔗",     # כשאין הרשאת DM
     "instagram_dm": "היי! הנה הלינק למוצר 👇\n{link}\n(קישור שותפים - ייתכן שאקבל עמלה, בלי עלות נוספת לך)",
 }
 
@@ -44,6 +47,8 @@ REQUIRED_PERMISSIONS = {
 }
 PERMISSION_CODES = {10, 200, 190, 3, 230}  # קודי Graph של הרשאה / טוקן
 MISSING_KEY = "comment_links_missing"
+DM_PERMISSION = "instagram_manage_messages"
+DM_DENIED_KEY = "comment_links_dm_denied"   # DM נדחה בשגיאת הרשאה (זמן), עד שההרשאות יראו אחרת
 SCOPES_KEY = "meta_scopes"  # נשמר ע"י המפקח (בדיקת הטוקן, /me/permissions)
 
 SCHEMA = """
@@ -61,8 +66,12 @@ CREATE TABLE IF NOT EXISTS comment_replies (
 """
 
 
-def settings(config: dict) -> dict:
-    return {**DEFAULTS, **(config.get("comment_links") or {})}
+def settings(config: dict, options: dict | None = None) -> dict:
+    """הגדרות settings.yaml, ו-comment_links_enabled מה-add-on גובר כשהוא קיים."""
+    cfg = {**DEFAULTS, **(config.get("comment_links") or {})}
+    if options and "comment_links_enabled" in options:
+        cfg["enabled"] = bool(options["comment_links_enabled"])
+    return cfg
 
 
 def _connect(db_path: Path) -> sqlite3.Connection:
@@ -110,6 +119,22 @@ def note_missing(db_path: Path, platform: str, error: MetaError) -> None:
     log.error("תגובה->לינק (%s): כנראה חסרה הרשאה: %s", platform, error)
 
 
+def dm_allowed(db_path: Path) -> bool:
+    """האם לנסות DM באינסטגרם. ההרשאות שהמפקח בדק גוברות; בלעדיהן - DM שנדחה בעבר."""
+    scopes = set(filter(None, ev.get_state(db_path, SCOPES_KEY).split(",")))
+    if scopes:
+        return DM_PERMISSION in scopes
+    return not ev.get_state(db_path, DM_DENIED_KEY)
+
+
+def note_dm_denied(db_path: Path, now: datetime, error: MetaError) -> None:
+    ev.set_state(db_path, DM_DENIED_KEY, now.isoformat(timespec="seconds"))
+    current = set(filter(None, ev.get_state(db_path, MISSING_KEY).split(",")))
+    current.update({DM_PERMISSION, "pages_messaging"})
+    ev.set_state(db_path, MISSING_KEY, ",".join(sorted(current)))
+    log.error("תגובה->לינק: DM באינסטגרם נדחה (%s), עוברים לתגובה ציבורית בלבד", error)
+
+
 def missing_permissions(db_path: Path, platforms: tuple[str, ...] = ("facebook", "instagram")) -> list[str]:
     """הרשאות חסרות: לפי ה-scopes של הטוקן (אם המפקח בדק), אחרת לפי שגיאות שהתקבלו."""
     required = {p for platform in platforms for p in REQUIRED_PERMISSIONS[platform]}
@@ -126,6 +151,7 @@ class CommentResponder:
         self.cfg = {**DEFAULTS, **cfg}
         self.sleep = sleep
         self.sent = 0
+        self.dm = True       # נקבע מחדש בכל סבב (dm_allowed)
 
     # ----- עזרים -----
 
@@ -192,32 +218,60 @@ class CommentResponder:
             if not link or not self._room(now):
                 return
             self._pause()
-            try:
-                # private reply: הודעה פרטית למגיב, לפי מזהה התגובה
-                sender = pub.page_id or pub.ig_user_id
-                dm_token = pub.page_token() if pub.page_id else token
-                pub._request("POST", f"{sender}/messages", dm_token,
-                             json={"recipient": {"comment_id": c["id"]},
-                                   "message": {"text": self.cfg["instagram_dm"].format(link=link)}})
-            except MetaError as exc:
-                if exc.code in PERMISSION_CODES:
-                    raise
-                record(self.db_path, "instagram", row["id"], user, c["id"], now, "failed", str(exc))
+            if self.dm and self._dm(c, link, token, row, user, now):
                 continue
-            record(self.db_path, "instagram", row["id"], user, c["id"], now)
-            self.sent += 1
-            try:
-                pub._request("POST", f"{c['id']}/replies", token,
-                             data={"message": self.cfg["instagram_public_reply"]})
-            except MetaError as exc:  # ההודעה הפרטית כבר נשלחה - זה העיקר
-                log.warning("התגובה הציבורית באינסטגרם נכשלה (%s): %s", c["id"], exc)
-            log.info("תגובה->לינק: אינסטגרם, טיוטה %d, תגובה %s", row["id"], c["id"])
+            if not self.dm:
+                self._public_only(c, token, row, user, now)
+
+    def _dm(self, c: dict, link: str, token: str, row: dict, user: str, now: datetime) -> bool:
+        """private reply + "שלחתי לך בפרטי". False = אין הרשאת DM (עוברים לתגובה ציבורית)."""
+        pub = self.publisher
+        try:
+            # private reply: הודעה פרטית למגיב, לפי מזהה התגובה
+            sender = pub.page_id or pub.ig_user_id
+            dm_token = pub.page_token() if pub.page_id else token
+            pub._request("POST", f"{sender}/messages", dm_token,
+                         json={"recipient": {"comment_id": c["id"]},
+                               "message": {"text": self.cfg["instagram_dm"].format(link=link)}})
+        except MetaError as exc:
+            if exc.code == 190:          # טוקן לא תקין - עוצרים את הפלטפורמה
+                raise
+            if exc.code in PERMISSION_CODES:
+                note_dm_denied(self.db_path, now, exc)
+                self.dm = False
+                return False
+            record(self.db_path, "instagram", row["id"], user, c["id"], now, "failed", str(exc))
+            return True
+        record(self.db_path, "instagram", row["id"], user, c["id"], now)
+        self.sent += 1
+        try:
+            pub._request("POST", f"{c['id']}/replies", token,
+                         data={"message": self.cfg["instagram_public_reply"]})
+        except MetaError as exc:  # ההודעה הפרטית כבר נשלחה - זה העיקר
+            log.warning("התגובה הציבורית באינסטגרם נכשלה (%s): %s", c["id"], exc)
+        log.info("תגובה->לינק: אינסטגרם (DM), טיוטה %d, תגובה %s", row["id"], c["id"])
+        return True
+
+    def _public_only(self, c: dict, token: str, row: dict, user: str, now: datetime) -> None:
+        """בלי הרשאת DM: רק תגובה ציבורית "הלינק בביו 🔗"."""
+        try:
+            self.publisher._request("POST", f"{c['id']}/replies", token,
+                                    data={"message": self.cfg["instagram_public_link_reply"]})
+        except MetaError as exc:
+            if exc.code in PERMISSION_CODES:
+                raise
+            record(self.db_path, "instagram", row["id"], user, c["id"], now, "failed", str(exc))
+            return
+        record(self.db_path, "instagram", row["id"], user, c["id"], now, "sent", "public_only")
+        self.sent += 1
+        log.info("תגובה->לינק: אינסטגרם (ציבורי בלבד), טיוטה %d, תגובה %s", row["id"], c["id"])
 
     # ----- סבב -----
 
     def run(self, now: datetime) -> dict:
         from src.analytics.insights import recent_posts
         self.sent = 0
+        self.dm = dm_allowed(self.db_path)
         blocked: set[str] = set()
         for row in recent_posts(self.db_path, now, int(self.cfg["lookback_days"])):
             for platform in ("facebook", "instagram"):
@@ -242,4 +296,6 @@ def report_lines(db_path: Path, now: datetime, cfg: dict) -> list[str]:
     missing = missing_permissions(db_path)
     if missing:
         lines.append("🔐 הרשאות Meta חסרות: " + ", ".join(missing))
+    if not dm_allowed(db_path):
+        lines.append(f"📸 אינסטגרם בלי DM (חסרה {DM_PERMISSION}): עונים רק \"הלינק בביו 🔗\"")
     return lines

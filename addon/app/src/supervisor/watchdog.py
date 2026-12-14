@@ -17,6 +17,7 @@ from __future__ import annotations
 import html
 import logging
 import sqlite3
+import threading
 from datetime import datetime, time, timedelta
 from pathlib import Path
 from typing import Callable
@@ -37,12 +38,13 @@ DEFAULTS = {
     "quota_check_hours": 6,       # וכל כמה זמן את המכסה ב-ElevenLabs
     "backup_dir": "",             # ריק = <תיקיית ה-DB>/backups (ב-add-on: /share/affiliate-finder/backups)
     "backup_keep": 14,
+    "check_drafts": True,         # כבוי אוטומטית כשמחולל התוכן כבוי (אין טיוטות לצפות להן)
 }
 
 ELEVENLABS_API = "https://api.elevenlabs.io"
 ALIEXPRESS_KINDS = ("איתור", "הזמנות")
 STATE_PREFIX = "alert:"
-STATE_LAST_EVENT = "supervisor_last_event"
+STATE_LAST_EVENT = "supervisor_last_event_id"
 STATE_SCOPES = "meta_scopes"   # נקרא ע"י src.engage.comment_links
 
 
@@ -51,6 +53,22 @@ def settings(config: dict) -> dict:
 
 
 # ---------- בדיקות (כל אחת מחזירה הודעה, או None כשהכול תקין) ----------
+
+def drafts_deadline_for(deadline: str, run_time: str, margin_hours: int = 3) -> str:
+    """השעה שבה מתריעים על "אין טיוטות": לא לפני run_time + מרווח, כדי שלא תצא התראה
+    כל יום לפני שהתוכן בכלל רץ (למשל run_time=10:00 מול ברירת המחדל 10:00)."""
+    if not run_time:
+        return deadline
+    try:
+        hour, minute = (int(x) for x in run_time.split(":"))
+    except ValueError:
+        return deadline
+    earliest = min(hour + margin_hours, 23) * 60 + (minute if hour + margin_hours <= 23 else 0)
+    d_hour, d_minute = (int(x) for x in deadline.split(":"))
+    if d_hour * 60 + d_minute >= earliest:
+        return deadline
+    return f"{earliest // 60:02d}:{earliest % 60:02d}"
+
 
 def check_no_drafts(db_path: Path, now: datetime, deadline: str) -> str | None:
     hour, minute = (int(x) for x in deadline.split(":"))
@@ -103,11 +121,28 @@ def check_meta_token(publisher, db_path: Path) -> str | None:
 
 
 def check_aliexpress(db_path: Path) -> str | None:
-    """שגיאות חדשות מאז הבדיקה הקודמת, ממה שקשור ל-AliExpress."""
-    last = get_state(db_path, STATE_LAST_EVENT)
-    fresh = [e for e in events(db_path, level="error") if e["at"] > last]
+    """שגיאות חדשות מאז הבדיקה הקודמת, ממה שקשור ל-AliExpress.
+
+    "חדש" לפי rowid (סדר הכתיבה) ולא לפי הזמן: אירועים נכתבים באזורי זמן שונים
+    (המכולה / ירושלים), ומחרוזות ISO עם offset שונה לא ממוינות נכון.
+    בהפעלה הראשונה רק מסמנים נקודת התחלה, בלי התראה על שגיאות ישנות.
+    """
+    if not db_path.exists():
+        return None
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("CREATE TABLE IF NOT EXISTS events (at TEXT NOT NULL, kind TEXT NOT NULL,"
+                     " level TEXT NOT NULL, message TEXT)")
+        last = get_state(db_path, STATE_LAST_EVENT)
+        if not last.isdigit():
+            top = conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0]
+            set_state(db_path, STATE_LAST_EVENT, str(top))
+            return None
+        fresh = [dict(r) for r in conn.execute(
+            "SELECT rowid AS id, * FROM events WHERE level = 'error' AND rowid > ? ORDER BY rowid",
+            (int(last),))]
     if fresh:
-        set_state(db_path, STATE_LAST_EVENT, fresh[-1]["at"])
+        set_state(db_path, STATE_LAST_EVENT, str(fresh[-1]["id"]))
     related = [e for e in fresh if e["kind"] in ALIEXPRESS_KINDS
                and ("aliexpress" in (e["message"] or "").lower() or e["kind"] == "הזמנות")]
     if not related:
@@ -120,11 +155,17 @@ def elevenlabs_quota(api_key: str, session=None) -> tuple[int, int]:
     """(תווים שנוצלו, מגבלה) מהמנוי. המפתח ב-header בלבד."""
     import requests
     session = session or requests.Session()
-    resp = session.get(f"{ELEVENLABS_API}/v1/user/subscription",
-                       headers={"xi-api-key": api_key}, timeout=30)
+    try:
+        resp = session.get(f"{ELEVENLABS_API}/v1/user/subscription",
+                           headers={"xi-api-key": api_key}, timeout=30)
+    except requests.RequestException as exc:   # הטקסט של requests כולל URL - רק שם הסוג
+        raise RuntimeError(f"ElevenLabs subscription: {type(exc).__name__}") from None
     if resp.status_code != 200:
         raise RuntimeError(f"ElevenLabs subscription: HTTP {resp.status_code}")
-    data = resp.json()
+    try:
+        data = resp.json()
+    except ValueError:
+        raise RuntimeError("ElevenLabs subscription: תשובה לא תקינה") from None
     return int(data.get("character_count") or 0), int(data.get("character_limit") or 0)
 
 
@@ -169,10 +210,11 @@ class Supervisor:
 
     def checks(self, now: datetime) -> dict[str, str | None]:
         found = {
-            "no_drafts": check_no_drafts(self.db_path, now, str(self.cfg["drafts_deadline"])),
             "publish_failures": check_publish_failures(self.db_path, int(self.cfg["publish_failures"])),
             "aliexpress": check_aliexpress(self.db_path),
         }
+        if self.cfg["check_drafts"]:
+            found["no_drafts"] = check_no_drafts(self.db_path, now, str(self.cfg["drafts_deadline"]))
         if self.publisher and self._every("meta_token", float(self.cfg["token_check_hours"]), now):
             found["meta_token"] = check_meta_token(self.publisher, self.db_path)
         if self.elevenlabs_key and self._every("elevenlabs", float(self.cfg["quota_check_hours"]), now):
@@ -210,3 +252,27 @@ class Supervisor:
             if self.alert("backup", f"💾 הגיבוי היומי של ה-DB נכשל: {html.escape(str(exc))[:200]}", now):
                 sent.append("backup")
         return {"sent": sent, "backup": str(backup) if backup else ""}
+
+
+# ---------- הרצה עצמאית (thread נפרד מבוט האישור) ----------
+
+def run_forever(supervisor: Supervisor, now_fn: Callable[[], datetime],
+                stop: threading.Event | None = None) -> None:
+    """כל interval_minutes: בדיקות + גיבוי. כשל לא עוצר את הלולאה."""
+    stop = stop or threading.Event()
+    seconds = max(float(supervisor.cfg["interval_minutes"]) * 60, 1.0)
+    log.info("המפקח פעיל (כל %g דקות)", seconds / 60)
+    while not stop.is_set():
+        try:
+            supervisor.run(now_fn())
+        except Exception:
+            log.exception("סבב המפקח נכשל")
+        stop.wait(seconds)
+
+
+def start_in_thread(supervisor: Supervisor, now_fn: Callable[[], datetime],
+                    stop: threading.Event | None = None) -> threading.Thread:
+    thread = threading.Thread(target=run_forever, args=(supervisor, now_fn, stop),
+                              name="supervisor", daemon=True)
+    thread.start()
+    return thread
