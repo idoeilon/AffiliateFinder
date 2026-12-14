@@ -22,12 +22,18 @@ FEATURES: dict[str, tuple[str, str]] = {
     "publish": ("publish_enabled", "פרסום ב-Meta (פייסבוק + אינסטגרם)"),
     "comment_links": ("comment_links_enabled", "תגובה → לינק"),
     "bio": ("bio_enabled", "דף הלינק בביו"),
+    "bio_extras": ("bio_extras_enabled", "דף הביו: סינון לפי נישה, Open Graph ודף לכל מוצר"),
     "legal": ("legal_enabled", "דפים משפטיים (פרטיות ותנאי שימוש) לצד דף הביו"),
     "avatar": ("avatar_enabled", "פתיחה עם נועה (fal)"),
     "tiktok": ("tiktok_enabled", "TikTok - פרסום ישיר"),
     "tiktok_manual": ("tiktok_manual", "TikTok - שליחה לטלגרם להעלאה ידנית"),
+    "tiktok_interactive": ("tiktok_interactive", "TikTok - בחירת פרטיות ואפשרויות בטלגרם לפני כל פרסום"),
     "product_links": ("product_links_enabled", "מוצר לפי לינק ששולחים לבוט"),
     "ha_sensors": ("ha_sensors_enabled", "חיישנים ב-Home Assistant"),
+    "seasonal": ("seasonal_enabled", "לוח עונתי (חגים ועונות: משקל, חיפוש והקשר לנועה)"),
+    "prerender": ("prerender_enabled", "רינדור מראש בלילה לטיוטות שאושרו"),
+    "render_alerts": ("render_alerts_enabled", "התראה על רינדור שנכשל או איטי"),
+    "self_learning": ("self_learning_enabled", "נועה לומדת מעצמה (דוגמאות מהפוסטים הטובים)"),
 }
 
 

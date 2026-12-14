@@ -119,8 +119,9 @@ def main(argv: list[str] | None = None) -> int:
 
     def job() -> RunResult:
         # בונים מקורות מחדש בכל ריצה, כדי לקלוט שינויי מפתחות
-        sources = build_sources(names, config)
-        return run_pipeline(sources, config, output_dir, top_n)
+        run_config = seasonal_config(config)
+        sources = build_sources(names, run_config)
+        return run_pipeline(sources, run_config, output_dir, top_n)
 
     db_path = output_dir / "affiliate_finder.db"
     if args.downgrade_db:
@@ -263,6 +264,70 @@ def configure_bot(bot, config: dict, db_path: Path) -> None:
     if weekly:
         bot.daily_jobs["סיכום שבועי"] = weekly
     bot.on_link = build_link_handler(config, db_path, bot._notify)
+    configure_render(bot, config, db_path)
+
+
+_PRERENDER_RUNNING = None
+
+
+def configure_render(bot, config: dict, db_path: Path) -> None:
+    """רינדור מראש (כבוי כברירת מחדל): עבודת לילה לטיוטות שאושרו, ורינדור רגע לפני הפרסום
+    לטיוטה שאין לה ריל. /status מציג את זמני הרינדור האחרון."""
+    import threading
+
+    from src.content import render as render_mod
+    from src.content.runner import CONTENT_DEFAULTS, render_one
+    from src.content.seasonal import current_season
+    global _PRERENDER_RUNNING
+    _PRERENDER_RUNNING = _PRERENDER_RUNNING or threading.Event()
+    options = load_ha_options()
+    rcfg = render_mod.render_settings(config, options)
+
+    def status_lines() -> list[str]:
+        lines = [render_mod.last_render_line(db_path)]
+        try:
+            season = current_season(config, bot.now_fn().date(), load_ha_options())
+            if season.events:
+                lines.append("🗓️ עונה: " + ", ".join(f"{e.name} ({e.days_until:+d})" for e in season.events))
+        except Exception:
+            pass
+        return [line for line in lines if line]
+
+    bot.status_lines = status_lines
+    if not rcfg["prerender"]:
+        bot.prepare_video = None
+        return
+
+    def render(draft) -> str:
+        from src.avatar.fal import build_avatar
+        from src.content.video import pick_music
+        cfg = {**CONTENT_DEFAULTS, **(config.get("content") or {})}
+        now = bot.now_fn()
+        tracks = pick_music(Path(cfg["music_dir"]) if cfg.get("music_dir") else None, 1, now)
+        avatar = build_avatar(config, get_content_credentials(), db_path.parent / "content" / "avatar",
+                              load_ha_options())
+        return render_one(draft, cfg, db_path.parent, now, avatar, tracks[0] if tracks else None,
+                          float((now.toordinal() * 7) % 20), rcfg, db_path, bot._notify)
+
+    def night(now) -> None:
+        if not render_mod.in_window(now, rcfg["window"]) or _PRERENDER_RUNNING.is_set():
+            return
+
+        def work() -> None:
+            _PRERENDER_RUNNING.set()
+            try:
+                done = render_mod.render_queued(db_path, render, now.date().isoformat())
+                if done:
+                    log.info("רינדור מראש: %d ריל מוכנים לפרסום", done)
+            except Exception:
+                log.exception("רינדור מראש נכשל")
+            finally:
+                _PRERENDER_RUNNING.clear()
+
+        threading.Thread(target=work, name="prerender", daemon=True).start()
+
+    bot.interval_jobs["רינדור מראש"] = (15, night)
+    bot.prepare_video = lambda row: render_mod.render_row(row, render, db_path)
 
 
 _LINK_LOCK = None
@@ -326,6 +391,9 @@ def feature_states(config: dict) -> dict:
     from src.core.settings import runtime_overrides
     from src.engage.comment_links import settings as comment_settings
     from src.publish import bio_page
+    from src.content.examples import settings as examples_settings
+    from src.content.render import render_settings
+    from src.content.seasonal import seasonal_settings
     from src.publish.tiktok import tiktok_settings
     options = load_ha_options()
     from_db = runtime_overrides()
@@ -337,8 +405,14 @@ def feature_states(config: dict) -> dict:
         "avatar": avatar_settings(config, options)["enabled"],
         "tiktok": tiktok_settings(config, options)["enabled"],
         "tiktok_manual": tiktok_settings(config, options)["manual"],
+        "tiktok_interactive": tiktok_settings(config, options)["interactive"],
         "product_links": bool(options.get("product_links_enabled", False)),
         "ha_sensors": bool(options.get("ha_sensors_enabled", False)),
+        "seasonal": seasonal_settings(config, options)["enabled"],
+        "bio_extras": bio_page.bio_settings(config, options)["extras"],
+        "prerender": render_settings(config, options)["prerender"],
+        "render_alerts": render_settings(config, options)["alerts"],
+        "self_learning": examples_settings(config, options)["enabled"],
         "legal": bool((bio_page.bio_settings(config, options).get("legal") or {}).get("enabled")),
     }
     return {name: (bool(values.get(name)), option in from_db) for name, (option, _) in FEATURES.items()}
@@ -588,8 +662,11 @@ def build_bio_updater(config: dict, db_path: Path):
     timezone = publish_settings(config)["timezone"]
     retention = int(comment_settings(config)["retention_days"])
     log.info("דף הלינק בביו: פעיל%s", " + דפים משפטיים" if legal_settings(cfg)["enabled"] else "")
+    from src.core.niches import niche_map
+    niches = {category: niche for (_, category), niche in niche_map(config).items()}
     return lambda: bio_page.update_bio_page(db_path, cfg, token, local_now(timezone),
-                                            output_dir=db_path.parent, retention_days=retention)
+                                            output_dir=db_path.parent, retention_days=retention,
+                                            niches=niches)
 
 
 def bot_settings(config: dict) -> dict:
@@ -615,6 +692,19 @@ def report_command(config: dict, db_path: Path) -> int:
     except TelegramError as exc:
         log.warning("הדוח לא נשלח לטלגרם: %s", exc)
     return 0
+
+
+def seasonal_config(config: dict) -> dict:
+    """לוח עונתי: מילות חיפוש עונתיות נוספות לקטגוריות. כבוי / אין אירוע = אותן הגדרות בדיוק."""
+    from datetime import date
+
+    from src.content.seasonal import current_season, with_keywords
+    try:
+        season = current_season(config, date.today(), load_ha_options())
+    except Exception as exc:
+        log.warning("לוח עונתי: %s - איתור בלי תוספות", exc)
+        return config
+    return with_keywords(config, season.keywords)
 
 
 def content_on() -> bool:

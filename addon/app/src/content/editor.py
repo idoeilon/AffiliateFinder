@@ -75,8 +75,9 @@ def system_prompt(editor_prompt: str, noa_prompt: str) -> str:
     return f"{editor_prompt}\n\n---\n\n# כללי נועה (לבדיקה)\n\n{noa_prompt}"
 
 
-def review_message(draft: Draft) -> str:
-    """מה העורך רואה: נתוני המוצר, כל הטקסטים, ותוצאת בדיקת הכללים בקוד."""
+def review_message(draft: Draft, calibration: str = "") -> str:
+    """מה העורך רואה: נתוני המוצר, כל הטקסטים, ותוצאת בדיקת הכללים בקוד.
+    calibration = דוגמאות טובות וחלשות מהעבר (ספריית הדוגמאות). ריק = ההודעה כמו קודם."""
     payload = {
         "product": product_payload(draft.product, draft.price_ils),
         "facebook_post": draft.facebook_post,
@@ -88,8 +89,9 @@ def review_message(draft: Draft) -> str:
                   for label, option in zip("AB", draft.hook_options)},
         "rule_check": draft.warnings or "עברה את כל בדיקות הכללים בקוד",
     }
-    return ("טיוטה לבדיקה. שורת הגילוי, ההפניה ללינק וההאשטגים נוספו בקוד ותקינים.\n"
+    text = ("טיוטה לבדיקה. שורת הגילוי, ההפניה ללינק וההאשטגים נוספו בקוד ותקינים.\n"
             + json.dumps(payload, ensure_ascii=False, indent=2))
+    return text + ("\n\n" + calibration.strip() if calibration else "")
 
 
 def review(client, draft: Draft, prompt: str, cfg: dict, editor_cfg: dict,
@@ -102,7 +104,7 @@ def review(client, draft: Draft, prompt: str, cfg: dict, editor_cfg: dict,
         betas=[FALLBACK_BETA],
         fallbacks="default",
         system=prompt,
-        messages=[{"role": "user", "content": review_message(draft)}],
+        messages=[{"role": "user", "content": review_message(draft, cfg.get("editor_examples", ""))}],
         output_config={"effort": editor_cfg.get("effort", "low"),
                        "format": {"type": "json_schema", "schema": EDITOR_SCHEMA}},
     )

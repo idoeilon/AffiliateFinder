@@ -196,5 +196,6 @@ def footer_links(bio_cfg: dict) -> str:
     """קישורים לתחתית דף הביו, כשהדפים פעילים."""
     if not legal_settings(bio_cfg)["enabled"]:
         return ""
-    return ('<br><a href="privacy.html">פרטיות</a> · <a href="terms.html">תנאי שימוש</a> · '
-            '<a href="privacy-en.html">Privacy</a> · <a href="terms-en.html">Terms</a>')
+    up = "../" * int(bio_cfg.get("_depth") or 0)   # דף של מוצר בתת-תיקייה
+    return (f'<br><a href="{up}privacy.html">פרטיות</a> · <a href="{up}terms.html">תנאי שימוש</a> · '
+            f'<a href="{up}privacy-en.html">Privacy</a> · <a href="{up}terms-en.html">Terms</a>')

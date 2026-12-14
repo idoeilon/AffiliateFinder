@@ -46,6 +46,15 @@ content:
   word_captions: true
   # קריינות: איזה פרופיל קול מ-voice.profiles משמש את החשבון הזה
   voice_profile: noa_he
+  # ביצועי רינדור על ה-Pi: זמן כל שלב נכתב ללוג ומוצג ב-/status.
+  # render_preset / render_threads / prerender_enabled / render_alerts_enabled ב-add-on דורסים.
+  render:
+    preset: veryfast         # libx264: ultrafast (מהיר, קובץ גדול) ... medium (איטי, קובץ קטן)
+    threads: 0               # 0 = ברירת המחדל של ffmpeg. ב-Pi 4 אפשר לנסות 3 כדי להשאיר ליבה ל-HA
+    prerender: false         # טיוטות נשלחות בלי ריל, והריל מרונדר בלילה אחרי ✅ (או לפני הפרסום)
+    window: "02:00-05:00"    # חלון הרינדור מראש
+    alerts: false            # התראה בטלגרם על רינדור שנכשל או שלקח יותר מ-alert_minutes
+    alert_minutes: 10
   # עורך שיווקי: ציון 1-10 לכל טיוטה (hook, בהירות, עצירת גלילה, כללי נועה) עם נימוק קצר.
   # מתחת ל-min_score - שכתוב אחד ובדיקה חוזרת (נשארת הגרסה הטובה). הציון מוצג בטלגרם.
   editor:
@@ -136,7 +145,10 @@ accounts:
 tiktok:
   enabled: false
   manual: false
-  privacy_level: SELF_ONLY
+  privacy_level: SELF_ONLY  # בלי interactive בלבד. עם interactive בוחרים בטלגרם לכל סרטון
+  # interactive: לפני כל פרסום נשלחת לטלגרם הודעת הגדרות לפי creator_info: שם החשבון, פרטיות (בלי
+  # ברירת מחדל), תגובות/דואט/סטיץ' (כבויים), תוכן ממותג ושורת ההסכמה. נדרש ל-audit. tiktok_interactive דורס
+  interactive: false
   is_aigc: true            # תווית AI-generated (נועה היא דמות AI)
   brand_content: true      # Branded content (קישורי שותפים). TikTok לא מאפשרת אותו בפרסום פרטי
   hashtags_max: 5
@@ -152,6 +164,27 @@ learning:
   max_weight: 1.5
   explore: 0.2
   weekly_day: 6           # 0=שני ... 6=ראשון
+
+# נועה לומדת מעצמה: הטיוטות שקיבלו את הביצועים הכי טובים (צפיות ומעורבות מהאנליסט, ועוד נקודה
+# לכל הזמנה לפי sub ID) נשמרות כספריית דוגמאות. הקופירייטר מקבל 2-3 דוגמאות (few-shot),
+# והעורך מקבל דוגמאות טובות וחלשות לכיול. פעיל רק מ-min_posts פוסטים עם נתונים.
+# כבוי כברירת מחדל. self_learning_enabled ב-add-on דורס (או /enable self_learning)
+self_learning:
+  enabled: false
+  min_posts: 10
+  pool: 5                  # כמה טובות וכמה חלשות נשמרות בספרייה
+  shots: 3                 # דוגמאות לקופירייטר
+  editor_good: 2
+  editor_weak: 2
+
+# לוח עונתי ישראלי (seasons.yaml): אירוע קרוב (פסח, חזרה ללימודים, קיץ...) מעלה משקל לקטגוריות
+# בבחירת התוכן, מוסיף מילות חיפוש לאיתור, ונותן לנועה הקשר לכתיבה. התאריכים העבריים מחושבים בקוד.
+# כבוי כברירת מחדל. seasonal_enabled ב-add-on דורס (או /enable seasonal בטלגרם)
+seasonal:
+  enabled: false
+  file: seasons.yaml
+  max_weight: 2.0          # תקרה למשקל עונתי לקטגוריה (כמה אירועים חופפים מוכפלים)
+  max_keywords: 3          # ביטויי חיפוש עונתיים לכל קטגוריה לכל היותר
 
 # מפקח: התראות בטלגרם על תקלות (אותה התראה פעם ב-repeat_hours) וגיבוי יומי של ה-DB.
 # רץ ב-thread נפרד, גם כש-content_enabled כבוי (אז בלי בדיקת הטיוטות). ההתראות: אין טיוטות עד drafts_deadline,
@@ -215,6 +248,14 @@ bio:
   title: נועה מהמטבח
   subtitle: Shopping time · המציאות האחרונות לבית ולמטבח
   logo_url: ""             # ריק = לוגו טקסט
+  # שיפורים (כבוי כברירת מחדל, bio_extras_enabled ב-add-on): סינון לפי נישה (CSS בלבד, בלי JavaScript),
+  # תגי Open Graph לשיתוף, ודף סטטי לכל מוצר ב-p/ (לשיתוף בוואטסאפ). בלי מעקב ובלי cookies.
+  extras: false
+  site_url: ""             # https://<user>.github.io/<repo>/ - ל-og:url ולכפתור השיתוף. bio_site_url דורס
+  niche_labels: {kitchen: "🍳 מטבח", home: "🏠 בית"}
+  # כפתור "הצטרפו לערוץ" (placeholder לערוץ טלגרם / וואטסאפ עתידי). ריק = מוסתר. bio_join_url דורס
+  join_url: ""
+  join_label: "📣 הצטרפו לערוץ"
   legal:
     # מדיניות פרטיות ותנאי שימוש (עברית + אנגלית), נדחפים יחד עם דף הביו:
     # privacy.html, privacy-en.html, terms.html, terms-en.html. Meta ו-TikTok דורשות את הכתובות האלה.

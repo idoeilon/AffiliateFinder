@@ -39,9 +39,18 @@ BIO_DEFAULTS = {
     "subtitle": "Shopping time · המציאות האחרונות לבית ולמטבח",
     "logo_url": "",              # ריק = לוגו טקסט
     "commit_message": "עדכון דף הלינק בביו",
+    # שיפורים (bio_extras_enabled, כבוי כברירת מחדל): סינון לפי נישה, תגי Open Graph ודף לכל מוצר
+    "extras": False,
+    "site_url": "",              # הכתובת הציבורית של הדף (https://user.github.io/repo/) - ל-og:url ולשיתוף
+    "niche_labels": {"kitchen": "🍳 מטבח", "home": "🏠 בית"},
+    "products_dir": "p",         # תיקיית הדפים של המוצרים
+    # כפתור "הצטרפו לערוץ": placeholder לערוץ טלגרם / וואטסאפ עתידי. ריק = מוסתר
+    "join_url": "",
+    "join_label": "📣 הצטרפו לערוץ",
 }
 LAST_HASH_KEY = "bio_page_hash"
 LEGAL_HASH_PREFIX = "bio_legal_hash:"
+PRODUCT_HASH_PREFIX = "bio_product_hash:"
 _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
@@ -53,10 +62,13 @@ def bio_settings(config: dict, options: dict | None = None) -> dict:
     """bio מ-settings.yaml; options של ה-add-on (bio_enabled / bio_repo / bio_branch) דורסים."""
     result = {**BIO_DEFAULTS, **(config.get("bio") or {})}
     options = options or {}
-    for key in ("enabled", "repo", "branch"):
+    for key in ("enabled", "repo", "branch", "site_url", "join_url"):
         if options.get(f"bio_{key}") not in (None, ""):
             result[key] = options[f"bio_{key}"]
+    if options.get("bio_extras_enabled") is not None:
+        result["extras"] = bool(options["bio_extras_enabled"])
     result["enabled"] = bool(result["enabled"])
+    result["extras"] = bool(result["extras"])
     # דפים משפטיים: options של ה-add-on (legal_*) דורסים את bio.legal מ-settings.yaml
     legal = dict(result.get("legal") or {})
     if options.get("legal_enabled") is not None:
@@ -95,7 +107,8 @@ def published_items(db_path: Path, limit: int = 30) -> list[dict]:
         from src.delivery.approval_bot import display_name
         items.append({"name": display_name(row), "price_ils": row.get("price_ils"),
                       "image": data.get("image_url") or "", "link": link,
-                      "source": row["source"], "published_at": row.get("published_at") or ""})
+                      "source": row["source"], "published_at": row.get("published_at") or "",
+                      "product_id": row["product_id"], "category": data.get("category", "")})
         if len(items) >= limit:
             break
     return items
@@ -142,37 +155,167 @@ def footer_links(cfg: dict) -> str:
     return links(cfg)
 
 
-def build_html(items: list[dict], cfg: dict, now: datetime | None = None) -> str:
-    """הדף המלא. כל טקסט עובר escape; לינקים עם rel="sponsored nofollow"."""
+EXTRA_CSS = """
+.join{display:inline-block;margin-top:12px;background:#2b1d16;color:#fff;text-decoration:none;font-weight:700;
+font-size:15px;padding:9px 18px;border-radius:999px}
+.filter{position:absolute;opacity:0;pointer-events:none}
+.chips{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-bottom:16px}
+.chips label{background:#fff;border-radius:999px;padding:7px 16px;font-weight:700;font-size:15px;cursor:pointer;
+box-shadow:0 2px 8px rgba(80,40,20,.08)}
+.card a.open{color:inherit;text-decoration:none;display:block}
+.page{background:#fff;border-radius:22px;overflow:hidden;box-shadow:0 3px 12px rgba(80,40,20,.10)}
+.page img{width:100%;aspect-ratio:1/1;object-fit:cover;background:#f3e6dc;display:block}
+.page .info{padding:16px;gap:10px}
+.page .name{font-size:22px}.page .price{font-size:26px}
+.back,.share{display:block;text-align:center;margin-top:14px;color:#7a5a4a;font-weight:700;text-decoration:none}
+.share{background:#25d366;color:#fff;border-radius:12px;padding:10px 8px}
+""".strip()
+
+_SLUG = re.compile(r"[^A-Za-z0-9_-]+")
+
+
+def product_slug(item: dict) -> str:
+    return _SLUG.sub("-", f"{item.get('source', '')}-{item.get('product_id', '')}").strip("-") or "item"
+
+
+def _niche_of(item: dict, niches: dict | None) -> str:
+    return (niches or {}).get(item.get("category", ""), "")
+
+
+def _og_tags(title: str, description: str, image: str, url: str) -> str:
+    """תגי Open Graph לשיתוף (וואטסאפ, פייסבוק, טלגרם). בלי סקריפטים ובלי מעקב."""
     esc = html.escape
+    tags = [("og:type", "website"), ("og:locale", "he_IL"), ("og:title", title),
+            ("og:description", description), ("og:image", image), ("og:url", url)]
+    out = "".join(f'<meta property="{k}" content="{esc(v)}">\n' for k, v in tags if v)
+    return out + '<meta name="twitter:card" content="summary_large_image">\n'
+
+
+def _join_button(cfg: dict) -> str:
+    url = str(cfg.get("join_url") or "").strip()
+    if not url.startswith("https://"):
+        return ""
+    label = html.escape(str(cfg.get("join_label") or BIO_DEFAULTS["join_label"]))
+    return f'<a class="join" href="{html.escape(url)}" target="_blank" rel="noopener">{label}</a>'
+
+
+def _page_url(cfg: dict, path: str = "") -> str:
+    base = str(cfg.get("site_url") or "").strip()
+    if not base.startswith("https://"):
+        return ""
+    return base.rstrip("/") + "/" + path.lstrip("/")
+
+
+def _disclosure(items: list[dict]) -> str:
+    return (f"#פרסומת · הקישורים בדף הם קישורי שותפים ({html.escape(_store_names(items))}): "
+            "על קנייה דרכם אנחנו עשויים לקבל עמלה, בלי עלות נוספת לכם. "
+            "המחירים בש\"ח משוערים ועשויים להשתנות. נועה היא דמות AI.")
+
+
+def _filter(items: list[dict], cfg: dict, niches: dict | None) -> tuple[str, str]:
+    """סינון לפי נישה ב-CSS בלבד (radio + :checked), בלי JavaScript. (HTML, CSS). ריק = נישה אחת."""
+    present = []
+    for item in items:
+        niche = _niche_of(item, niches)
+        if niche and niche not in present:
+            present.append(niche)
+    if len(present) < 2:
+        return "", ""
+    labels = {**BIO_DEFAULTS["niche_labels"], **(cfg.get("niche_labels") or {})}
+    esc = html.escape
+    radios = '<input class="filter" type="radio" name="niche" id="f-all" checked>' + "".join(
+        f'<input class="filter" type="radio" name="niche" id="f-{esc(n)}">' for n in present)
+    chips = '<nav class="chips"><label for="f-all">הכול</label>' + "".join(
+        f'<label for="f-{esc(n)}">{esc(str(labels.get(n, n)))}</label>' for n in present) + "</nav>"
+    css = "".join(f"#f-{n}:checked~main .card:not(.n-{n}){{display:none}}"
+                  f"#f-{n}:checked~.chips label[for=f-{n}]{{background:#ff7a45;color:#fff}}" for n in present)
+    css += "#f-all:checked~.chips label[for=f-all]{background:#ff7a45;color:#fff}"
+    return radios + chips, css
+
+
+def build_html(items: list[dict], cfg: dict, now: datetime | None = None, niches: dict | None = None) -> str:
+    """הדף המלא. כל טקסט עובר escape; לינקים עם rel="sponsored nofollow".
+    extras = סינון לפי נישה, Open Graph וקישור לדף של כל מוצר. כבוי = הדף כמו קודם."""
+    esc = html.escape
+    extras = bool(cfg.get("extras"))
     title = esc(str(cfg.get("title") or BIO_DEFAULTS["title"]))
     subtitle = esc(str(cfg.get("subtitle") or ""))
     logo = (f'<img src="{esc(cfg["logo_url"])}" alt="{title}">' if cfg.get("logo_url") else "🛍️")
+    products_dir = str(cfg.get("products_dir") or BIO_DEFAULTS["products_dir"]).strip("/")
     cards = []
     for item in items:
         image = (f'<img src="{esc(item["image"])}" alt="{esc(item["name"])}" loading="lazy">'
                  if item.get("image") else '<img alt="">')
         price = f'<div class="price">₪{esc(str(item["price_ils"]))}</div>' if item.get("price_ils") else ""
+        name = f'<div class="name">{esc(item["name"])}</div>'
+        css_class = "card"
+        if extras:
+            image = image.replace(' loading="lazy">', ' loading="lazy" decoding="async">')
+            page = f"{products_dir}/{product_slug(item)}.html"
+            image = f'<a class="open" href="{esc(page)}">{image}</a>'
+            name = f'<a class="open" href="{esc(page)}">{name}</a>'
+            niche = _niche_of(item, niches)
+            css_class += f" n-{esc(niche)}" if niche else ""
         cards.append(
-            f'<article class="card">{image}<div class="info">'
-            f'<div class="name">{esc(item["name"])}</div>{price}'
+            f'<article class="{css_class}">{image}<div class="info">'
+            f'{name}{price}'
             f'<a class="buy" href="{esc(item["link"])}" target="_blank" '
             f'rel="sponsored nofollow noopener">לקנייה</a></div></article>')
     body = f'<main class="grid">{"".join(cards)}</main>' if cards else \
         '<p class="empty">המציאות הראשונות בדרך 🙂</p>'
+    filter_html, filter_css = _filter(items, cfg, niches) if extras and cards else ("", "")
+    join = _join_button(cfg)
+    css = CSS + ("\n" + EXTRA_CSS + filter_css if extras or join else "")
+    head_extra = ""
+    if extras:
+        image = (items[0].get("image") if items else "") or str(cfg.get("logo_url") or "")
+        head_extra = _og_tags(f"{cfg.get('title') or BIO_DEFAULTS['title']}", str(cfg.get("subtitle") or ""),
+                              image, _page_url(cfg))
     updated = f" · עודכן {now.strftime('%d.%m.%Y')}" if now else ""
-    disclosure = (f"#פרסומת · הקישורים בדף הם קישורי שותפים ({esc(_store_names(items))}): "
-                  "על קנייה דרכם אנחנו עשויים לקבל עמלה, בלי עלות נוספת לכם. "
-                  "המחירים בש\"ח משוערים ועשויים להשתנות. נועה היא דמות AI.")
     return (
         '<!DOCTYPE html>\n<html lang="he" dir="rtl">\n<head>\n<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         f'<title>{title} · הלינק בביו</title>\n'
         '<meta name="robots" content="noindex">\n'
-        f'<style>{CSS}</style>\n</head>\n<body>\n<div class="wrap">\n'
+        f'{head_extra}<style>{css}</style>\n</head>\n<body>\n<div class="wrap">\n'
         f'<header><div class="logo">{logo}</div><h1>{title}</h1>'
-        f'<p class="sub">{subtitle}</p></header>\n{body}\n'
-        f'<footer>{disclosure}{updated}{footer_links(cfg)}</footer>\n</div>\n</body>\n</html>\n')
+        f'<p class="sub">{subtitle}</p>{join}</header>\n{filter_html}{body}\n'
+        f'<footer>{_disclosure(items)}{updated}{footer_links(cfg)}</footer>\n</div>\n</body>\n</html>\n')
+
+
+def build_product_html(item: dict, cfg: dict, index_name: str = "index.html") -> str:
+    """דף לכל מוצר (לשיתוף בוואטסאפ): תמונה גדולה, שם, מחיר, כפתור קנייה, גילוי נאות ו-Open Graph.
+    שיתוף = קישור wa.me עם כתובת הדף (רק כשיש site_url). בלי סקריפטים ובלי cookies."""
+    esc = html.escape
+    title = str(cfg.get("title") or BIO_DEFAULTS["title"])
+    products_dir = str(cfg.get("products_dir") or BIO_DEFAULTS["products_dir"]).strip("/")
+    path = f"{products_dir}/{product_slug(item)}.html"
+    url = _page_url(cfg, path)
+    price = f"₪{item['price_ils']}" if item.get("price_ils") else ""
+    description = " · ".join(x for x in (price, title) if x)
+    image = (f'<img src="{esc(item["image"])}" alt="{esc(item["name"])}" decoding="async">'
+             if item.get("image") else "")
+    share = ""
+    if url:
+        from urllib.parse import quote
+        text = quote(f"{item['name']} {price}\n{url}".strip())
+        share = (f'<a class="share" href="https://wa.me/?text={text}" target="_blank" rel="noopener">'
+                 "💬 לשתף בוואטסאפ</a>")
+    back = "../" * (path.count("/")) + index_name.rsplit("/", 1)[-1]
+    return (
+        '<!DOCTYPE html>\n<html lang="he" dir="rtl">\n<head>\n<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        f'<title>{esc(item["name"])} · {esc(title)}</title>\n'
+        '<meta name="robots" content="noindex">\n'
+        f'{_og_tags(item["name"], description, item.get("image") or "", url)}'
+        f'<style>{CSS}\n{EXTRA_CSS}</style>\n</head>\n<body>\n<div class="wrap">\n'
+        f'<article class="page">{image}<div class="info">'
+        f'<div class="name">{esc(item["name"])}</div>'
+        + (f'<div class="price">{esc(price)}</div>' if price else "")
+        + f'<a class="buy" href="{esc(item["link"])}" target="_blank" rel="sponsored nofollow noopener">לקנייה</a>'
+        f'</div></article>\n{share}<a class="back" href="{esc(back)}">← לכל המציאות של {esc(title)}</a>\n'
+        f'<footer>{_disclosure([item])}{footer_links({**cfg, "_depth": path.count("/")})}</footer>\n'
+        '</div>\n</body>\n</html>\n')
 
 
 # ---------- GitHub ----------
@@ -237,7 +380,8 @@ def get_token(options: dict | None = None) -> str:
 
 
 def update_bio_page(db_path: Path, cfg: dict, token: str, now: datetime | None = None,
-                    session=None, output_dir: Path | None = None, retention_days: int = 90) -> str:
+                    session=None, output_dir: Path | None = None, retention_days: int = 90,
+                    niches: dict | None = None) -> str:
     """בונה את הדף מהטיוטות שפורסמו ודוחף אותו, ואיתו את הדפים המשפטיים (אם פעילים).
     מחזיר "pushed" / "unchanged" / "disabled".
 
@@ -253,12 +397,18 @@ def update_bio_page(db_path: Path, cfg: dict, token: str, now: datetime | None =
     index_path = str(cfg.get("path") or "index.html")
     folder = index_path.rsplit("/", 1)[0] + "/" if "/" in index_path else ""
     # ה-hash של הדף הראשי בלי שורת "עודכן" - אחרת הדף "משתנה" כל יום בלי מוצר חדש
-    files = [(index_path, build_html(items, cfg, now), build_html(items, cfg), LAST_HASH_KEY)]
+    files = [(index_path, build_html(items, cfg, now, niches), build_html(items, cfg, niches=niches), LAST_HASH_KEY)]
+    if cfg.get("extras"):   # דף לכל מוצר (לשיתוף)
+        products_dir = str(cfg.get("products_dir") or BIO_DEFAULTS["products_dir"]).strip("/")
+        for item in items:
+            page = build_product_html(item, cfg, index_path)
+            files.append((f"{folder}{products_dir}/{product_slug(item)}.html", page, page,
+                          f"{PRODUCT_HASH_PREFIX}{product_slug(item)}"))
     for name, page in build_pages(cfg, retention_days).items():
         files.append((folder + name, page, page, f"{LEGAL_HASH_PREFIX}{name}"))
     if output_dir:
         for path, page, _, _ in files:
-            local = output_dir / "bio" / path.rsplit("/", 1)[-1]
+            local = output_dir / "bio" / (path[len(folder):] if folder and path.startswith(folder) else path)
             local.parent.mkdir(parents=True, exist_ok=True)
             local.write_text(page, encoding="utf-8")
     publisher = None

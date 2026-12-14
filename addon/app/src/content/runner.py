@@ -7,6 +7,7 @@ import html
 import json
 import logging
 import random
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -73,6 +74,45 @@ def learning_for(config: dict, db_path: Path, rng: random.Random | None = None) 
     return {"selection": selection, "hook_hint": hook_hint(db_path, cfg, rng)}
 
 
+def season_for(config: dict, now: datetime):
+    """הלוח העונתי של היום (ריק כשכבוי). כשל בקובץ = בלי עונה, לא מפיל את התוכן."""
+    from src.content.seasonal import Season, current_season
+    from src.core.settings import load_ha_options
+    try:
+        return current_season(config, now.date(), load_ha_options())
+    except Exception as exc:
+        log.warning("לוח עונתי: %s - ממשיכים בלי", exc)
+        return Season()
+
+
+def self_learning_for(config: dict, db_path: Path, now: datetime) -> dict | None:
+    """ספריית הדוגמאות (נועה לומדת מעצמה): נבנית מחדש לפני הכתיבה. None = כבוי / אין מספיק נתונים."""
+    from src.content import examples
+    from src.core.settings import load_ha_options
+    cfg = examples.settings(config, load_ha_options())
+    if not cfg["enabled"]:
+        return None
+    try:
+        posts = examples.refresh_library(db_path, cfg, now)
+    except Exception as exc:
+        log.warning("ספריית דוגמאות: %s - ממשיכים בלי", exc)
+        return None
+    if not posts:
+        log.info("ספריית דוגמאות: עוד אין %s פוסטים עם נתונים - בלי דוגמאות", cfg["min_posts"])
+        return None
+    return cfg
+
+
+def with_examples(cfg: dict, examples_cfg: dict | None, db_path: Path, product: Product) -> dict:
+    """הגדרות הכתיבה למוצר: + few-shot לקופירייטר ודוגמאות כיול לעורך (אם הספרייה פעילה)."""
+    if not examples_cfg:
+        return cfg
+    from src.content import examples
+    shots = examples.writer_examples(db_path, product.category, examples_cfg)
+    extra = "\n\n".join(x for x in (cfg.get("extra_context", ""), shots) if x)
+    return {**cfg, "extra_context": extra, "editor_examples": examples.editor_examples(db_path, examples_cfg)}
+
+
 def _phrases_in(draft: Draft, phrases: list[str]) -> list[str]:
     text = " ".join([draft.facebook_post, draft.instagram_caption, draft.reel_caption,
                      draft.reel_script])
@@ -91,12 +131,14 @@ def synthesize_voices(drafts: list[Draft], voice, cfg: dict, output_dir: Path, n
         if not draft.voiceover:
             continue
         out = folder / f"{now.strftime('%Y%m%d_%H%M%S')}_{draft.product.id}.mp3"
+        started = time.monotonic()
         try:
             result = voice.synthesize(draft.voiceover, out)
             result.save_words()
             from src.finance.ledger import track_elevenlabs
             track_elevenlabs(result.characters, draft.product.id)
             draft.voice_path, draft.voice_seconds = str(result.audio_path), result.duration
+            draft.render_timings = {"voice": round(time.monotonic() - started, 1)}
         except (VoiceError, OSError) as exc:
             log.warning("הקריינות נכשלה ל-%s: %s", draft.product.id, exc)
             draft.warnings.append(f"הקריינות נכשלה, הריל בלי קול: {exc}")
@@ -119,12 +161,14 @@ def intro_for(draft: Draft, avatar, words: list, voice: Path | None, workdir: Pa
     return {"intro": clip, "intro_seconds": seconds, "crossfade": float(avatar.cfg["crossfade"])}
 
 
-def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetime, avatar=None) -> None:
+def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetime, avatar=None,
+                  rcfg: dict | None = None, db_path: Path | None = None, alert=None) -> None:
     """מרנדר ריל לכל טיוטה. כשל ברינדור לא מפיל את התוכן: הטיוטה נשלחת בלי סרטון.
 
-    avatar = FalAvatar (פתיחה עם נועה) או None.
+    avatar = FalAvatar (פתיחה עם נועה) או None. rcfg = הגדרות הרינדור (src/content/render.py):
+    preset / threads, ומדידה + התראה (alert(text)) על רינדור שנכשל או איטי.
     """
-    from src.content.video import VideoError, cleanup_videos, pick_music, render_reel
+    from src.content.video import cleanup_videos, pick_music
 
     folder = output_dir / "content" / "videos"
     removed = cleanup_videos(folder, int(cfg["video_keep_days"]))
@@ -134,25 +178,47 @@ def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetim
     if not tracks:
         log.info("אין שירים ב-%s - הריל ייצא בלי אודיו", cfg.get("music_dir"))
     for i, draft in enumerate(drafts):
-        out = folder / f"{now.strftime('%Y%m%d_%H%M%S')}_{draft.product.id}.mp4"
-        track = tracks[i] if tracks else None
-        # כל ריל מתחיל מנקודה אחרת בקטע של 45 שניות (הריל עד 20 שניות)
-        offset = float(((now.toordinal() + i) * 7) % 20)
-        try:
-            voice = Path(draft.voice_path) if draft.voice_path else None
-            from src.voice.base import load_words
-            words = load_words(voice) if voice else []
-            intro = intro_for(draft, avatar, words, voice, output_dir / "content" / "avatar")
-            draft.video_path = str(render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"],
-                                               music=track, music_offset=offset, voice=voice,
-                                               voice_seconds=draft.voice_seconds, words=words,
-                                               captions=bool(cfg.get("word_captions", True)),
-                                               **intro))
-            draft.music_track = track.name if track else ""
-            if track:
-                log.info("ריל %s: מוזיקה %s מ-%gs", draft.product.id, track.name, offset)
-        except (VideoError, OSError) as exc:
-            log.warning("רינדור הריל נכשל ל-%s: %s", draft.product.id, exc)
+        render_one(draft, cfg, output_dir, now, avatar, tracks[i] if tracks else None,
+                   float(((now.toordinal() + i) * 7) % 20), rcfg, db_path, alert)
+
+
+def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=None, track=None,
+               offset: float = 0.0, rcfg: dict | None = None, db_path: Path | None = None,
+               alert=None) -> str:
+    """ריל לטיוטה אחת, עם מדידת זמנים. מחזיר את הנתיב ("" בכשל).
+
+    offset = מאיזו שנייה בשיר (כל ריל מתחיל מנקודה אחרת בקטע של 45 שניות)."""
+    import time
+
+    from src.content.render import RENDER_DEFAULTS, check_render, record_timings
+    from src.content.video import VideoError, render_reel
+    rcfg = {**RENDER_DEFAULTS, **(rcfg or {})}
+    out = output_dir / "content" / "videos" / f"{now.strftime('%Y%m%d_%H%M%S')}_{draft.product.id}.mp4"
+    timings = dict(getattr(draft, "render_timings", None) or {})
+    error = ""
+    try:
+        voice = Path(draft.voice_path) if draft.voice_path and Path(draft.voice_path).exists() else None
+        from src.voice.base import load_words
+        words = load_words(voice) if voice else []
+        started = time.monotonic()
+        intro = intro_for(draft, avatar, words, voice, output_dir / "content" / "avatar")
+        if avatar and voice:
+            timings["avatar"] = round(time.monotonic() - started, 1)
+        draft.video_path = str(render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"],
+                                           preset=rcfg["preset"], threads=int(rcfg["threads"]),
+                                           music=track, music_offset=offset, voice=voice,
+                                           voice_seconds=draft.voice_seconds, words=words,
+                                           captions=bool(cfg.get("word_captions", True)),
+                                           timings=timings, **intro))
+        draft.music_track = track.name if track else ""
+        if track:
+            log.info("ריל %s: מוזיקה %s מ-%gs", draft.product.id, track.name, offset)
+        record_timings(db_path, draft.product.id, timings, now)
+    except (VideoError, OSError) as exc:
+        error = str(exc)[:500] or type(exc).__name__
+        log.warning("רינדור הריל נכשל ל-%s: %s", draft.product.id, exc)
+    check_render(timings, error, draft.product.id, rcfg, alert, db_path, now)
+    return draft.video_path if not error else ""
 
 
 def _build_voice(config: dict, credentials: dict, profile: str):
@@ -199,8 +265,9 @@ def print_drafts(drafts: list[Draft]) -> None:
     print("=" * 70)
 
 
-def auto_blockers(draft: Draft, settings: dict, paused: bool) -> list[str]:
-    """למה הטיוטה לא תתפרסם לבד במצב auto (ריק = תתפרסם)."""
+def auto_blockers(draft: Draft, settings: dict, paused: bool, video_later: bool = False) -> list[str]:
+    """למה הטיוטה לא תתפרסם לבד במצב auto (ריק = תתפרסם).
+    video_later = רינדור מראש: הריל ייווצר בלילה / לפני הפרסום, ולכן חסרון שלו לא חוסם."""
     reasons = []
     if paused:
         reasons.append("הפרסום מושהה (/resume)")
@@ -211,13 +278,13 @@ def auto_blockers(draft: Draft, settings: dict, paused: bool) -> list[str]:
         reasons.append("אין ציון עורך")
     elif draft.editor_score < min_score:
         reasons.append(f"ציון עורך {draft.editor_score}/10 (צריך {min_score})")
-    if not draft.video_path:
+    if not draft.video_path and not video_later:
         reasons.append("אין ריל")
     return reasons
 
 
 def send_approval(sender, db_path: Path, draft: Draft, index: int, total: int,
-                  now: datetime, config: dict) -> None:
+                  now: datetime, config: dict, video_later: bool = False) -> None:
     """רושם את הטיוטה בטבלת drafts ושולח הודעה.
 
     approve: ✅ פרסם / ❌ דלג. auto: טיוטה שעברה את כל בדיקות הכללים וקיבלה ציון
@@ -234,7 +301,7 @@ def send_approval(sender, db_path: Path, draft: Draft, index: int, total: int,
         draft_id = queue.add_draft(db_path, draft, created)
         text = buttons = None
         if settings["mode"] == "auto":
-            blockers = auto_blockers(draft, settings, get_state(db_path, PAUSED_KEY) == "1")
+            blockers = auto_blockers(draft, settings, get_state(db_path, PAUSED_KEY) == "1", video_later)
             slot = None if blockers else queue.auto_queue(
                 db_path, draft_id, created, settings["slots"], float(settings["reminder_minutes"]))
             if slot:
@@ -308,14 +375,22 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
     now = now or datetime.now()
 
     learning = learning_for(config, db_path)
+    season = season_for(config, now)
     if requested:
         chosen = list(products)
     else:
         exclude = recently_posted(db_path, int(cfg["cooldown_days"]), now)
+        selection = dict(learning["selection"])
+        if season.weights:  # לוח עונתי: כפול משקלי הלמידה (כבוי = בלי שינוי)
+            from src.content.seasonal import combine_weights
+            selection["weights"] = combine_weights(selection.get("weights") or {}, season.weights)
         chosen = select_for_content(products, int(cfg["posts_per_day"]), exclude,
-                                    **niche_rotation(config, now), **learning["selection"])
+                                    **niche_rotation(config, now), **selection)
     if learning["hook_hint"]:
         cfg = {**cfg, "hook_hint": learning["hook_hint"]}
+    if season.events:
+        cfg = {**cfg, "extra_context": season.context()}
+    examples_cfg = self_learning_for(config, db_path, now)
     if not chosen:
         log.warning("אין מוצרים זמינים לתוכן (כולם פורסמו ב-%s הימים האחרונים?)", cfg["cooldown_days"])
         return []
@@ -345,9 +420,10 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
     chosen, sub_ids = tag_links(chosen, now, link_tagger)
     for product, structure in zip(chosen, structures):
         try:
-            draft = write_draft(client, product, rate, system_prompt, cfg, structure, used_today)
+            product_cfg = with_examples(cfg, examples_cfg, db_path, product)
+            draft = write_draft(client, product, rate, system_prompt, product_cfg, structure, used_today)
             if editor_cfg["enabled"]:  # ציון, ומתחת לסף - שכתוב אחד ובדיקה חוזרת
-                draft = editor.edit(client, draft, rate, system_prompt, cfg, structure, used_today,
+                draft = editor.edit(client, draft, rate, system_prompt, product_cfg, structure, used_today,
                                     editor_prompt)
             draft.sub_id = sub_ids.get((product.source, product.id), "")
             drafts.append(draft)
@@ -356,25 +432,37 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
             log.exception("כתיבת טיוטה נכשלה ל-%s", product.id)
             failures.append(f"{product.id}: {exc}")
 
+    from src.content.render import render_settings
+    from src.core.settings import load_ha_options
+    rcfg = render_settings(config, load_ha_options())
+    if send:
+        sender = sender or TelegramSender(credentials.get("telegram_bot_token", ""),
+                                          credentials.get("telegram_chat_id", ""))
+    prerender = False
     if drafts and cfg["video_enabled"]:
         voice = voice or _build_voice(config, credentials, cfg["voice_profile"])
         if voice:
             synthesize_voices(drafts, voice, cfg, output_dir, now)
-        from src.avatar.fal import build_avatar
-        from src.core.settings import load_ha_options
-        avatar = build_avatar(config, credentials, output_dir / "content" / "avatar", load_ha_options())
-        render_videos(drafts, cfg, output_dir, now, avatar)
+        if rcfg["prerender"]:
+            # רינדור מראש: הריל ירונדר בלילה לטיוטות שאושרו (או רגע לפני הפרסום)
+            prerender = True
+            log.info("רינדור מראש פעיל: %d טיוטות נשלחות בלי ריל", len(drafts))
+        else:
+            from src.avatar.fal import build_avatar
+            avatar = build_avatar(config, credentials, output_dir / "content" / "avatar", load_ha_options())
+            render_videos(drafts, cfg, output_dir, now, avatar, rcfg, db_path,
+                          sender.send_text if send else None)
 
     if drafts:
         path = save_drafts(drafts, output_dir, now, rate, rate_source)
         log.info("נשמרו %d טיוטות: %s", len(drafts), path)
 
     if send:
-        sender = sender or TelegramSender(credentials.get("telegram_bot_token", ""),
-                                          credentials.get("telegram_chat_id", ""))
         title = ("🔗 <b>טיוטה למוצר שביקשת</b>" if requested
                  else f"🍳 <b>{len(drafts)} טיוטות של נועה להיום</b>")
-        sender.send_text(f"{title}\nשער דולר: {rate:.3f} ({html.escape(rate_source)})")
+        note = (f"\n🎬 הריל ירונדר מראש בלילה ({html.escape(str(rcfg['window']))}) אחרי ✅, או לפני הפרסום"
+                if prerender else "")
+        sender.send_text(f"{title}\nשער דולר: {rate:.3f} ({html.escape(rate_source)}){note}")
         for i, draft in enumerate(drafts, start=1):
             try:
                 sender.send_draft(draft, i, len(drafts))
@@ -385,7 +473,7 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
                 continue
             # נרשם מיד אחרי השליחה, כדי שכשל באמצע לא ימחק את מה שכבר נשלח
             record_posts(db_path, [draft.product], now)
-            send_approval(sender, db_path, draft, i, len(drafts), now, config)
+            send_approval(sender, db_path, draft, i, len(drafts), now, config, video_later=prerender)
         if failures:
             sender.send_text("❌ <b>טיוטות שנכשלו:</b>\n" + html.escape("\n".join(failures)[:3000]))
             from src.core.events import record_event

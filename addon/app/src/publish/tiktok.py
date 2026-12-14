@@ -42,6 +42,7 @@ DEFAULTS = {
     "disable_stitch": False,
     "hashtags_max": 5,
     "extra_hashtags": [],
+    "interactive": False,        # בחירת פרטיות ואפשרויות בטלגרם לפני כל פרסום (נדרש ל-audit)
     "status_checks": 10,
     "status_wait": 6,
 }
@@ -92,9 +93,10 @@ class TokenStore:
 
 
 def tiktok_settings(config: dict, options: dict | None = None) -> dict:
-    """tiktok מ-settings.yaml; tiktok_enabled / tiktok_manual ב-add-on דורסים."""
+    """tiktok מ-settings.yaml; tiktok_enabled / tiktok_manual / tiktok_interactive ב-add-on דורסים."""
     cfg = {**DEFAULTS, **((config or {}).get("tiktok") or {})}
-    for key, option in (("enabled", "tiktok_enabled"), ("manual", "tiktok_manual")):
+    for key, option in (("enabled", "tiktok_enabled"), ("manual", "tiktok_manual"),
+                        ("interactive", "tiktok_interactive")):
         if options and option in options:
             cfg[key] = bool(options[option])
     return cfg
@@ -206,6 +208,25 @@ class TikTokPublisher:
     def creator_info(self) -> dict:
         return self._api("/v2/post/publish/creator_info/query/", {})
 
+    def post_info_choice(self, caption: str, creator: dict, choice: dict) -> dict:
+        """post_info לפי מה שנבחר בטלגרם (tiktok_interactive): פרטיות, תגובות/דואט/סטיץ' ותוכן ממותג.
+        אפשרות שהחשבון חוסם (creator_info) נשארת כבויה."""
+        allowed = creator.get("privacy_level_options") or []
+        privacy = choice.get("privacy") or ""
+        if not privacy:
+            raise TikTokError("לא נבחרה רמת פרטיות")
+        if allowed and privacy not in allowed:
+            raise TikTokError(f"privacy_level {privacy} לא מותר לחשבון (מותר: {allowed})")
+        brand = bool(choice.get("brand"))
+        if brand and privacy == "SELF_ONLY":
+            raise TikTokError("תוכן ממותג לא יכול להיות פרטי (SELF_ONLY)")
+        return {"title": caption, "privacy_level": privacy,
+                "disable_comment": not choice.get("comment") or bool(creator.get("comment_disabled")),
+                "disable_duet": not choice.get("duet") or bool(creator.get("duet_disabled")),
+                "disable_stitch": not choice.get("stitch") or bool(creator.get("stitch_disabled")),
+                "is_aigc": bool(self.cfg["is_aigc"]),
+                "brand_content_toggle": brand, "brand_organic_toggle": False}
+
     def post_info(self, caption: str, creator: dict) -> dict:
         allowed = creator.get("privacy_level_options") or []
         privacy = self.cfg["privacy_level"]
@@ -223,14 +244,19 @@ class TikTokPublisher:
                 "is_aigc": bool(self.cfg["is_aigc"]),
                 "brand_content_toggle": brand, "brand_organic_toggle": False}
 
-    def publish(self, video_path: str | Path, caption: str) -> dict:
+    def publish(self, video_path: str | Path, caption: str, choice: dict | None = None) -> dict:
+        """choice = הבחירות מטלגרם (tiktok_interactive). בלי = לפי settings, כמו קודם."""
         video = Path(video_path)
         if not video.exists():
             raise TikTokError("אין קובץ וידאו לפרסום")
+        creator = self.creator_info()
+        check_duration(video, creator)
         size = video.stat().st_size
         chunk, count = chunk_plan(size)
+        post_info = (self.post_info_choice(caption, creator, choice) if choice is not None
+                     else self.post_info(caption, creator))
         init = self._api("/v2/post/publish/video/init/", {
-            "post_info": self.post_info(caption, self.creator_info()),
+            "post_info": post_info,
             "source_info": {"source": "FILE_UPLOAD", "video_size": size, "chunk_size": chunk,
                             "total_chunk_count": count}})
         publish_id, upload_url = init.get("publish_id"), init.get("upload_url")
@@ -263,6 +289,24 @@ class TikTokPublisher:
                 raise TikTokError(f"TikTok דחתה את הסרטון: {status.get('fail_reason', '')}")
             self.sleep(float(self.cfg["status_wait"]))
         return {"status": "processing", "post_id": ""}
+
+
+def video_seconds(path: str | Path) -> float:
+    """אורך הסרטון לפי ffprobe. 0 = לא ידוע (אין ffprobe / קובץ לא תקין) - לא חוסמים."""
+    import shutil
+    from src.content.video import _probe_duration
+    try:
+        return _probe_duration(shutil.which("ffprobe"), Path(path))
+    except OSError:
+        return 0.0
+
+
+def check_duration(video: str | Path, creator: dict, seconds: float | None = None) -> None:
+    """מגבלת האורך של החשבון (max_video_post_duration_sec מ-creator_info)."""
+    limit = float(creator.get("max_video_post_duration_sec") or 0)
+    seconds = video_seconds(video) if seconds is None else seconds
+    if limit and seconds and seconds > limit:
+        raise TikTokError(f"הסרטון ארוך מהמותר לחשבון: {seconds:.0f} שניות (מקסימום {limit:.0f})")
 
 
 def chunk_plan(size: int) -> tuple[int, int]:

@@ -198,6 +198,10 @@ class ApprovalBot:
         self.control = None
         # הודעה שאינה פקודה (לינק של מוצר) -> פונקציה(טקסט). None = מתעלמים
         self.on_link: Callable[[str], None] | None = None
+        # רינדור מראש: שורה בלי ריל -> שורה עם ריל, רגע לפני הפרסום. None = כבוי
+        self.prepare_video: Callable[[dict], dict] | None = None
+        # שורות נוספות ל-/status (זמני רינדור, לוח עונתי)
+        self.status_lines: Callable[[], list[str]] | None = None
         self.now_fn = now_fn or (lambda: queue.local_now(settings["timezone"]))
         self.offset: int | None = None
 
@@ -221,6 +225,8 @@ class ApprovalBot:
             return
         if action in ("spendok", "spendno"):
             reply = self.handle_spend(int(raw_id), approve=action == "spendok")
+        elif action.startswith("tt"):
+            reply = self.handle_tiktok(action, int(raw_id))
         else:
             reply = self.handle_action(action, int(raw_id))
         self.sender.answer_callback(cq["id"], reply)
@@ -371,6 +377,11 @@ class ApprovalBot:
             lines.append(f"• {slot_text(slot, now)} · {_head(row)}" + (" 🤖" if row.get("auto") else ""))
         if not upcoming:
             lines.append("אין טיוטות בתור")
+        if self.status_lines:
+            try:
+                lines += self.status_lines()
+            except Exception as exc:
+                log.warning("שורות /status נוספות נכשלו: %s", type(exc).__name__)
         return "\n".join(lines)
 
     # ---------- תזכורת לפני פרסום אוטומטי ----------
@@ -436,6 +447,13 @@ class ApprovalBot:
     def publish_one(self, row: dict) -> None:
         """כל פלטפורמה בנפרד: כישלון באחת לא מפיל את השנייה. מה שכבר פורסם - מדלגים."""
         self._edit(row, *publishing_message(row))
+        if self.prepare_video:
+            from src.content.render import needs_video
+            if needs_video(row):
+                try:
+                    row = self.prepare_video(row)
+                except Exception as exc:
+                    log.error("רינדור לפני הפרסום נכשל לטיוטה %d: %s", row["id"], type(exc).__name__)
         data = json.loads(row.get("data") or "{}")
         video = row.get("video_path") or ""
         platforms = self.platforms()
@@ -479,29 +497,101 @@ class ApprovalBot:
                 record_event(self.db_path, "דף ביו", str(exc), at=now)
 
     def publish_tiktok(self, row: dict, data: dict) -> str:
-        """אחרי פרסום ב-Meta: TikTok (אוטומטי או ידני), פעם אחת לכל טיוטה. כשל לא משפיע על Meta."""
-        if not self.tiktok or row.get("tt_status") in ("published", "processing", "manual_sent"):
+        """אחרי פרסום ב-Meta: TikTok (אוטומטי או ידני), פעם אחת לכל טיוטה. כשל לא משפיע על Meta.
+        tiktok_interactive: במקום לפרסם, שולח הודעת הגדרות (פרטיות ואפשרויות) לבחירה בטלגרם."""
+        if not self.tiktok or row.get("tt_status") in ("published", "processing", "manual_sent", "awaiting"):
             return ""
+        if self.tiktok_cfg.get("interactive") and hasattr(self.tiktok, "creator_info"):
+            return self.tiktok_ask(row)
         from src.publish.tiktok import tiktok_caption
-        now = self.now_fn()
         try:
             result = self.tiktok.publish(row.get("video_path") or "", tiktok_caption(data, self.tiktok_cfg))
         except Exception as exc:
-            error = str(exc) or type(exc).__name__
-            log.error("TikTok נכשל לטיוטה %d: %s", row["id"], error)
-            queue.set_tiktok(self.db_path, row["id"], now, "failed", error=error)
-            from src.core.events import record_event
-            record_event(self.db_path, "TikTok", error[:500], at=now)
-            self._notify(f"❌ <b>TikTok נכשל</b> · {_head(row)}\n<code>{html.escape(error[:400])}</code>")
-            return "failed"
+            return self._tiktok_failed(row, str(exc) or type(exc).__name__)
+        return self._tiktok_result(row, result)
+
+    def _tiktok_failed(self, row: dict, error: str) -> str:
+        log.error("TikTok נכשל לטיוטה %d: %s", row["id"], error)
+        queue.set_tiktok(self.db_path, row["id"], self.now_fn(), "failed", error=error)
+        from src.core.events import record_event
+        record_event(self.db_path, "TikTok", error[:500], at=self.now_fn())
+        self._notify(f"❌ <b>TikTok נכשל</b> · {_head(row)}\n<code>{html.escape(error[:400])}</code>")
+        return "failed"
+
+    def _tiktok_result(self, row: dict, result: dict) -> str:
         status = result.get("status", "")
-        queue.set_tiktok(self.db_path, row["id"], now, status, result.get("publish_id", ""),
+        queue.set_tiktok(self.db_path, row["id"], self.now_fn(), status, result.get("publish_id", ""),
                          result.get("post_id", ""))
         if status == "published":
             self._notify(f"🎵 <b>פורסם ב-TikTok</b> · {_head(row)}")
         elif status == "processing":
             self._notify(f"🎵 TikTok עוד מעבד את הסרטון · {_head(row)}")
         return status
+
+    # ---------- TikTok: בחירה בטלגרם לפני הפרסום (src/publish/tiktok_flow.py) ----------
+
+    def tiktok_ask(self, row: dict) -> str:
+        from src.publish import tiktok_flow
+        from src.publish.tiktok import TikTokError, check_duration, video_seconds
+        try:
+            creator = self.tiktok.creator_info()
+            seconds = video_seconds(row.get("video_path") or "")
+            check_duration(row.get("video_path") or "", creator, seconds)
+        except TikTokError as exc:
+            return self._tiktok_failed(row, str(exc))
+        except Exception as exc:
+            return self._tiktok_failed(row, type(exc).__name__)
+        choice = tiktok_flow.new_choice(creator, seconds)
+        text, buttons = tiktok_flow.message(_head(row), row["id"], choice)
+        choice["message_id"] = self.sender.send_text(text, buttons)
+        tiktok_flow.save(self.db_path, row["id"], choice)
+        queue.set_tiktok(self.db_path, row["id"], self.now_fn(), "awaiting")
+        return "awaiting"
+
+    def handle_tiktok(self, action: str, draft_id: int) -> str:
+        from src.publish import tiktok_flow
+        row = queue.get_draft(self.db_path, draft_id)
+        choice = tiktok_flow.load(self.db_path, draft_id)
+        if not row or not choice or row.get("tt_status") != "awaiting" or not self.tiktok:
+            return "כבר טופל"
+        message_id = choice.get("message_id")
+
+        def edit(text: str, buttons=None) -> None:
+            if message_id:
+                try:
+                    self.sender.edit_text(message_id, text, buttons)
+                except Exception as exc:
+                    log.warning("עדכון הודעת TikTok נכשל: %s", type(exc).__name__)
+
+        if action == "ttno":
+            queue.set_tiktok(self.db_path, draft_id, self.now_fn(), "skipped")
+            tiktok_flow.save(self.db_path, draft_id, None)
+            edit(f"⏭️ TikTok דולג · {_head(row)}")
+            return "⏭️ דולג"
+        if action == "ttgo":
+            reason = tiktok_flow.ready(choice)
+            if reason:
+                return reason
+            from src.publish.tiktok import tiktok_caption
+            edit(f"⏳ מפרסם ב-TikTok · {_head(row)}\nזה עשוי לקחת כמה דקות")
+            tiktok_flow.save(self.db_path, draft_id, None)
+            data = json.loads(row.get("data") or "{}")
+            try:
+                result = self.tiktok.publish(row.get("video_path") or "", tiktok_caption(data, self.tiktok_cfg),
+                                             choice=choice)
+            except Exception as exc:
+                self._tiktok_failed(row, str(exc) or type(exc).__name__)
+                edit(f"❌ TikTok נכשל · {_head(row)}")
+                return "❌ נכשל"
+            status = self._tiktok_result(row, result)
+            edit(f"🎵 TikTok · {_head(row)}: " + {"published": "פורסם", "processing": "בעיבוד"}.get(status, status))
+            return "📤 נשלח ל-TikTok"
+        answer = tiktok_flow.apply(choice, action)
+        if not answer:
+            return "כפתור לא מוכר"
+        tiktok_flow.save(self.db_path, draft_id, choice)
+        edit(*tiktok_flow.message(_head(row), draft_id, choice))
+        return answer
 
     def retry_comment(self, row: dict) -> str:
         if row["status"] != "published" or row.get("fb_comment_id") or not row.get("fb_video_id"):

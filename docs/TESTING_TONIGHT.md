@@ -1,4 +1,4 @@
-# בדיקה אמיתית: מעבר מ-0.9.1 ל-0.13.x
+# בדיקה אמיתית: מעבר מ-0.9.1 ל-0.14.x
 
 צ'קליסט לערב אחד. העיקרון: **הכול כבוי בהתחלה**, מדליקים רכיב אחד בכל פעם, בודקים אותו
 בפקודה שלו, ורק אז ממשיכים לרכיב הבא. מצב הפרסום נשאר `approve` עד הסוף.
@@ -45,14 +45,14 @@
 - [ ] **צילום מסך של ה-options הנוכחיים.** האפשרויות הישנות נשמרות בעדכון, אבל טוב שיהיו בצד.
 - [ ] **לרשום מה מצב הפרסום עכשיו.** אם ב-0.9.1 `publish_enabled` דלוק, לכבות אותו לפני העדכון.
 
-## 2. התקנת 0.13.x
+## 2. התקנת 0.14.x
 
-`main` עדיין על 0.9.1. הגרסה החדשה נמצאת ב-branch `feature/batch-dec14-e` (0.13.0).
+`main` עדיין על 0.9.1. הגרסה החדשה נמצאת ב-branch `feature/batch-dec14-f` (0.14.0).
 
 - [ ] **להחליף את כתובת המאגר.** Settings → Add-ons → Add-on Store → ⋮ → Repositories:
-  1. להסיר את `https://github.com/idoeilon/AffiliateFinder` (או את `#feature/batch-dec14-d`, אם הוא כבר מותקן)
-  2. להוסיף `https://github.com/idoeilon/AffiliateFinder#feature/batch-dec14-e`
-- [ ] **לרענן ולעדכן.** ⋮ → Check for updates. ה-add-on אמור להציע 0.13.0. Update.
+  1. להסיר את `https://github.com/idoeilon/AffiliateFinder` (או branch קודם, למשל `#feature/batch-dec14-e`, אם הוא כבר מותקן)
+  2. להוסיף `https://github.com/idoeilon/AffiliateFinder#feature/batch-dec14-f`
+- [ ] **לרענן ולעדכן.** ⋮ → Check for updates. ה-add-on אמור להציע 0.14.0. Update.
       הבנייה על ה-Pi לוקחת כמה דקות.
 - [ ] **HA יבקש לאשר הרשאה חדשה:** `homeassistant_api`. היא נדרשת לחיישנים (5.13) ולא עושה כלום כל עוד הם כבויים.
 - [ ] **לא להפעיל עדיין.** קודם לעבור על ה-options בסעיף 3.
@@ -77,6 +77,7 @@
 | `tiktok_manual` | `false` | |
 | `product_links_enabled` | `false` | ראו 5.12 |
 | `ha_sensors_enabled` | `false` | ראו 5.13 |
+| `seasonal_enabled`, `self_learning_enabled`, `prerender_enabled`, `render_alerts_enabled`, `tiktok_interactive`, `bio_extras_enabled` | `false` | חדשים ב-0.14, נשארים כבויים בערב הזה. `render_preset: veryfast`, `render_threads: 0`, `bio_site_url` ו-`bio_join_url` ריקים = ההתנהגות של 0.13 |
 
 המפתחות הקיימים (`app_key`, `app_secret`, `tracking_id`, `telegram_*`, `anthropic_api_key`,
 `elevenlabs_api_key`, `meta_*`) נשארים כמו שהם. המפתחות החדשים (`bio_github_token`, `fal_key`,
@@ -194,16 +195,16 @@
 
 ### דרך א: להשאיר את הנתונים החדשים (מומלץ)
 1. [ ] לעצור את ה-add-on (Stop).
-2. [ ] להריץ את הפקודה עם 0.13.x ב-Windows, על עותק של ה-DB (מעתיקים דרך Samba, מריצים, ומחזירים). זה המקום היחיד בצ'קליסט שצריך שורת פקודה:
+2. [ ] להריץ את הפקודה עם 0.14.x ב-Windows, על עותק של ה-DB (מעתיקים דרך Samba, מריצים, ומחזירים). זה המקום היחיד בצ'קליסט שצריך שורת פקודה:
    ```bash
    python main.py --downgrade-db --output /share/affiliate-finder
    ```
    - הפקודה יוצרת קודם גיבוי: `backups/pre-downgrade-affiliate_finder.db`.
    - אחר כך היא מסירה את `account_id` מכל הטבלאות ומחזירה את `user_version` ל-0.
-   - טבלאות שנוספו ב-0.10 עד 0.13 (טיוטות, הזמנות, עלויות...) נשארות, ו-0.9.1 פשוט מתעלם מהן.
+   - טבלאות שנוספו ב-0.10 עד 0.14 (טיוטות, הזמנות, עלויות...) נשארות, ו-0.9.1 פשוט מתעלם מהן.
 3. [ ] להחזיר את ה-add-on ל-0.9.1, באחת משתי דרכים:
    - **לשחזר את הגיבוי של HA** (סעיף 1). זה מחזיר את ה-add-on ואת ה-options. אם הגיבוי כלל את share, הוא מחזיר גם את ה-DB הישן.
-   - **או להתקין מחדש:** להסיר את המאגר עם `#feature/batch-dec14-e`, להוסיף שוב את `https://github.com/idoeilon/AffiliateFinder` (main = 0.9.1), Uninstall/Install, ולהזין את ה-options מצילום המסך.
+   - **או להתקין מחדש:** להסיר את המאגר עם `#feature/batch-dec14-f`, להוסיף שוב את `https://github.com/idoeilon/AffiliateFinder` (main = 0.9.1), Uninstall/Install, ולהזין את ה-options מצילום המסך.
 4. [ ] להפעיל ולוודא בלוג שהריצה היומית כותבת בלי שגיאות SQLite.
 
 ### דרך ב: לחזור למצב של לפני העדכון
@@ -212,7 +213,7 @@
 - **מאבדים** כל מה שנאסף מאז העדכון: מוצרים, טיוטות והזמנות.
 
 ### אחרי חזרה
-- אם רוצים לנסות שוב את 0.13.x, אין צורך בשום פעולה. המיגרציה תרוץ שוב בהפעלה הראשונה.
+- אם רוצים לנסות שוב את 0.14.x, אין צורך בשום פעולה. המיגרציה תרוץ שוב בהפעלה הראשונה.
 
 ---
 

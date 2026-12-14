@@ -202,6 +202,7 @@ class Draft:
     hook_type: str = ""                   # סוג ה-hook שבריל (ללולאת הלמידה)
     hook_choice: str = ""                 # "A" / "B" לפי העורך ("" = העורך לא בחר)
     sub_id: str = ""                      # מזהה הטיוטה בלינק השותפים (מעקב הזמנות לפי פוסט)
+    render_timings: dict = field(default_factory=dict)  # זמני רינדור לפי שלב (לא נשמר בטיוטה)
 
     def to_dict(self) -> dict:
         p = self.product
@@ -209,6 +210,7 @@ class Draft:
             "source": p.source, "id": p.id, "title": p.title, "category": p.category,
             "price_usd": p.price, "price_ils": self.price_ils, "orders": p.orders,
             "positive_rate": p.positive_rate, "image_url": p.image_url,
+            "image_urls": list(p.image_urls), "video_url": p.video_url,   # לרינדור מאוחר
             "affiliate_url": p.affiliate_url or p.product_url,
             "short_name": self.short_name,
             "facebook_post": self.facebook_post,
@@ -222,6 +224,7 @@ class Draft:
             "music_track": self.music_track,
             "voiceover": self.voiceover,
             "voice_path": self.voice_path,
+            "voice_seconds": self.voice_seconds,
             "warnings": self.warnings,
             "editor_score": self.editor_score,
             "editor_reason": self.editor_reason,
@@ -315,7 +318,8 @@ def product_payload(product: Product, price_ils: int) -> dict:
 
 def user_message(product: Product, price_ils: int, problems: list[str] | None = None,
                  structure: str = "", avoid_phrases: list[str] | None = None,
-                 hook_hint: str = "") -> str:
+                 hook_hint: str = "", extra: str = "") -> str:
+    """extra = הקשר נוסף (לוח עונתי, דוגמאות מהעבר). ריק = ההודעה כמו קודם."""
     text = ("נתוני המוצר (רק אלה מותרים לשימוש):\n"
             + json.dumps(product_payload(product, price_ils), ensure_ascii=False, indent=2))
     if structure:
@@ -323,6 +327,8 @@ def user_message(product: Product, price_ils: int, problems: list[str] | None = 
     if hook_hint in HOOK_TYPES:
         text += (f"\n\nלפי הנתונים, פתיחות מסוג {hook_hint} ({HOOK_TYPES[hook_hint]}) עובדות אצלנו טוב"
                  " לאחרונה. כדאי שאחד משני ה-hooks יהיה מהסוג הזה.")
+    if extra:
+        text += "\n\n" + extra.strip()
     if avoid_phrases:
         text += ("\n\nהביטויים האלה כבר הופיעו היום בטיוטות אחרות, אל תשתמשי בהם: "
                  + ", ".join(f'"{p}"' for p in avoid_phrases))
@@ -678,13 +684,13 @@ def write_draft(client, product: Product, usd_to_ils: float, system_prompt: str,
     avoid = list(used_today or [])
     data = _call(client, system_prompt,
                  user_message(product, price_ils, feedback, structure, avoid,
-                              cfg.get("hook_hint", "")), cfg)
+                              cfg.get("hook_hint", ""), cfg.get("extra_context", "")), cfg)
     problems = validate(data, price_ils, cfg, media, avoid, product.orders, product.title)
     if problems:
         log.warning("טיוטה ל-%s לא עמדה בכללים, כותבים מחדש: %s", product.id, "; ".join(problems))
         data = _call(client, system_prompt,
                      user_message(product, price_ils, problems + list(feedback or []), structure,
-                                  avoid, cfg.get("hook_hint", "")), cfg)
+                                  avoid, cfg.get("hook_hint", ""), cfg.get("extra_context", "")), cfg)
         problems = validate(data, price_ils, cfg, media, avoid, product.orders, product.title)
         if problems:
             log.warning("גם הטיוטה החוזרת ל-%s לא עמדה בכללים: %s", product.id, "; ".join(problems))
