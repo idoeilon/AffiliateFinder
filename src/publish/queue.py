@@ -6,8 +6,10 @@
   skipped   - דולגה
   expired   - לא אושרה תוך approval_hours
   publishing - בתהליך פרסום ב-Meta
-  published - פורסמה (fb_url / fb_comment_url)
-  failed    - הפרסום נכשל (error), אפשר לנסות שוב
+  published - פורסמה לפחות בפלטפורמה אחת (fb_url / ig_url). פלטפורמה שנכשלה: ig_error / error
+  failed    - הפרסום נכשל בכל הפלטפורמות (error), אפשר לנסות שוב
+
+כל פלטפורמה נשמרת בנפרד (fb_* / ig_*). ניסיון חוזר מפרסם רק במה שעוד לא פורסם.
 
 כל מעבר סטטוס הוא UPDATE עם תנאי על הסטטוס הנוכחי, כך שלחיצה כפולה
 או עדכון שמגיע פעמיים מטלגרם לא משנים כלום בפעם השנייה.
@@ -43,7 +45,13 @@ CREATE TABLE IF NOT EXISTS drafts (
     fb_post_id TEXT,
     fb_url TEXT,
     fb_comment_id TEXT,
-    fb_comment_url TEXT
+    fb_comment_url TEXT,
+    fb_published_at TEXT,
+    ig_container_id TEXT,
+    ig_media_id TEXT,
+    ig_url TEXT,
+    ig_published_at TEXT,
+    ig_error TEXT
 );
 CREATE INDEX IF NOT EXISTS drafts_status ON drafts(status);
 """
@@ -57,7 +65,8 @@ PUBLISH_DEFAULTS = {
 
 # עמודות שנוספו אחרי הגרסה הראשונה של הטבלה (מיגרציה ל-DB קיים)
 _ADDED_COLUMNS = ["music_track", "short_name", "fb_video_id", "fb_post_id", "fb_url", "fb_comment_id",
-                  "fb_comment_url"]
+                  "fb_comment_url", "fb_published_at", "ig_container_id", "ig_media_id", "ig_url",
+                  "ig_published_at", "ig_error"]
 
 # סטטוסים שתופסים סלוט
 _SLOT_TAKEN = ("queued", "publishing", "published")
@@ -200,16 +209,51 @@ def start_publishing(db_path: Path, draft_id: int, now: datetime) -> bool:
     return transition(db_path, draft_id, ("queued",), "publishing", now)
 
 
+def finish_publishing(db_path: Path, draft_id: int, now: datetime, fb: dict | None = None,
+                      fb_error: str = "", ig: dict | None = None, ig_error: str = "") -> dict:
+    """סוף ניסיון פרסום: שומר את התוצאה של כל פלטפורמה בנפרד ומחזיר את השורה המעודכנת.
+
+    published = לפחות פלטפורמה אחת חיה (עכשיו או בניסיון קודם); אחרת failed.
+    error = שגיאת פייסבוק (או התגובה הראשונה); ig_error = שגיאת אינסטגרם.
+    """
+    row = get_draft(db_path, draft_id) or {}
+    fields: dict = {}
+    if fb:
+        fields.update(fb_video_id=fb.get("video_id"), fb_post_id=fb.get("post_id"),
+                      fb_url=fb.get("url"), fb_comment_id=fb.get("comment_id") or None,
+                      fb_comment_url=fb.get("comment_url") or None, fb_published_at=stamp(now),
+                      error=fb.get("comment_error") or None)
+    elif fb_error:
+        fields["error"] = fb_error[:1000]
+    if ig:
+        fields.update(ig_media_id=ig.get("media_id"), ig_container_id=ig.get("container_id"),
+                      ig_url=ig.get("url") or None, ig_published_at=stamp(now), ig_error=None)
+    elif ig_error:
+        fields["ig_error"] = ig_error[:1000]
+    live = bool(fb or ig or row.get("fb_video_id") or row.get("ig_media_id"))
+    if live:
+        fields["published_at"] = row.get("published_at") or stamp(now)
+    elif not fb_error and ig_error:  # רק אינסטגרם ניסה ונכשל
+        fields["error"] = ig_error[:1000]
+    transition(db_path, draft_id, ("publishing",), "published" if live else "failed", now, **fields)
+    return get_draft(db_path, draft_id) or row
+
+
 def mark_published(db_path: Path, draft_id: int, now: datetime, result: dict) -> None:
-    transition(db_path, draft_id, ("publishing",), "published", now,
-               published_at=stamp(now), error=result.get("comment_error") or None,
-               fb_video_id=result.get("video_id"), fb_post_id=result.get("post_id"),
-               fb_url=result.get("url"), fb_comment_id=result.get("comment_id") or None,
-               fb_comment_url=result.get("comment_url") or None)
+    """פייסבוק בלבד (תאימות לאחור)."""
+    finish_publishing(db_path, draft_id, now, fb=result)
 
 
 def mark_failed(db_path: Path, draft_id: int, now: datetime, error: str) -> None:
-    transition(db_path, draft_id, ("publishing",), "failed", now, error=error[:1000])
+    finish_publishing(db_path, draft_id, now, fb_error=error)
+
+
+def retry_missing(db_path: Path, draft_id: int, now: datetime) -> bool:
+    """"🔁 נסה שוב" לטיוטה שפורסמה רק בחלק מהפלטפורמות: חוזרת לתור, לפרסום מיידי.
+
+    הפרסום החוזר מדלג על פלטפורמה שכבר פורסמה בה (fb_video_id / ig_media_id).
+    """
+    return transition(db_path, draft_id, ("published",), "queued", now, scheduled_for=stamp(now))
 
 
 def set_comment(db_path: Path, draft_id: int, now: datetime, comment_id: str, url: str) -> bool:
@@ -225,7 +269,11 @@ def recover_interrupted(db_path: Path, now: datetime) -> list[dict]:
     """
     with _connect(db_path) as conn:
         rows = [dict(r) for r in conn.execute("SELECT * FROM drafts WHERE status = 'publishing'")]
+    note = "הפרסום נקטע באמצע (הבוט הופעל מחדש). לבדוק בדף אם הריל עלה לפני ניסיון חוזר."
     for row in rows:
-        transition(db_path, row["id"], ("publishing",), "failed", now,
-                   error="הפרסום נקטע באמצע (הבוט הופעל מחדש). לבדוק בדף אם הריל עלה לפני ניסיון חוזר.")
+        if row.get("fb_video_id") or row.get("ig_media_id"):  # ניסיון חוזר על פלטפורמה חסרה
+            transition(db_path, row["id"], ("publishing",), "published", now,
+                       ig_error=row.get("ig_error") or (None if row.get("ig_media_id") else note))
+        else:
+            transition(db_path, row["id"], ("publishing",), "failed", now, error=note)
     return rows

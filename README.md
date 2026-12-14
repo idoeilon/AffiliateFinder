@@ -318,7 +318,8 @@ python main.py --content             # מהטופ האחרון ב-DB, שליחה
 - המזהים (`facebook_page_id`, `instagram_user_id`) ב-`publish` ב-`settings.yaml`;
   `meta_page_id` / `meta_ig_user_id` ב-add-on דורסים אותם (ריק = מה שב-settings).
 - **תווית AI**: כל ריל מתפרסם עם `is_ai_generated=true` (תווית "AI info" של Meta), כי נועה
-  דמות AI ומדברת בקול AI. באינסטגרם - אותו פרמטר ביצירת ה-container, כשייבנה.
+  דמות AI ומדברת בקול AI. באינסטגרם - אותו פרמטר ביצירת ה-container; אם ה-API דוחה אותו,
+  הריל מתפרסם בלי התווית וזה מצוין בהודעת הלינקים.
 - התגובה הראשונה נכתבת על פוסט הדף (`{page_id}_{post_id}`), ואם נכשל – על אובייקט הווידאו.
 - רשת: העלאה וקריאות Graph מנסות שוב על ניתוק (המתנה 5, 15, 30 שניות); השגיאה בלי ה-URL.
 - בתור ובהודעות השגיאה מוצג שם עברי קצר (`short_name` שנועה כותבת), לא הכותרת באנגלית.
@@ -328,6 +329,24 @@ python main.py --content             # מהטופ האחרון ב-DB, שליחה
 - ב-add-on הוא רץ ב-thread לצד המתזמן, כש-`content_enabled` פעיל.
 - מקומית: `python main.py --bot` (עד Ctrl+C). לא להריץ אותו מקומית במקביל ל-add-on –
   טלגרם מאפשר רק מאזין אחד לכל בוט.
+
+## פרסום Reel באינסטגרם
+
+כל טיוטה שמתפרסמת יוצאת **גם לפייסבוק וגם לאינסטגרם** (`publish.platforms`).
+כל פלטפורמה מתפרסמת בנפרד: כישלון באחת לא מפיל את השנייה.
+
+1. יצירת media container מסוג `REELS` ב-`/{ig_user_id}/media`, עם הכיתוב ו-`is_ai_generated`.
+   ברירת מחדל: `upload_type=resumable` והעלאת הקובץ ל-`rupload.facebook.com`.
+   אם מוגדר `video_public_base_url` – נשלח `video_url` במקום העלאה.
+2. polling על `status_code` עד `FINISHED` (`ERROR` / `EXPIRED` / timeout = כישלון).
+3. `media_publish`, ואז לינק לריל (`permalink`).
+
+- הכיתוב: `reel_caption` של הטיוטה – הטקסט, "🔗 הלינק בביו", ההאשטגים ושורת הגילוי. עד 2,200 תווים.
+- `ig_user_id`: `publish.instagram_user_id` ב-settings, או `meta_ig_user_id` ב-add-on.
+- הטוקן: אותו `META_ACCESS_TOKEN`, רק ב-header. הודעות שגיאה בלי URL ובלי טוקן.
+- פורסם רק בפלטפורמה אחת: ההודעה מציגה ✓/✗ לכל אחת, עם כפתור **🔁 נסה שוב באינסטגרם**
+  (או בפייסבוק) שמפרסם רק במה שחסר.
+- נכשל בשתיהן: "❌ הפרסום נכשל" עם שתי השגיאות וכפתור **🔁 נסה שוב**.
 
 ## ניסיונות חוזרים
 

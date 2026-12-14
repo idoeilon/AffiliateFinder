@@ -76,12 +76,21 @@ def publishing_message(row: dict):
     return f"🚀 <b>מפרסם עכשיו...</b>\n{_head(row)}", None
 
 
-def published_message(row: dict, result: dict, now: datetime):
+def published_message(row: dict, result: dict, now: datetime, platforms: tuple[str, ...] = ()):
+    """"✅ פורסם" + שורה לכל פלטפורמה, וכפתורים לתיקון מה שנכשל."""
     text = f"✅ <b>פורסם</b> · {now.strftime('%H:%M')}\n{_head(row)}"
+    buttons = []
+    if "instagram" in platforms:
+        fb_ok = bool(row.get("fb_video_id") or result.get("video_id"))
+        text += f"\n📘 פייסבוק: {'✓' if fb_ok else '✗'} · 📸 אינסטגרם: {'✓' if row.get('ig_media_id') else '✗'}"
+        if not row.get("ig_media_id"):
+            buttons.append([("🔁 נסה שוב באינסטגרם", f"retryig:{row['id']}")])
+        if "facebook" in platforms and not fb_ok:
+            buttons.append([("🔁 נסה שוב בפייסבוק", f"retryfb:{row['id']}")])
     if result.get("comment_error"):
-        return (text + "\n⚠️ התגובה הראשונה לא נוספה",
-                [[("💬 הוסף תגובה שוב", f"recomment:{row['id']}")]])
-    return text, None
+        text += "\n⚠️ התגובה הראשונה לא נוספה"
+        buttons.append([("💬 הוסף תגובה שוב", f"recomment:{row['id']}")])
+    return text, buttons or None
 
 
 def failed_message(row: dict, error: str):
@@ -89,16 +98,25 @@ def failed_message(row: dict, error: str):
             [[("🔁 נסה שוב", f"retry:{row['id']}")]])
 
 
-def links_message(row: dict, result: dict) -> str:
-    """הודעה נפרדת אחרי פרסום, עם לינקים לבדיקה."""
-    lines = [f"📘 <b>פורסם בפייסבוק</b> · {_head(row)}",
-             f"🎬 הריל: {html.escape(result.get('url') or '-')}"]
-    if result.get("comment_url"):
-        lines.append(f"💬 התגובה הראשונה: {html.escape(result['comment_url'])}")
-    elif result.get("comment_error"):
-        lines.append(f"⚠️ התגובה הראשונה נכשלה: {html.escape(result['comment_error'][:300])}")
-    elif result.get("comment_id"):
-        lines.append("💬 התגובה הראשונה נוספה (בלי לינק ישיר)")
+def links_message(row: dict, result: dict, ig: dict | None = None, ig_error: str = "",
+                  fb_error: str = "") -> str:
+    """הודעה נפרדת אחרי פרסום, עם לינקים לבדיקה (ושגיאה של פלטפורמה שנכשלה)."""
+    lines = [f"📣 <b>פורסם</b> · {_head(row)}"]
+    if result:
+        lines.append(f"📘 פייסבוק - הריל: {html.escape(result.get('url') or '-')}")
+        if result.get("comment_url"):
+            lines.append(f"💬 התגובה הראשונה: {html.escape(result['comment_url'])}")
+        elif result.get("comment_error"):
+            lines.append(f"⚠️ התגובה הראשונה נכשלה: {html.escape(result['comment_error'][:300])}")
+        elif result.get("comment_id"):
+            lines.append("💬 התגובה הראשונה נוספה (בלי לינק ישיר)")
+    elif fb_error:
+        lines.append(f"❌ פייסבוק נכשל: <code>{html.escape(fb_error[:300])}</code>")
+    if ig:
+        label = "" if ig.get("ai_label", True) else " (בלי תווית AI - לא נתמך)"
+        lines.append(f"📸 אינסטגרם - הריל: {html.escape(ig.get('url') or '-')}{label}")
+    elif ig_error:
+        lines.append(f"❌ אינסטגרם נכשל: <code>{html.escape(ig_error[:300])}</code>")
     if row.get("music_track"):
         lines.append(f"🎵 {html.escape(track_title(row['music_track']))}")
     return "\n".join(lines)
@@ -172,6 +190,11 @@ class ApprovalBot:
                 return f"אין מה לנסות שוב ({row['status']})"
             self._edit(row, *publishing_message(row))
             return "🔁 מנסים שוב"
+        if action in ("retryig", "retryfb"):
+            if not queue.retry_missing(self.db_path, draft_id, now):
+                return f"אין מה לנסות שוב ({row['status']})"
+            self._edit(row, *publishing_message(row))
+            return "🔁 מנסים שוב רק במה שלא פורסם"
         if action == "recomment":
             return self.retry_comment(row)
         if action == "undo":
@@ -210,25 +233,53 @@ class ApprovalBot:
                 done += 1
         return done
 
+    def platforms(self) -> tuple[str, ...]:
+        """לאן מפרסמים: פייסבוק (אם יש דף) ואינסטגרם (אם יש ig_user_id)."""
+        if not self.publisher:
+            return ()
+        names = []
+        if getattr(self.publisher, "facebook_enabled", True):
+            names.append("facebook")
+        if getattr(self.publisher, "instagram_enabled", False):
+            names.append("instagram")
+        return tuple(names)
+
     def publish_one(self, row: dict) -> None:
+        """כל פלטפורמה בנפרד: כישלון באחת לא מפיל את השנייה. מה שכבר פורסם - מדלגים."""
         self._edit(row, *publishing_message(row))
         data = json.loads(row.get("data") or "{}")
-        try:
-            result = self.publisher.publish_facebook(row.get("video_path") or "",
-                                                     data.get("facebook_post", ""),
+        video = row.get("video_path") or ""
+        platforms = self.platforms()
+        fb = ig = None
+        fb_error = ig_error = ""
+        if "facebook" in platforms and not row.get("fb_video_id"):
+            try:
+                fb = self.publisher.publish_facebook(video, data.get("facebook_post", ""),
                                                      data.get("facebook_first_comment", ""))
-        except Exception as exc:
-            error = str(exc) or type(exc).__name__
-            log.error("פרסום טיוטה %d (%s) נכשל: %s", row["id"], row["product_id"], error)
-            queue.mark_failed(self.db_path, row["id"], self.now_fn(), error)
+                log.info("טיוטה %d (%s) פורסמה בפייסבוק: %s", row["id"], row["product_id"], fb.get("url"))
+            except Exception as exc:
+                fb_error = str(exc) or type(exc).__name__
+                log.error("פרסום טיוטה %d (%s) בפייסבוק נכשל: %s", row["id"], row["product_id"], fb_error)
+        if "instagram" in platforms and not row.get("ig_media_id"):
+            from src.content.writer import instagram_reel_caption
+            try:
+                ig = self.publisher.publish_instagram(video, instagram_reel_caption(data))
+                log.info("טיוטה %d (%s) פורסמה באינסטגרם: %s", row["id"], row["product_id"], ig.get("url"))
+            except Exception as exc:
+                ig_error = str(exc) or type(exc).__name__
+                log.error("פרסום טיוטה %d (%s) באינסטגרם נכשל: %s", row["id"], row["product_id"], ig_error)
+
+        now = self.now_fn()
+        updated = queue.finish_publishing(self.db_path, row["id"], now, fb, fb_error, ig, ig_error)
+        if updated.get("status") == "failed":
+            error = " | ".join(e for e in (f"פייסבוק: {fb_error}" if fb_error else "",
+                                           f"אינסטגרם: {ig_error}" if ig_error else "") if e)
+            error = error or "אין פלטפורמה לפרסום"
             self._edit(row, *failed_message(row, error))
             self._notify(f"❌ <b>הפרסום נכשל</b> · {_head(row)}\n<code>{html.escape(error[:500])}</code>")
             return
-        now = self.now_fn()
-        queue.mark_published(self.db_path, row["id"], now, result)
-        log.info("טיוטה %d (%s) פורסמה: %s", row["id"], row["product_id"], result.get("url"))
-        self._edit(row, *published_message(row, result, now))
-        self._notify(links_message(row, result))
+        self._edit(row, *published_message(updated, fb or {}, now, platforms))
+        self._notify(links_message(row, fb or {}, ig, ig_error, fb_error))
 
     def retry_comment(self, row: dict) -> str:
         if row["status"] != "published" or row.get("fb_comment_id") or not row.get("fb_video_id"):
@@ -243,8 +294,10 @@ class ApprovalBot:
         except Exception as exc:
             return f"התגובה נכשלה שוב: {str(exc)[:150]}"
         queue.set_comment(self.db_path, row["id"], self.now_fn(), comment["comment_id"], comment["url"])
-        result = {"url": row.get("fb_url"), "comment_url": comment["url"], "comment_id": comment["comment_id"]}
-        self._edit(row, *published_message(row, result, self.now_fn()))
+        result = {"url": row.get("fb_url"), "comment_url": comment["url"], "comment_id": comment["comment_id"],
+                  "video_id": row.get("fb_video_id")}
+        self._edit(row, *published_message(queue.get_draft(self.db_path, row["id"]) or row, result,
+                                           self.now_fn(), self.platforms()))
         self._notify(links_message(row, result))
         return "💬 התגובה נוספה"
 
@@ -284,7 +337,7 @@ class ApprovalBot:
                     sleep: Callable[[float], None] = time.sleep) -> None:
         stop = stop or threading.Event()
         log.info("בוט האישור פועל (סלוטים: %s, %s, פרסום: %s)", ", ".join(self.settings["slots"]),
-                 self.settings["timezone"], "פייסבוק" if self.publisher else "כבוי - אין טוקן")
+                 self.settings["timezone"], " + ".join(self.platforms()) or "כבוי - אין טוקן")
         for row in queue.recover_interrupted(self.db_path, self.now_fn()):
             log.warning("טיוטה %d נקטעה באמצע פרסום - סומנה כנכשלה", row["id"])
             self._edit(row, *failed_message(row, "הפרסום נקטע באמצע. לבדוק בדף לפני ניסיון חוזר."))

@@ -70,6 +70,11 @@ publish:
   # Meta: הטוקן רק ב-.env (META_ACCESS_TOKEN) או ב-option של ה-add-on (meta_access_token)
   facebook_page_id: "122810855075215"
   instagram_user_id: "17841479858771587"
+  # כל טיוטה שמתפרסמת יוצאת לכל הפלטפורמות כאן. כישלון באחת לא עוצר את השנייה.
+  platforms: [facebook, instagram]
+  instagram_ai_label: true   # is_ai_generated ב-container. אם ה-API דוחה - מפרסמים בלי ומדווחים
+  # כתובת ציבורית לתיקיית הריל (video_url). ריק = העלאה resumable ישירות מהקובץ (מומלץ ב-Pi)
+  video_public_base_url: ""
 
 sources:
   # מקור דמה - לבדיקות. --dry-run מריץ אותו גם כשהוא כבוי כאן.

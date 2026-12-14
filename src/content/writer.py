@@ -532,6 +532,31 @@ def assemble(data: dict, product: Product, price_ils: int, warnings: list[str],
     )
 
 
+IG_BIO_NOTE = "🔗 הלינק בביו"
+IG_CAPTION_LIMIT = 2200  # מגבלת אינסטגרם לכיתוב
+
+
+def instagram_reel_caption(data: dict) -> str:
+    """כיתוב ל-Reel באינסטגרם מטיוטה שמורה: reel_caption, עם "הלינק בביו" ושורת הגילוי.
+
+    assemble כבר מוסיף את שניהם; כאן מוודאים (טיוטות ישנות / עריכה ידנית), ואם הכיתוב
+    ארוך מהמגבלה - מקצרים את הגוף ולא את הסוף (הביו, ההאשטגים והגילוי נשארים).
+    """
+    caption = (data.get("reel_caption") or data.get("instagram_caption") or "").strip()
+    store = STORE_NAMES.get(data.get("source", ""), data.get("source", "") or "AliExpress")
+    disclosure = DISCLOSURE.format(store=store)
+    if "הלינק בביו" not in caption:
+        caption = f"{caption}\n\n{IG_BIO_NOTE}".strip()
+    if "#פרסומת" not in caption or "דמות AI" not in caption:
+        caption = f"{caption}\n{disclosure}"
+    if len(caption) > IG_CAPTION_LIMIT:
+        cut = caption.find(f"\n\n{IG_BIO_NOTE}")
+        cut = cut if cut > 0 else caption.rfind("\n")
+        tail = caption[cut:]
+        caption = caption[:max(0, IG_CAPTION_LIMIT - len(tail) - 1)].rstrip() + "…" + tail
+    return caption
+
+
 # ---------- קריאה ל-Claude ----------
 
 def _call(client, system_prompt: str, message: str, cfg: dict, sleep=time.sleep) -> dict:
