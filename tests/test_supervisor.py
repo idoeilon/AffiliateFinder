@@ -92,6 +92,15 @@ def test_meta_token_invalid_alert_without_token(tmp_path):
     assert "לא תקין" in msg and TOKEN not in msg
 
 
+def test_meta_outage_is_not_reported_as_bad_token(tmp_path):
+    """נמצא בסימולציית השבוע: Graph שנפל לשעה דווח כ"טוקן לא תקין"."""
+    db = tmp_path / "a.db"
+    graph = FakeGraph(error={"type": "OAuthException", "code": 2,
+                             "message": f"Service temporarily unavailable {TOKEN}"})
+    msg = watchdog.check_meta_token(MetaPublisher(TOKEN, "PAGE1", session=graph), db)
+    assert "לא תקין" not in msg and "נכשלה" in msg and TOKEN not in msg
+
+
 def test_aliexpress_error_only_new_events(tmp_path):
     db = tmp_path / "a.db"
     ev.record_event(db, "תוכן", "נכשל: משהו אחר", at=at(14, 6))

@@ -175,6 +175,8 @@ def postponed_message(row: dict, slot: datetime, now: datetime):
 RENDER_LEAD_MINUTES = 90     # כמה זמן לפני הסלוט מתחילים לרנדר טיוטה בתור שאין לה ריל
 MAX_RENDER_POSTPONES = 3     # אחרי כמה דחיות טיוטה בלי ריל מסומנת כנכשלה
 POSTPONE_KEY = "render_postponed:"
+OFFSET_KEY = "telegram_offset"   # update אחרון שטופל: אחרי הפעלה מחדש לא מטפלים בו שוב
+TIKTOK_DONE = ("published", "processing", "manual_sent", "awaiting", "uploading")
 DAILY_JOBS_KEY = "daily_jobs_last_run"
 DAILY_JOBS_TIME = "21:00"   # שעת העבודות היומיות כשהדוח כבוי (report_time ריק)
 
@@ -559,6 +561,7 @@ class ApprovalBot:
             try:
                 fb = self.publisher.publish_facebook(video, data.get("facebook_post", ""),
                                                      data.get("facebook_first_comment", ""))
+                queue.save_platform(self.db_path, row["id"], self.now_fn(), fb=fb)
                 log.info("טיוטה %d (%s) פורסמה בפייסבוק: %s", row["id"], row["product_id"], fb.get("url"))
             except Exception as exc:
                 fb_error = str(exc) or type(exc).__name__
@@ -567,6 +570,7 @@ class ApprovalBot:
             from src.content.writer import instagram_reel_caption
             try:
                 ig = self.publisher.publish_instagram(video, instagram_reel_caption(data))
+                queue.save_platform(self.db_path, row["id"], self.now_fn(), ig=ig)
                 log.info("טיוטה %d (%s) פורסמה באינסטגרם: %s", row["id"], row["product_id"], ig.get("url"))
             except Exception as exc:
                 ig_error = str(exc) or type(exc).__name__
@@ -595,11 +599,13 @@ class ApprovalBot:
     def publish_tiktok(self, row: dict, data: dict) -> str:
         """אחרי פרסום ב-Meta: TikTok (אוטומטי או ידני), פעם אחת לכל טיוטה. כשל לא משפיע על Meta.
         tiktok_interactive: במקום לפרסם, שולח הודעת הגדרות (פרטיות ואפשרויות) לבחירה בטלגרם."""
-        if not self.tiktok or row.get("tt_status") in ("published", "processing", "manual_sent", "awaiting"):
+        if not self.tiktok or row.get("tt_status") in TIKTOK_DONE:
             return ""
         if self.tiktok_cfg.get("interactive") and hasattr(self.tiktok, "creator_info"):
             return self.tiktok_ask(row)
         from src.publish.tiktok import tiktok_caption
+        # "uploading" נשאר רק אם התהליך נעצר באמצע: לא מפרסמים שוב לבד (אולי כבר עלה)
+        queue.set_tiktok(self.db_path, row["id"], self.now_fn(), "uploading")
         try:
             result = self.tiktok.publish(row.get("video_path") or "", tiktok_caption(data, self.tiktok_cfg))
         except Exception as exc:
@@ -791,10 +797,15 @@ class ApprovalBot:
     # ---------- לולאה ----------
 
     def poll_once(self) -> int:
+        if self.offset is None:   # אחרי הפעלה מחדש: ממשיכים מה-update האחרון שטופל
+            saved = get_state(self.db_path, OFFSET_KEY)
+            self.offset = int(saved) if saved.isdigit() else None
         updates = self.sender.get_updates(self.offset, int(self.settings["poll_seconds"]))
         for update in updates:
-            # offset מתקדם לפני הטיפול: לחיצה שנכשלה לא תחזור בלולאה אינסופית
+            # offset מתקדם (ונשמר) לפני הטיפול: לחיצה שנכשלה לא תחזור בלולאה אינסופית,
+            # וגם לא אחרי הפעלה מחדש (טלגרם מאשר updates רק בקריאה הבאה עם offset)
             self.offset = update["update_id"] + 1
+            set_state(self.db_path, OFFSET_KEY, str(self.offset))
             try:
                 self.handle_update(update)
             except Exception:
@@ -804,25 +815,33 @@ class ApprovalBot:
     def run_forever(self, stop: threading.Event | None = None,
                     sleep: Callable[[float], None] = time.sleep) -> None:
         stop = stop or threading.Event()
+        self.startup()
+        while not stop.is_set():
+            try:
+                self.tick()
+            except Exception:
+                log.exception("שגיאה בבוט האישור, ממשיכים בעוד 10 שניות")
+                sleep(10)
+
+    def startup(self) -> None:
+        """בעליית הבוט: טיוטה שנקטעה באמצע פרסום (הפעלה מחדש) מסומנת כנכשלה."""
         log.info("בוט האישור פועל (מצב %s%s, סלוטים: %s, %s, פרסום: %s)",
                  self.settings.get("mode", "approve"), ", מושהה" if self.paused() else "",
                  ", ".join(self.settings["slots"]), self.settings["timezone"], " + ".join(self.platforms()) or "כבוי - אין טוקן")
         for row in queue.recover_interrupted(self.db_path, self.now_fn()):
             log.warning("טיוטה %d נקטעה באמצע פרסום - סומנה כנכשלה", row["id"])
             self._edit(row, *failed_message(row, "הפרסום נקטע באמצע. לבדוק בדף לפני ניסיון חוזר."))
-        while not stop.is_set():
-            try:
-                self.expire()
-                self.maybe_send_report()
-                self.send_reminders()
-                self.prepare_upcoming()
-                self.publish_due()
-                self.run_interval_jobs()
-                self.poll_once()
-                self.publish_due()  # "פרסם עכשיו" שנלחץ הרגע - בלי לחכות לסבב הבא
-            except Exception:
-                log.exception("שגיאה בבוט האישור, ממשיכים בעוד 10 שניות")
-                sleep(10)
+
+    def tick(self) -> None:
+        """סבב אחד של הלולאה (גם לסימולציה בבדיקות)."""
+        self.expire()
+        self.maybe_send_report()
+        self.send_reminders()
+        self.prepare_upcoming()
+        self.publish_due()
+        self.run_interval_jobs()
+        self.poll_once()
+        self.publish_due()  # "פרסם עכשיו" שנלחץ הרגע - בלי לחכות לסבב הבא
 
 
 def start_in_thread(bot: ApprovalBot) -> threading.Thread:
