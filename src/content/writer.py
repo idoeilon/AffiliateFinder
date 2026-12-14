@@ -202,6 +202,7 @@ class Draft:
     hook_type: str = ""                   # סוג ה-hook שבריל (ללולאת הלמידה)
     hook_choice: str = ""                 # "A" / "B" לפי העורך ("" = העורך לא בחר)
     sub_id: str = ""                      # מזהה הטיוטה בלינק השותפים (מעקב הזמנות לפי פוסט)
+    render_timings: dict = field(default_factory=dict)  # זמני רינדור לפי שלב (לא נשמר בטיוטה)
 
     def to_dict(self) -> dict:
         p = self.product
@@ -209,6 +210,7 @@ class Draft:
             "source": p.source, "id": p.id, "title": p.title, "category": p.category,
             "price_usd": p.price, "price_ils": self.price_ils, "orders": p.orders,
             "positive_rate": p.positive_rate, "image_url": p.image_url,
+            "image_urls": list(p.image_urls), "video_url": p.video_url,   # לרינדור מאוחר
             "affiliate_url": p.affiliate_url or p.product_url,
             "short_name": self.short_name,
             "facebook_post": self.facebook_post,
@@ -222,6 +224,7 @@ class Draft:
             "music_track": self.music_track,
             "voiceover": self.voiceover,
             "voice_path": self.voice_path,
+            "voice_seconds": self.voice_seconds,
             "warnings": self.warnings,
             "editor_score": self.editor_score,
             "editor_reason": self.editor_reason,

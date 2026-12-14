@@ -432,7 +432,7 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
                 music_offset: float = 0.0, voice: Path | None = None,
                 voice_seconds: float = 0.0, words: list | None = None,
                 captions: bool = True, intro: Path | None = None, intro_seconds: float = 0.0,
-                crossfade: float = 0.4) -> Path:
+                crossfade: float = 0.4, threads: int = 0, timings: dict | None = None) -> Path:
     """מרנדר את הריל של טיוטה אחת. זורק VideoError אם אין ffmpeg או שהרינדור נכשל.
 
     music = קובץ שיר לרקע (או None); music_offset = מאיזו שנייה בשיר להתחיל.
@@ -440,7 +440,11 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
     words = תזמון לכל מילה בקריינות: חיתוכים בקצב הקול, וכתוביות מילה-מילה (אם captions).
     intro = קליפ פתיחה של נועה (talking-head) באורך intro_seconds, שמתחיל יחד עם הקריינות
     ועובר לסצנות ב-crossfade. רק כשיש קריינות (הקליפ מדבר את משפט הפתיחה שלה).
+    preset / threads = הגדרות libx264 (threads 0 = ברירת המחדל של ffmpeg, בלי הדגל).
+    timings = מילון שמתמלא בזמן (שניות) של כל שלב: media, scenes, final, total.
     """
+    timings = timings if timings is not None else {}
+    encode = ["-threads", str(int(threads))] if int(threads or 0) > 0 else []
     ffmpeg_bin = find_tool(ffmpeg)
     ffprobe_bin = shutil.which("ffprobe") or shutil.which(str(Path(ffmpeg_bin).with_name("ffprobe")))
     scenes = draft.scenes
@@ -452,6 +456,7 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
     with tempfile.TemporaryDirectory(prefix="reel_") as tmp:
         folder = Path(tmp)
         media = collect_media(draft, folder, session)
+        timings["media"] = round(time.monotonic() - started, 1)
         chosen = resolve_media(scenes, media)
         video_len = _probe_duration(ffprobe_bin, media["video"]) if "video" in media else 0.0
         video_uses = 0
@@ -487,9 +492,11 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
                                pan=1 if i % 2 else -1),
                   "-map", "[out]",
                   "-t", f"{duration:.3f}", "-r", str(FPS), "-an",
-                  "-c:v", "libx264", "-preset", preset, "-crf", "22", "-pix_fmt", "yuv420p", *COLOR_FLAGS,
-                  str(segment)])
+                  "-c:v", "libx264", "-preset", preset, *encode, "-crf", "22", "-pix_fmt", "yuv420p",
+                  *COLOR_FLAGS, str(segment)])
             segments.append(segment)
+        timings["scenes"] = round(time.monotonic() - started - timings["media"], 1)
+        final_started = time.monotonic()
 
         listing = folder / "segments.txt"
         listing.write_text("".join(f"file '{s.as_posix()}'\n" for s in segments), encoding="utf-8")
@@ -511,7 +518,7 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
                     video_in += ["-i", str(intro), "-loop", "1", "-framerate", str(FPS),
                                  "-t", f"{intro_seconds:.3f}", "-i", str(folder / "text_0.png")]
                     intro_idx, hook_idx = next_input, next_input + 1
-                video_map = ["-map", "[v]", "-c:v", "libx264", "-preset", preset, "-crf", "22",
+                video_map = ["-map", "[v]", "-c:v", "libx264", "-preset", preset, *encode, "-crf", "22",
                              "-pix_fmt", "yuv420p", *COLOR_FLAGS]
                 graph = (voice_mix_filter(music_offset, total, bool(music)) + ";"
                          + final_video_graph(caps_idx, intro_idx, hook_idx, intro_seconds, crossfade))
@@ -532,7 +539,9 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
         else:
             _run([*concat, "-c", "copy", "-movflags", "+faststart", str(out_path)])
 
-    log.info("ריל נוצר: %s (%.0f שניות רינדור)", out_path, time.monotonic() - started)
+    timings["final"] = round(time.monotonic() - final_started, 1)
+    timings["total"] = round(time.monotonic() - started, 1)
+    log.info("ריל נוצר: %s (%.0f שניות רינדור)", out_path, timings["total"])
     return out_path
 
 

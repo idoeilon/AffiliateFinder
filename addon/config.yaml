@@ -50,6 +50,10 @@ options:
   legal_contact_email: ""
   legal_effective_date: ""
   seasonal_enabled: false
+  render_preset: veryfast
+  render_threads: 0
+  prerender_enabled: false
+  render_alerts_enabled: false
 schema:
   app_key: str
   app_secret: password
@@ -88,3 +92,7 @@ schema:
   legal_contact_email: str
   legal_effective_date: str
   seasonal_enabled: bool
+  render_preset: list(ultrafast|superfast|veryfast|faster|fast|medium)
+  render_threads: int(0,8)
+  prerender_enabled: bool
+  render_alerts_enabled: bool

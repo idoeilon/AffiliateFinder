@@ -264,6 +264,70 @@ def configure_bot(bot, config: dict, db_path: Path) -> None:
     if weekly:
         bot.daily_jobs["סיכום שבועי"] = weekly
     bot.on_link = build_link_handler(config, db_path, bot._notify)
+    configure_render(bot, config, db_path)
+
+
+_PRERENDER_RUNNING = None
+
+
+def configure_render(bot, config: dict, db_path: Path) -> None:
+    """רינדור מראש (כבוי כברירת מחדל): עבודת לילה לטיוטות שאושרו, ורינדור רגע לפני הפרסום
+    לטיוטה שאין לה ריל. /status מציג את זמני הרינדור האחרון."""
+    import threading
+
+    from src.content import render as render_mod
+    from src.content.runner import CONTENT_DEFAULTS, render_one
+    from src.content.seasonal import current_season
+    global _PRERENDER_RUNNING
+    _PRERENDER_RUNNING = _PRERENDER_RUNNING or threading.Event()
+    options = load_ha_options()
+    rcfg = render_mod.render_settings(config, options)
+
+    def status_lines() -> list[str]:
+        lines = [render_mod.last_render_line(db_path)]
+        try:
+            season = current_season(config, bot.now_fn().date(), load_ha_options())
+            if season.events:
+                lines.append("🗓️ עונה: " + ", ".join(f"{e.name} ({e.days_until:+d})" for e in season.events))
+        except Exception:
+            pass
+        return [line for line in lines if line]
+
+    bot.status_lines = status_lines
+    if not rcfg["prerender"]:
+        bot.prepare_video = None
+        return
+
+    def render(draft) -> str:
+        from src.avatar.fal import build_avatar
+        from src.content.video import pick_music
+        cfg = {**CONTENT_DEFAULTS, **(config.get("content") or {})}
+        now = bot.now_fn()
+        tracks = pick_music(Path(cfg["music_dir"]) if cfg.get("music_dir") else None, 1, now)
+        avatar = build_avatar(config, get_content_credentials(), db_path.parent / "content" / "avatar",
+                              load_ha_options())
+        return render_one(draft, cfg, db_path.parent, now, avatar, tracks[0] if tracks else None,
+                          float((now.toordinal() * 7) % 20), rcfg, db_path, bot._notify)
+
+    def night(now) -> None:
+        if not render_mod.in_window(now, rcfg["window"]) or _PRERENDER_RUNNING.is_set():
+            return
+
+        def work() -> None:
+            _PRERENDER_RUNNING.set()
+            try:
+                done = render_mod.render_queued(db_path, render, now.date().isoformat())
+                if done:
+                    log.info("רינדור מראש: %d ריל מוכנים לפרסום", done)
+            except Exception:
+                log.exception("רינדור מראש נכשל")
+            finally:
+                _PRERENDER_RUNNING.clear()
+
+        threading.Thread(target=work, name="prerender", daemon=True).start()
+
+    bot.interval_jobs["רינדור מראש"] = (15, night)
+    bot.prepare_video = lambda row: render_mod.render_row(row, render, db_path)
 
 
 _LINK_LOCK = None
@@ -327,6 +391,7 @@ def feature_states(config: dict) -> dict:
     from src.core.settings import runtime_overrides
     from src.engage.comment_links import settings as comment_settings
     from src.publish import bio_page
+    from src.content.render import render_settings
     from src.content.seasonal import seasonal_settings
     from src.publish.tiktok import tiktok_settings
     options = load_ha_options()
@@ -342,6 +407,8 @@ def feature_states(config: dict) -> dict:
         "product_links": bool(options.get("product_links_enabled", False)),
         "ha_sensors": bool(options.get("ha_sensors_enabled", False)),
         "seasonal": seasonal_settings(config, options)["enabled"],
+        "prerender": render_settings(config, options)["prerender"],
+        "render_alerts": render_settings(config, options)["alerts"],
         "legal": bool((bio_page.bio_settings(config, options).get("legal") or {}).get("enabled")),
     }
     return {name: (bool(values.get(name)), option in from_db) for name, (option, _) in FEATURES.items()}

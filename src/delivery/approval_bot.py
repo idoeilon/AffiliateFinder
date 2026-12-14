@@ -198,6 +198,10 @@ class ApprovalBot:
         self.control = None
         # הודעה שאינה פקודה (לינק של מוצר) -> פונקציה(טקסט). None = מתעלמים
         self.on_link: Callable[[str], None] | None = None
+        # רינדור מראש: שורה בלי ריל -> שורה עם ריל, רגע לפני הפרסום. None = כבוי
+        self.prepare_video: Callable[[dict], dict] | None = None
+        # שורות נוספות ל-/status (זמני רינדור, לוח עונתי)
+        self.status_lines: Callable[[], list[str]] | None = None
         self.now_fn = now_fn or (lambda: queue.local_now(settings["timezone"]))
         self.offset: int | None = None
 
@@ -371,6 +375,11 @@ class ApprovalBot:
             lines.append(f"• {slot_text(slot, now)} · {_head(row)}" + (" 🤖" if row.get("auto") else ""))
         if not upcoming:
             lines.append("אין טיוטות בתור")
+        if self.status_lines:
+            try:
+                lines += self.status_lines()
+            except Exception as exc:
+                log.warning("שורות /status נוספות נכשלו: %s", type(exc).__name__)
         return "\n".join(lines)
 
     # ---------- תזכורת לפני פרסום אוטומטי ----------
@@ -436,6 +445,13 @@ class ApprovalBot:
     def publish_one(self, row: dict) -> None:
         """כל פלטפורמה בנפרד: כישלון באחת לא מפיל את השנייה. מה שכבר פורסם - מדלגים."""
         self._edit(row, *publishing_message(row))
+        if self.prepare_video:
+            from src.content.render import needs_video
+            if needs_video(row):
+                try:
+                    row = self.prepare_video(row)
+                except Exception as exc:
+                    log.error("רינדור לפני הפרסום נכשל לטיוטה %d: %s", row["id"], type(exc).__name__)
         data = json.loads(row.get("data") or "{}")
         video = row.get("video_path") or ""
         platforms = self.platforms()
