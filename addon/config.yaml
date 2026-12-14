@@ -26,7 +26,7 @@ options:
   meta_ig_user_id: ""
   meta_access_token: ""
   report_time: "21:00"
-  publish_mode: auto
+  publish_mode: approve
   bio_enabled: false
   bio_repo: ""
   bio_branch: main

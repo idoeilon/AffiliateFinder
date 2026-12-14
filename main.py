@@ -81,6 +81,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--supervisor", action="store_true",
                         help="המפקח בלבד (התראות + גיבוי), עד Ctrl+C")
     parser.add_argument("--once", action="store_true", help="עם --supervisor: סבב אחד ויציאה")
+    parser.add_argument("--downgrade-db", action="store_true",
+                        help="הכנת ה-DB לחזרה ל-0.9.1 (מסיר account_id, עם גיבוי) ויציאה")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
@@ -121,6 +123,11 @@ def main(argv: list[str] | None = None) -> int:
         return run_pipeline(sources, config, output_dir, top_n)
 
     db_path = output_dir / "affiliate_finder.db"
+    if args.downgrade_db:
+        from src.core.migrations import downgrade
+        tables = downgrade(db_path)
+        print(f"{db_path}: account_id הוסר מ-{len(tables)} טבלאות" if tables else f"{db_path}: אין מה לשנות")
+        return 0
     prepare_accounts(config, db_path)
 
     if args.content:

@@ -147,3 +147,33 @@ def test_main_prepares_accounts(tmp_path):
     db = old_db(tmp_path / "a.db")
     main.prepare_accounts({}, db)
     assert "account_id" in columns(db, "drafts")
+
+
+def test_downgrade_for_rollback_to_091(tmp_path):
+    """אחרי downgrade, הכתיבות של 0.9.1 (בלי רשימת עמודות) עובדות שוב, והנתונים נשמרים."""
+    db = old_db(tmp_path / "a.db")
+    migrations.migrate(db, tmp_path / "backups")
+    old_snapshot = "INSERT INTO snapshots VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+    with sqlite3.connect(db) as conn:
+        with pytest.raises(sqlite3.OperationalError):
+            conn.execute(old_snapshot, ("t", 1, "aliexpress", "1", 1.0, 1, 1.0, 1.0))
+    tables = migrations.downgrade(db, tmp_path / "backups")
+    assert sorted(tables) == sorted(migrations.ACCOUNT_TABLES)
+    with sqlite3.connect(db) as conn:
+        conn.execute(old_snapshot, ("t", 1, "aliexpress", "1", 1.0, 1, 1.0, 1.0))
+        conn.execute("INSERT INTO posts VALUES (?, ?, ?, ?)", ("aliexpress", "2", "t", "telegram"))
+        assert conn.execute("SELECT message FROM events").fetchall() == [("x",)]
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 0
+    assert (tmp_path / "backups" / "pre-downgrade-a.db").exists()
+    assert migrations.downgrade(db) == []
+    # עלייה חוזרת אחר כך עובדת
+    assert migrations.migrate(db, tmp_path / "backups")
+
+
+def test_cli_downgrade(tmp_path, monkeypatch, capsys):
+    import main
+    monkeypatch.setattr(main, "load_dotenv", lambda: None)
+    db = old_db(tmp_path / "affiliate_finder.db")
+    migrations.migrate(db)
+    assert main.main(["--downgrade-db", "--output", str(tmp_path)]) == 0
+    assert "account_id" not in columns(db, "snapshots")
