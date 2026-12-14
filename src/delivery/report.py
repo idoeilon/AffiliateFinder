@@ -5,6 +5,7 @@
 - כמה פורסמו בכל פלטפורמה (פייסבוק / אינסטגרם)
 - שגיאות: איתור/תוכן שנכשלו (טבלת events) ופרסומים שנכשלו
 - מה מתוזמן למחר (סלוטים בתור, עם סימון 🤖 לפרסום אוטומטי)
+- כספים: הכנסה, עלות ורווח להיום ומתחילת החודש (src/finance)
 - ביצועים: 3 הפוסטים המובילים וממוצעים לפי נישה / סלוט / מוזיקה (src/analytics)
 
 הנתונים נקראים מה-DB בלבד, כך שהדוח עובד גם אחרי הפעלה מחדש.
@@ -138,6 +139,10 @@ def build_report(db_path: Path, now: datetime, paused: bool = False, mode: str =
             lines.append(f"• {when} · {html.escape(_name(d))} · ₪{d.get('price_ils')}{auto}")
     else:
         lines.append("• אין עדיין" + (" (ריצת התוכן של מחר תמלא את הסלוטים)" if mode == "auto" else ""))
+
+    if context.get("finance"):
+        from src.finance.summary import finance_lines
+        lines += finance_lines(db_path, now, context["finance"])
 
     from src.analytics.summary import performance_lines
     lines += performance_lines(db_path, context.get("niches"), now.tzinfo)

@@ -97,6 +97,23 @@ analytics:
   enabled: true
   lookback_days: 14
 
+finance:
+  # כספים לדוח היומי: הכנסה (עמלות מ-aliexpress.affiliate.order.list), עלות ורווח,
+  # להיום ומתחילת החודש. העלויות הן הערכה לפי שימוש בפועל ובמחירים שכאן (דולרים).
+  enabled: true
+  usd_to_ils: 3.3                 # להצגה בשקלים (ריק = content.usd_to_ils)
+  order_lookback_days: 14         # כמה ימים אחורה למשוך הזמנות בכל יום
+  order_statuses: [Payment Completed, Buyer Confirmed Receipt]
+  # תקציב שיווק ממומן בשקלים לחודש. 0 = אין הוצאות. כל הוצאה דורשת ✅ בטלגרם.
+  # כרגע מודל בלבד: אישור לא מוציא כסף בפועל.
+  marketing_budget_monthly_ils: 0
+  prices:
+    claude:                       # דולר למיליון טוקנים
+      claude-opus-5-5: {input: 4.0, output: 20.0, cache_read: 0.20, cache_write: 5.0}
+    elevenlabs_per_1k_chars: 0.30 # לעדכן לפי התוכנית בחשבון
+    fal_per_clip: 0.20            # talking-head 3 שניות - לעדכן לפי המודל ב-fal
+    fal_per_image: 0.03
+
 bio:
   # דף "לינק בביו": HTML סטטי (נייד, RTL) עם המוצרים שפורסמו לאחרונה, נדחף ל-repo נפרד
   # (GitHub Pages) אחרי כל פרסום מוצלח. הטוקן רק ב-.env (BIO_GITHUB_TOKEN) או ב-add-on

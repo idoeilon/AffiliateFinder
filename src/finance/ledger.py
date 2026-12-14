@@ -1,0 +1,145 @@
+"""יומן עלויות: הערכה לפי שימוש בפועל, במחירים מההגדרות (finance.prices).
+
+- Claude: טוקנים לפי response.usage בכל קריאה (קלט, פלט, קריאה/כתיבה ל-cache)
+- ElevenLabs: מספר התווים שנשלחו לקריינות
+- fal: קליפים / תמונות שנוצרו
+
+הרישום נעשה דרך "יומן פעיל" ברמת המודול (set_ledger), כדי שהקוד שקורא ל-API
+לא יצטרך לקבל את ה-DB כפרמטר. בלי יומן פעיל (בדיקות, dry-run) - לא נרשם כלום.
+כשל ברישום לעולם לא מפיל את הקריאה עצמה.
+"""
+
+from __future__ import annotations
+
+import logging
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+
+log = logging.getLogger(__name__)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS costs (
+    at TEXT NOT NULL,          -- ISO עם אזור זמן
+    service TEXT NOT NULL,     -- claude / elevenlabs / fal
+    units REAL NOT NULL,       -- כמות (טוקנים / תווים / קליפים)
+    unit TEXT NOT NULL,        -- tokens / chars / clips / images
+    amount_usd REAL NOT NULL,  -- העלות המוערכת בדולרים
+    detail TEXT                -- מודל / פרופיל / סוג
+);
+"""
+
+# מחירים בדולרים. Claude: לכל מיליון טוקנים (מחירון Anthropic, דצמבר 2026; כתיבה ל-cache
+# = פי 1.25 מהקלט). מודל שאין לו מחיר (למשל אחרי fallback) מחושב לפי DEFAULT_RATES_MODEL.
+# ElevenLabs ו-fal תלויים בתוכנית ובמודל - לעדכן בהגדרות לפי החשבון בפועל.
+PRICE_DEFAULTS = {
+    "claude": {
+        "claude-opus-5-5": {"input": 4.0, "output": 20.0, "cache_read": 0.20, "cache_write": 5.0},
+        "claude-sonnet-5-5": {"input": 2.0, "output": 10.0, "cache_read": 0.10, "cache_write": 2.5},
+    },
+    "elevenlabs_per_1k_chars": 0.30,
+    "fal_per_clip": 0.20,       # talking-head של 3 שניות
+    "fal_per_image": 0.03,
+}
+
+DEFAULT_RATES_MODEL = "claude-opus-5-5"
+
+_active: "CostLedger | None" = None
+
+
+def merge_prices(custom: dict | None) -> dict:
+    """המחירים מההגדרות דורסים את ברירות המחדל (גם מודל בודד בתוך claude)."""
+    custom = custom or {}
+    prices = {**PRICE_DEFAULTS, **{k: v for k, v in custom.items() if k != "claude"}}
+    prices["claude"] = {**PRICE_DEFAULTS["claude"], **(custom.get("claude") or {})}
+    return prices
+
+
+def claude_cost(usage, rates: dict) -> tuple[int, float]:
+    """(סך הטוקנים, עלות בדולרים) מתוך response.usage."""
+    def n(name):
+        return int(getattr(usage, name, 0) or 0)
+    parts = {"input": n("input_tokens"), "output": n("output_tokens"),
+             "cache_read": n("cache_read_input_tokens"), "cache_write": n("cache_creation_input_tokens")}
+    cost = sum(parts[k] * float(rates.get(k, 0)) for k in parts) / 1_000_000
+    return sum(parts.values()), cost
+
+
+class CostLedger:
+    def __init__(self, db_path: Path, prices: dict | None = None, now_fn=None):
+        self.db_path = db_path
+        self.prices = merge_prices(prices)
+        self.now_fn = now_fn or (lambda: datetime.now().astimezone())
+
+    def record(self, service: str, units: float, unit: str, amount_usd: float, detail: str = "") -> None:
+        try:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            with sqlite3.connect(self.db_path) as conn:
+                conn.executescript(SCHEMA)
+                conn.execute("INSERT INTO costs VALUES (?, ?, ?, ?, ?, ?)",
+                             (self.now_fn().isoformat(timespec="seconds"), service, units, unit,
+                              round(amount_usd, 6), detail))
+        except sqlite3.Error:
+            log.exception("רישום עלות נכשל (%s)", service)
+
+    def claude(self, model: str, usage) -> None:
+        rates = self.prices["claude"].get(model)
+        if rates is None:
+            log.warning("אין מחיר ל-%s ב-finance.prices.claude - מחושב לפי %s", model, DEFAULT_RATES_MODEL)
+            rates = self.prices["claude"].get(DEFAULT_RATES_MODEL, {})
+        tokens, cost = claude_cost(usage, rates)
+        self.record("claude", tokens, "tokens", cost, model)
+
+    def elevenlabs(self, characters: int, detail: str = "") -> None:
+        cost = characters / 1000 * float(self.prices["elevenlabs_per_1k_chars"])
+        self.record("elevenlabs", characters, "chars", cost, detail)
+
+    def fal(self, kind: str = "clip", count: int = 1, detail: str = "") -> None:
+        price = float(self.prices.get(f"fal_per_{kind}", 0))
+        self.record("fal", count, f"{kind}s", price * count, detail)
+
+
+def set_ledger(ledger: CostLedger | None) -> None:
+    global _active
+    _active = ledger
+
+
+def get_ledger() -> CostLedger | None:
+    return _active
+
+
+def track_claude(response, model: str) -> None:
+    """נקרא אחרי כל תשובה מוצלחת של Claude. response.model = המודל שענה בפועל (גם אחרי fallback)."""
+    if _active is None:
+        return
+    usage = getattr(response, "usage", None)
+    if usage is None:
+        return
+    served = getattr(response, "model", None)
+    _active.claude(served if isinstance(served, str) and served else model, usage)
+
+
+def track_elevenlabs(characters: int, detail: str = "") -> None:
+    if _active is not None and characters:
+        _active.elevenlabs(characters, detail)
+
+
+def track_fal(kind: str = "clip", count: int = 1, detail: str = "") -> None:
+    if _active is not None:
+        _active.fal(kind, count, detail)
+
+
+def costs_between(db_path: Path, start: datetime, end: datetime) -> dict[str, float]:
+    """סך העלות לפי שירות בטווח [start, end)."""
+    if not db_path.exists():
+        return {}
+    totals: dict[str, float] = {}
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(SCHEMA)
+        for at, service, amount in conn.execute("SELECT at, service, amount_usd FROM costs"):
+            moment = datetime.fromisoformat(at)
+            if moment.tzinfo is None:
+                moment = moment.astimezone()
+            if start <= moment < end:
+                totals[service] = totals.get(service, 0.0) + amount
+    return totals

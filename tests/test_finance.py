@@ -1,0 +1,234 @@
+"""בדיקות לכספים: יומן עלויות, משיכת הזמנות (mock), סיכום בדוח ותקציב שיווק עם ✅ בטלגרם."""
+
+import sqlite3
+from types import SimpleNamespace
+
+import pytest
+
+from src.content.writer import _create
+from src.delivery import report
+from src.delivery.approval_bot import ApprovalBot
+from src.delivery.telegram import TelegramSender
+from src.finance import ledger, marketing
+from src.finance.orders import income_between, income_by_draft, parse_order, sync_orders
+from src.finance.summary import finance_lines, finance_settings
+from src.publish import queue
+from src.sources.aliexpress import AliExpressSource
+from tests.test_aliexpress import FakeSession
+from tests.test_approval import SETTINGS, TZ, FakeBotSession, a_draft, at, callback
+
+CREDS = {"app_key": "k", "app_secret": "s", "tracking_id": "t"}
+FIN = finance_settings({"finance": {"usd_to_ils": 4.0, "marketing_budget_monthly_ils": 100}})
+
+
+def usage(inp=0, out=0, cache_read=0, cache_write=0):
+    return SimpleNamespace(input_tokens=inp, output_tokens=out, cache_read_input_tokens=cache_read,
+                           cache_creation_input_tokens=cache_write)
+
+
+@pytest.fixture
+def active_ledger(tmp_path):
+    db = tmp_path / "db.sqlite"
+    book = ledger.CostLedger(db, now_fn=lambda: at(12, 10))
+    ledger.set_ledger(book)
+    yield db
+    ledger.set_ledger(None)
+
+
+# ---------- עלויות ----------
+
+def test_claude_cost_uses_all_usage_fields():
+    rates = ledger.PRICE_DEFAULTS["claude"]["claude-opus-5-5"]
+    tokens, cost = ledger.claude_cost(usage(1_000_000, 100_000, 500_000, 200_000), rates)
+    assert tokens == 1_800_000
+    assert cost == pytest.approx(4.0 + 2.0 + 0.10 + 1.0)
+
+
+def test_create_records_claude_usage_by_served_model(active_ledger):
+    reply = SimpleNamespace(model="claude-opus-5-5", usage=usage(2000, 500))
+    client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=lambda **kw: reply)))
+    _create(client, lambda s: None, model="claude-opus-5-5", max_tokens=10)
+    totals = ledger.costs_between(active_ledger, at(12, 0), at(13, 0))
+    assert totals["claude"] == pytest.approx((2000 * 4 + 500 * 20) / 1_000_000)
+
+
+def test_unknown_model_priced_as_default_and_no_ledger_is_noop(tmp_path, active_ledger):
+    ledger.track_claude(SimpleNamespace(model="claude-new-9", usage=usage(1_000_000)), "x")
+    assert ledger.costs_between(active_ledger, at(12, 0), at(13, 0))["claude"] == pytest.approx(4.0)
+    ledger.set_ledger(None)
+    ledger.track_claude(SimpleNamespace(model="m", usage=usage(5)), "m")  # לא נופל, לא נרשם
+    ledger.track_elevenlabs(100)
+    assert not (tmp_path / "other.sqlite").exists()
+
+
+def test_elevenlabs_and_fal_costs_and_price_override(tmp_path):
+    db = tmp_path / "db.sqlite"
+    book = ledger.CostLedger(db, {"elevenlabs_per_1k_chars": 0.5,
+                                  "claude": {"claude-x": {"input": 1}}}, now_fn=lambda: at(12, 9))
+    assert "claude-opus-5-5" in book.prices["claude"] and "claude-x" in book.prices["claude"]
+    book.elevenlabs(2000, "p1")
+    book.fal("clip", 2)
+    totals = ledger.costs_between(db, at(12, 0), at(13, 0))
+    assert totals == {"elevenlabs": pytest.approx(1.0), "fal": pytest.approx(0.4)}
+    assert ledger.costs_between(db, at(13, 0), at(14, 0)) == {}
+
+
+def test_run_content_records_voice_characters(tmp_path):
+    from tests.test_voice import FakeVoice
+    from src.content.runner import CONTENT_DEFAULTS, synthesize_voices
+    db = tmp_path / "db.sqlite"
+    ledger.set_ledger(ledger.CostLedger(db, now_fn=lambda: at(12, 9)))
+    try:
+        draft = a_draft("v1")
+        synthesize_voices([draft], FakeVoice(), CONTENT_DEFAULTS, tmp_path, at(12, 9))
+    finally:
+        ledger.set_ledger(None)
+    with sqlite3.connect(db) as conn:
+        row = conn.execute("SELECT service, units, unit FROM costs").fetchone()
+    assert row == ("elevenlabs", len(draft.voiceover), "chars")
+
+
+# ---------- הכנסות: הזמנות ----------
+
+def orders_payload(orders, total_pages=1):
+    return {"aliexpress_affiliate_order_list_response": {"resp_result": {
+        "resp_code": 200, "result": {"total_page_no": total_pages, "orders": {"order": orders}}}}}
+
+
+def raw_order(sub, pid, paid, commission="1.50"):
+    return {"order_id": f"O{sub}", "sub_order_id": sub, "product_id": pid, "paid_time": paid,
+            "order_status": "Payment Completed", "paid_amount": "15.00",
+            "estimated_paid_commission": commission, "settled_currency": "USD"}
+
+
+def published(db, pid, when):
+    draft_id = queue.add_draft(db, a_draft(pid), at(10, 9))
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE drafts SET status = 'published', published_at = ? WHERE id = ?",
+                     (when.isoformat(), draft_id))
+    return draft_id
+
+
+def test_parse_order_prefers_finished_commission_and_skips_without_id():
+    raw = {**raw_order("1", "P", "2026-12-12 10:00:00"), "estimated_finished_commission": "2.00"}
+    assert parse_order(raw, TZ)["commission"] == 2.0
+    assert parse_order(raw, TZ)["paid_time"] == at(12, 10).isoformat()
+    assert parse_order({"product_id": "P"}, TZ) is None
+
+
+def test_sync_orders_pages_saves_and_matches_post(tmp_path):
+    db = tmp_path / "db.sqlite"
+    post = published(db, "P1", at(11, 12))
+    published(db, "P1", at(12, 20))  # פורסם אחרי התשלום - לא הוא
+    session = FakeSession(
+        orders_payload([raw_order("1", "P1", "2026-12-12 10:00:00")], total_pages=2),
+        orders_payload([raw_order("2", "P2", "2026-12-01 09:00:00", "0.50")], total_pages=2),
+        orders_payload([raw_order("1", "P1", "2026-12-12 10:00:00", "1.75")]),  # סטטוס שני: עדכון
+    )
+    source = AliExpressSource({}, CREDS, session=session)
+    result = sync_orders(source, db, at(12, 21), days=14,
+                         statuses=["Payment Completed", "Buyer Confirmed Receipt"])
+    assert result == {"orders": 3, "failed": []}
+    sent = session.calls[0]
+    assert sent["method"] == "aliexpress.affiliate.order.list" and sent["status"] == "Payment Completed"
+    assert sent["start_time"] == "2026-11-28 21:00:00" and sent["end_time"] == "2026-12-12 21:00:00"
+    assert [c["page_no"] for c in session.calls] == ["1", "2", "1"]
+    assert income_by_draft(db) == {post: 1.75}
+    assert income_between(db, at(12, 0), at(13, 0)) == {"commission": 1.75, "orders": 1}
+    assert income_between(db, at(1, 0), at(13, 0))["orders"] == 2
+
+
+def test_sync_orders_api_error_is_logged_not_raised_when_some_succeed(tmp_path):
+    db = tmp_path / "db.sqlite"
+    error = {"error_response": {"code": "InsufficientPermission", "msg": "no access"}}
+    source = AliExpressSource({}, CREDS, session=FakeSession(
+        orders_payload([raw_order("1", "P1", "2026-12-12 10:00:00")]), error))
+    result = sync_orders(source, db, at(12, 21), statuses=["Payment Completed", "Buyer Confirmed Receipt"])
+    assert result == {"orders": 1, "failed": ["Buyer Confirmed Receipt"]}
+
+
+# ---------- דוח ----------
+
+def test_report_shows_income_cost_profit_today_and_month(tmp_path):
+    db = tmp_path / "db.sqlite"
+    source = AliExpressSource({}, CREDS, session=FakeSession(orders_payload([
+        raw_order("1", "P1", "2026-12-12 10:00:00", "2.50"),
+        raw_order("2", "P2", "2026-12-02 10:00:00", "1.00")])))
+    sync_orders(source, db, at(12, 21), days=14, statuses=["Payment Completed"])
+    book = ledger.CostLedger(db, now_fn=lambda: at(12, 9))
+    book.record("claude", 1000, "tokens", 0.50, "claude-opus-5-5")
+    ledger.CostLedger(db, now_fn=lambda: at(3, 9)).record("elevenlabs", 500, "chars", 0.25)
+    text = report.build_report(db, at(12, 21), context={"finance": FIN})
+    assert "💰 <b>כספים</b>" in text
+    assert "• היום: הכנסה ₪10.00 (1 הזמנות) · עלות ₪2.00 · רווח ₪8.00" in text
+    assert "• מתחילת החודש: הכנסה ₪14.00 (2 הזמנות) · עלות ₪3.00 · רווח ₪11.00" in text
+    assert "עלויות: Claude ₪2.00, ElevenLabs ₪1.00" in text
+    assert "שיווק ממומן: אושרו ₪0 מתוך ₪100" in text
+
+
+def test_report_without_finance_context_and_negative_profit(tmp_path):
+    db = tmp_path / "db.sqlite"
+    assert "כספים" not in report.build_report(db, at(12, 21))
+    ledger.CostLedger(db, now_fn=lambda: at(12, 9)).record("claude", 1, "tokens", 1.0)
+    lines = finance_lines(db, at(12, 21), finance_settings({}))
+    assert any("רווח -₪3.30" in line for line in lines)
+    assert lines[-1] == "• שיווק ממומן: תקציב 0 (כבוי)"
+
+
+# ---------- תקציב שיווק ממומן ----------
+
+def test_budget_zero_by_default_blocks_any_request(tmp_path):
+    assert finance_settings({})["marketing_budget_monthly_ils"] == 0
+    with pytest.raises(marketing.SpendError, match="חורג מהתקציב"):
+        marketing.create_request(tmp_path / "db.sqlite", 10, "בוסט", 0, at(12, 9))
+
+
+def test_spend_needs_telegram_approval_and_respects_budget(tmp_path):
+    db = tmp_path / "db.sqlite"
+    session = FakeBotSession()
+    bot = ApprovalBot(TelegramSender("T", "123", session=session), db, SETTINGS,
+                      now_fn=lambda: at(12, 10), report_context={"finance": FIN})
+    first = bot.request_spend(60, "בוסט לריל <מטבח>")
+    message = session.of("sendMessage")[-1]
+    assert "₪60" in message["text"] and "&lt;מטבח&gt;" in message["text"]
+    assert f"spendok:{first}" in message["reply_markup"]
+    assert marketing.get_request(db, first)["status"] == "pending"
+    assert marketing.approved_this_month(db, at(12, 10)) == 0  # בלי ✅ לא נספר
+
+    second = bot.request_spend(40, "עוד")
+    third = bot.request_spend(50, "ממתינה")  # רק מאושרות נספרות, אז עוד בתקציב
+    bot.handle_update(callback(first, "spendok"))
+    assert marketing.get_request(db, first)["status"] == "approved"
+    assert "✅" in session.of("answerCallbackQuery")[-1]["text"]
+    assert session.of("editMessageText")[-1]["message_id"] == 101
+    bot.handle_update(callback(first, "spendok", update_id=2))
+    assert "כבר טופלה" in session.of("answerCallbackQuery")[-1]["text"]
+    assert bot.request_spend(50, "חורג") is None  # נשארו 40
+    bot.handle_update(callback(third, "spendok", update_id=4))  # בדיקה חוזרת באישור
+    assert "אין מספיק תקציב" in session.of("answerCallbackQuery")[-1]["text"]
+    assert marketing.get_request(db, third)["status"] == "pending"
+    bot.handle_update(callback(second, "spendno", update_id=3))
+    assert marketing.get_request(db, second)["status"] == "rejected"
+    assert marketing.remaining(db, 100, at(12, 10)) == 40
+
+
+def test_approval_rechecks_budget_and_resets_monthly(tmp_path):
+    db = tmp_path / "db.sqlite"
+    a = marketing.create_request(db, 70, "א", 100, at(12, 9))
+    b = marketing.create_request(db, 70, "ב", 100, at(12, 9))
+    assert marketing.decide(db, a, True, 100, at(12, 10)) == "approved"
+    with pytest.raises(marketing.SpendError, match="אין מספיק תקציב"):
+        marketing.decide(db, b, True, 100, at(12, 10))
+    assert marketing.get_request(db, b)["status"] == "pending"
+    january = at(12, 10).replace(year=2027, month=1, day=2)
+    assert marketing.remaining(db, 100, january) == 100
+    assert marketing.decide(db, b, True, 100, january) == "approved"
+
+
+def test_unauthorized_chat_cannot_approve_spend(tmp_path):
+    db = tmp_path / "db.sqlite"
+    rid = marketing.create_request(db, 10, "x", 100, at(12, 9))
+    bot = ApprovalBot(TelegramSender("T", "123", session=FakeBotSession()), db, SETTINGS,
+                      now_fn=lambda: at(12, 10), report_context={"finance": FIN})
+    bot.handle_update(callback(rid, "spendok", chat_id="999"))
+    assert marketing.get_request(db, rid)["status"] == "pending"

@@ -204,7 +204,10 @@ class ApprovalBot:
         if not raw_id.isdigit():
             self.sender.answer_callback(cq["id"], "כפתור לא מוכר")
             return
-        reply = self.handle_action(action, int(raw_id))
+        if action in ("spendok", "spendno"):
+            reply = self.handle_spend(int(raw_id), approve=action == "spendok")
+        else:
+            reply = self.handle_action(action, int(raw_id))
         self.sender.answer_callback(cq["id"], reply)
 
     def handle_action(self, action: str, draft_id: int) -> str:
@@ -264,6 +267,47 @@ class ApprovalBot:
             self._edit(row, *pending_message(row))
             return "↩️ בוטל, הטיוטה ממתינה שוב"
         return "פעולה לא מוכרת"
+
+    # ---------- תקציב שיווק ממומן (מודל בלבד) ----------
+
+    def spend_budget(self) -> float:
+        return float((self.report_context.get("finance") or {}).get("marketing_budget_monthly_ils") or 0)
+
+    def request_spend(self, amount_ils: float, purpose: str, draft_id: int | None = None) -> int | None:
+        """בקשת הוצאה: נשמרת כ-pending ונשלחת לטלגרם עם ✅ / ❌. None אם חורגת מהתקציב."""
+        from src.finance import marketing
+        now = self.now_fn()
+        budget = self.spend_budget()
+        try:
+            request_id = marketing.create_request(self.db_path, amount_ils, purpose, budget, now, draft_id)
+        except marketing.SpendError as exc:
+            log.warning("בקשת הוצאה נדחתה: %s", exc)
+            return None
+        row = marketing.get_request(self.db_path, request_id)
+        message_id = self.sender.send_text(*marketing.request_message(
+            row, marketing.remaining(self.db_path, budget, now)))
+        if message_id:
+            marketing.set_message_id(self.db_path, request_id, message_id)
+        return request_id
+
+    def handle_spend(self, request_id: int, approve: bool) -> str:
+        from src.finance import marketing
+        now = self.now_fn()
+        try:
+            status = marketing.decide(self.db_path, request_id, approve, self.spend_budget(), now)
+        except marketing.SpendError as exc:
+            return str(exc)
+        row = marketing.get_request(self.db_path, request_id) or {}
+        log.info("בקשת הוצאה %d: %s", request_id, status)
+        if row.get("telegram_message_id"):
+            mark = "✅ אושרה" if status == "approved" else "❌ נדחתה"
+            try:
+                self.sender.edit_text(row["telegram_message_id"],
+                                      f"💸 בקשת הוצאה ₪{row['amount_ils']:g} · {mark}\n"
+                                      f"{html.escape(row.get('purpose') or '')}", None)
+            except Exception:
+                log.exception("עדכון הודעת בקשת ההוצאה נכשל")
+        return "✅ אושרה (מודל בלבד, לא הוצא כסף)" if status == "approved" else "❌ נדחתה"
 
     # ---------- פקודות: /pause /resume /status ----------
 

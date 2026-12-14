@@ -77,6 +77,8 @@ def synthesize_voices(drafts: list[Draft], voice, cfg: dict, output_dir: Path, n
         try:
             result = voice.synthesize(draft.voiceover, out)
             result.save_words()
+            from src.finance.ledger import track_elevenlabs
+            track_elevenlabs(result.characters, draft.product.id)
             draft.voice_path, draft.voice_seconds = str(result.audio_path), result.duration
         except (VoiceError, OSError) as exc:
             log.warning("הקריינות נכשלה ל-%s: %s", draft.product.id, exc)
@@ -215,7 +217,21 @@ def run_content(products: list[Product], config: dict, db_path: Path, output_dir
     """מריץ את מחולל התוכן על הטופ שהתקבל. send=False = טיוטות בלבד, בלי טלגרם ובלי posts.
 
     voice = ספק קריינות (לבדיקות); בלי - נבנה מ-settings (voice + content.voice_profile).
+    במהלך הריצה יומן העלויות פעיל: כל קריאה ל-Claude / ElevenLabs / fal נרשמת בטבלת costs.
     """
+    from src.finance.ledger import CostLedger, get_ledger, set_ledger
+    previous = get_ledger()
+    prices = (config.get("finance") or {}).get("prices")
+    set_ledger(CostLedger(db_path, prices))
+    try:
+        return _run_content(products, config, db_path, output_dir, credentials, send, now,
+                            client, sender, fx_session, voice)
+    finally:
+        set_ledger(previous)
+
+
+def _run_content(products, config, db_path, output_dir, credentials, send, now,
+                 client, sender, fx_session, voice) -> list[Draft]:
     cfg = {**CONTENT_DEFAULTS, **(config.get("content") or {})}
     now = now or datetime.now()
 

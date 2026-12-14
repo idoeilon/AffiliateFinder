@@ -256,6 +256,8 @@ def _create(client, sleep=time.sleep, **kwargs):
             continue
         if attempt > 1:
             log.info("Claude: הצליח בניסיון %d/%d", attempt, attempts)
+        from src.finance.ledger import track_claude
+        track_claude(response, kwargs.get("model", ""))  # הערכת עלות לפי usage
         return response
 
 

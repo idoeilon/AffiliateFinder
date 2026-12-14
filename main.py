@@ -201,22 +201,42 @@ def build_approval_bot(config: dict, db_path: Path):
         log.error("פרסום ב-Meta כבוי: %s", exc)
         publisher = None
     from src.core.niches import niche_map
+    from src.finance.summary import finance_settings
     niches = {category: niche for (_, category), niche in niche_map(config).items()}
     return ApprovalBot(sender, db_path, settings, publisher=publisher,
                        after_publish=build_bio_updater(config, db_path),
                        daily_jobs=build_daily_jobs(config, db_path, publisher),
-                       report_context={"niches": niches})
+                       report_context={"niches": niches, "finance": finance_settings(config)})
 
 
-def build_daily_jobs(config: dict, db_path: Path, publisher) -> dict:
-    """עבודות יומיות לפני הדוח: אנליסט (Graph insights)."""
+def build_daily_jobs(config: dict, db_path: Path, publisher, order_source=None) -> dict:
+    """עבודות יומיות לפני הדוח: אנליסט (Graph insights) והזמנות (AliExpress order.list)."""
     jobs = {}
     if publisher and (config.get("analytics") or {}).get("enabled", True):
         from src.analytics.insights import InsightsCollector
         days = int((config.get("analytics") or {}).get("lookback_days", 14))
         collector = InsightsCollector(publisher, db_path)
         jobs["אנליסט"] = lambda now: collector.collect(now, days)
+    from src.finance.summary import finance_settings
+    finance = finance_settings(config)
+    if finance["enabled"]:
+        source = order_source or build_order_source(config)
+        if source:
+            from src.finance.orders import sync_orders
+            jobs["הזמנות"] = lambda now: sync_orders(source, db_path, now, finance["order_lookback_days"],
+                                                     finance["order_statuses"])
     return jobs
+
+
+def build_order_source(config: dict):
+    """AliExpressSource למשיכת הזמנות, או None אם חסרים מפתחות."""
+    from src.sources.aliexpress import AliExpressError
+    settings = ((config.get("sources") or {}).get("aliexpress") or {})
+    try:
+        return AliExpressSource(settings, get_credentials())
+    except AliExpressError as exc:
+        log.error("משיכת הזמנות כבויה: %s", exc)
+        return None
 
 
 def build_bio_updater(config: dict, db_path: Path):
