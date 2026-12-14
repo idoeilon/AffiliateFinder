@@ -102,3 +102,31 @@ def test_run_sh_uses_with_contenv():
     assert run.startswith(b"#!/usr/bin/with-contenv bashio\n") and b"\r\n" not in run
     config = (Path(__file__).resolve().parents[1] / "addon" / "config.yaml").read_text(encoding="utf-8")
     assert "homeassistant_api: true" in config
+
+
+def test_scheduled_run_reports_commission_check_unavailable(monkeypatch):
+    import main
+    from src.core.pipeline import RunResult
+    sent = []
+
+    class Sender:
+        def __init__(self, *a):
+            pass
+
+        def send_text(self, text):
+            sent.append(text)
+    monkeypatch.setattr("src.delivery.telegram.TelegramSender", Sender)
+    problem = "aliexpress: אימות העמלות לא זמין (29 מתוך 29 מוצרים לא נבדקו)"
+    assert main.notify_commission_unavailable([problem])
+    assert "אימות העמלות לא זמין" in sent[0] and "29 מתוך 29" in sent[0]
+    assert not main.notify_commission_unavailable(["aliexpress: החזיר 0 מוצרים"])
+
+    events = []
+    monkeypatch.setattr("src.core.events.record_event", lambda *a: events.append(a))
+    monkeypatch.setattr(main, "content_on", lambda: True)
+    job = lambda: RunResult(products=[], problems=[problem])
+    sent.clear()
+    main.run_cycle(job, {}, None, None, notify=True)
+    assert len(sent) == 1
+    main.run_cycle(job, {}, None, None)          # /run: הבעיה מופיעה בהודעת הסיכום, לא פעמיים
+    assert len(sent) == 1

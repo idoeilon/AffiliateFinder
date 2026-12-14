@@ -194,7 +194,7 @@ def main(argv: list[str] | None = None) -> int:
 
         run_daily(
             options.get("run_time", "06:00"),
-            lambda: run_cycle(job, config, db_path, output_dir)[0],
+            lambda: run_cycle(job, config, db_path, output_dir, notify=True)[0],
             run_on_start=bool(options.get("run_on_start", False)),
         )
         return 0
@@ -732,8 +732,11 @@ def content_on() -> bool:
 _CYCLE_LOCK = None
 
 
-def run_cycle(job, config: dict, db_path: Path, output_dir: Path) -> tuple[RunResult, int | None]:
+def run_cycle(job, config: dict, db_path: Path, output_dir: Path,
+              notify: bool = False) -> tuple[RunResult, int | None]:
     """מחזור יומי: איתור, ואז תוכן (אם פעיל ונכתב פלט טרי). אחד בכל פעם (המתזמן / /run).
+
+    notify = ריצה מתוזמנת: בעיית "אימות העמלות לא זמין" נשלחת לטלגרם (ב-/run היא בהודעת הסיכום).
 
     מחזיר (תוצאת האיתור, מספר טיוטות או None אם התוכן לא רץ)."""
     import threading
@@ -748,11 +751,31 @@ def run_cycle(job, config: dict, db_path: Path, output_dir: Path) -> tuple[RunRe
             raise
         if not result.saved:
             record_event(db_path, "איתור", "הפלט לא נכתב: " + "; ".join(result.problems))
+            if notify:
+                notify_commission_unavailable(result.problems)
         drafts = None
         # התוכן רץ מיד אחרי האיתור, ורק אם נכתב פלט טרי
         if content_on() and result.saved:
             drafts = run_content_safely(result.products, config, db_path, output_dir)
         return result, drafts
+
+
+def notify_commission_unavailable(problems: list[str]) -> bool:
+    """התראה בטלגרם כשאימות העמלות לא היה זמין (המוצרים לא נפסלו, אבל גם לא פורסמו)."""
+    from src.delivery.telegram import TelegramSender
+    found = [p for p in problems if "אימות העמלות לא זמין" in p]
+    if not found:
+        return False
+    credentials = get_content_credentials()
+    try:
+        TelegramSender(credentials.get("telegram_bot_token", ""),
+                       credentials.get("telegram_chat_id", "")).send_text(
+            "⚠️ <b>אימות העמלות לא זמין</b>\n" + "\n".join(f"• {html.escape(p)}" for p in found)
+            + "\nלא נוצרו טיוטות בריצה הזו. אפשר לנסות שוב עם /run")
+        return True
+    except Exception:
+        log.exception("ההתראה על אימות העמלות לא נשלחה")
+        return False
 
 
 def run_content_safely(products: list[Product], config: dict, db_path: Path,

@@ -173,8 +173,14 @@ def test_weekly_summary_compares_core_and_wildcard(tmp_path, monkeypatch):
 
 def test_get_commissions_failed_batch_leaves_others(monkeypatch):
     error = {"error_response": {"code": "isp", "msg": "boom"}}
-    session = FakeSession(error, product_response(DETAIL, raw(21, commission="6.0%")))
+    # הקבוצה הראשונה נכשלת גם בניסיון החוזר; השנייה מצליחה. הנכשלים = "לא ידוע", לא "בלי עמלה"
+    import pytest
+    from src.sources.aliexpress import CommissionCheckFailed
+    session = FakeSession(error, error, product_response(DETAIL, raw(21, commission="6.0%")))
     monkeypatch.setattr("src.sources.aliexpress.time.sleep", lambda s: None)
     source = AliExpressSource({}, credentials=CREDS, session=session)
     products = [parse_product(raw(i)) for i in range(1, 22)]      # 21 = שתי קבוצות
-    assert source.get_commissions(products) == {"21": 6.0}
+    with pytest.raises(CommissionCheckFailed) as info:
+        source.get_commissions(products)
+    assert info.value.rates == {"21": 6.0}
+    assert info.value.failed_ids == {str(i) for i in range(1, 21)}

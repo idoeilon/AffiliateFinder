@@ -344,3 +344,34 @@ def test_select_top_min_capped_by_max_and_top_n():
     assert len(select_top(a + b, top_n=10, max_per_category=2, min_per_category=4)) == 4
     # רצפה × קטגוריות > top_n: נשארים החזקים מבין השמורים
     assert [p.id for p in select_top(a + b, top_n=3, min_per_category=3)] == ["a0", "a1", "a2"]
+
+
+def test_verify_call_failed_is_unknown_not_rejected(tmp_path, caplog):
+    """הקריאה נכשלה (ApiCallLimit אחרי כל הניסיונות): לא "בלי עמלה מאומתת", לא נכתב פלט, ובעיה מדווחת."""
+    import logging
+    from src.sources.aliexpress import CommissionCheckFailed
+    caplog.set_level(logging.INFO)
+
+    class Banned(FixedSource):
+        def get_commissions(self, products):
+            raise CommissionCheckFailed("ApiCallLimit", {}, {p.id for p in products})
+
+    products = [make(id="a", title="Alpha Pan"), make(id="b", title="Bravo Pot")]
+    result = run_pipeline({"fixed": Banned(products)}, fixed_config(), tmp_path)
+    assert not result.saved and not (tmp_path / "latest.csv").exists()
+    assert any("אימות העמלות לא זמין" in p for p in result.problems)
+    assert "בלי עמלה מאומתת" not in caplog.text
+
+
+def test_verify_partial_failure_still_writes_nothing(tmp_path):
+    """חלק אומת וחלק לא ידוע: לא מפרסמים מטופ חלקי, והטופ הקודם נשמר."""
+    from src.sources.aliexpress import CommissionCheckFailed
+
+    class Half(FixedSource):
+        def get_commissions(self, products):
+            raise CommissionCheckFailed("ApiCallLimit", {"a": 9.0}, {"b"})
+
+    result = run_pipeline({"fixed": Half([make(id="a", title="Alpha Pan"), make(id="b", title="Bravo Pot")])},
+                          fixed_config(), tmp_path)
+    assert not result.saved
+    assert any("1 מתוך 2" in p for p in result.problems)

@@ -207,15 +207,21 @@ def select_balanced(products: list[Product], top_n: int, max_per_category: int =
     return rank_products(chosen)
 
 
-def verify_commissions(source: AffiliateSource, products: list[Product]) -> None:
-    """מעדכן commission_rate לערך האמיתי מהמקור. כשל = נשארת העמלה מהחיפוש."""
+def verify_commissions(source: AffiliateSource, products: list[Product]) -> set[str]:
+    """מעדכן commission_rate לערך האמיתי מהמקור, ומחזיר את המוצרים שמצבם לא ידוע.
+
+    מוצר שלא הוחזר = לא בתוכנית (נשאר commission_verified=False ונפסל בהמשך).
+    קריאה שנכשלה = לא ידוע: המזהים חוזרים לקורא, שלא פוסל אותם כ"בלי עמלה" אבל גם לא מפרסם."""
     if not products:
-        return
+        return set()
+    unknown: set[str] = set()
     try:
         rates = source.get_commissions(products)
     except Exception as exc:
-        log.warning("אימות עמלות נכשל ב-%s: %s (נשארות העמלות מהחיפוש)", source.name, exc)
-        return
+        # CommissionCheckFailed נושא את מה שכן אומת ואת מה שלא נבדק; שגיאה אחרת = הכול לא ידוע
+        rates = getattr(exc, "rates", None) or {}
+        unknown = set(getattr(exc, "failed_ids", None) or {p.id for p in products})
+        log.warning("אימות עמלות נכשל ב-%s ל-%d מוצרים: %s", source.name, len(unknown), exc)
     for product in products:
         rate = rates.get(product.id)
         if not rate:   # לא הוחזר, או הוחזר בלי עמלה (None / 0) - לא מאומת
@@ -225,6 +231,7 @@ def verify_commissions(source: AffiliateSource, products: list[Product]) -> None
                       product.commission_rate, rate)
         product.commission_rate = rate
         product.commission_verified = True
+    return unknown
 
 
 # ---------- ריצה ----------
@@ -281,7 +288,12 @@ def run_pipeline(sources: dict[str, AffiliateSource], config: dict, output_dir: 
         # אימות עמלה (לכולם, או למובילים), ואז סינון חוזר: עמלה אמיתית עלולה לרדת מתחת לסף
         limit = int(opts["verify_commission_top"] or 0)
         to_verify = rank_products(unique)[:limit] if limit > 0 else list(unique)
-        verify_commissions(source, to_verify)
+        unknown = verify_commissions(source, to_verify)
+        if unknown:
+            # לא פוסלים כ"בלי עמלה" ולא מפרסמים: הריצה לא כותבת פלט ומדווחת בטלגרם
+            problems.append(f"{name}: אימות העמלות לא זמין ({len(unknown)} מתוך {len(to_verify)} "
+                            "מוצרים לא נבדקו, AliExpress חסם או לא ענה). הטופ הקודם נשמר")
+            continue
         verified_ids = {p.id for p in to_verify}
         final = [p for p in unique if p.id not in verified_ids or not check_filters(p, filters)]
         if len(final) < len(unique):

@@ -318,7 +318,7 @@ def test_generate_link_waits_on_rate_limit():
     source.sleep = waits.append
     product = parse_product({"product_id": 7, "promotion_link": "https://s.click.aliexpress.com/s/LONG"})
     assert source.generate_link(product) == "https://s.click.aliexpress.com/e/_new"
-    assert waits == [1.5] and len(session.calls) == 2
+    assert waits == [2] and len(session.calls) == 2
 
 
 def test_parse_product_video_and_small_images():
@@ -391,3 +391,66 @@ def test_each_retry_is_freshly_signed():
     flaky_source(session).search_products({"name": "k"}, {})
     for sent in session.calls:
         assert sent["sign"] == sign_params(sent, "secret", "sha256")
+
+
+# ---------- מגבלת תדירות ואימות עמלה שנכשל ----------
+
+LIMIT = {"error_response": {"code": "ApiCallLimit", "msg": "Api access frequency exceeds the limit. "
+                                                         "this ban will last 1 seconds"}}
+
+
+def test_any_call_retries_api_call_limit_with_backoff():
+    session = FakeSession(LIMIT, LIMIT, LIMIT, product_response(DETAIL, raw(1, commission="7.0%")))
+    source = AliExpressSource({}, credentials=CREDS, session=session)
+    waits = []
+    source.sleep = waits.append
+    assert source.get_commissions([parse_product(raw(1))]) == {"1": 7.0}
+    assert waits == [2, 4, 6] and len(session.calls) == 4
+
+
+def test_api_call_limit_gives_up_after_four_retries():
+    session = FakeSession(*[LIMIT] * 5)
+    source = AliExpressSource({}, credentials=CREDS, session=session)
+    waits = []
+    source.sleep = waits.append
+    with pytest.raises(AliExpressError, match="ApiCallLimit"):
+        source.call(DETAIL, {})
+    assert waits == [2, 4, 6, 8] and len(session.calls) == 5
+
+
+def test_half_second_between_consecutive_calls():
+    session = FakeSession(LINK_RESPONSE, LINK_RESPONSE, LINK_RESPONSE)
+    source = AliExpressSource({"call_interval": 0.5}, credentials=CREDS, session=session)
+    now = [100.0]
+    source.clock = lambda: now[0]
+    waits = []
+    source.sleep = waits.append
+    source.call("x", {})                 # ראשונה: בלי המתנה
+    now[0] += 0.1
+    source.call("x", {})                 # 0.1 שניות אחרי: מחכים את השאר
+    now[0] += 2
+    source.call("x", {})                 # מספיק זמן עבר: בלי המתנה
+    assert waits == [0.4]
+
+
+def test_product_not_returned_vs_call_failed():
+    """לא הוחזר = לא בתוכנית (חסר במילון). הקריאה נכשלה = CommissionCheckFailed, לא "בלי עמלה"."""
+    from src.sources.aliexpress import CommissionCheckFailed
+    ok = FakeSession(product_response(DETAIL, raw(1, commission="7.0%")))
+    source = AliExpressSource({}, credentials=CREDS, session=ok)
+    assert source.get_commissions([parse_product(raw(1)), parse_product(raw(2))]) == {"1": 7.0}
+
+    down = FakeSession(*[LIMIT] * 10)
+    source = AliExpressSource({}, credentials=CREDS, session=down)
+    source.sleep = lambda s: None
+    with pytest.raises(CommissionCheckFailed) as info:
+        source.get_commissions([parse_product(raw(1)), parse_product(raw(2))])
+    assert info.value.failed_ids == {"1", "2"} and info.value.rates == {}
+    assert len(down.calls) == 10      # 5 ניסיונות לקריאה, ועוד סבב שלם לקבוצה
+
+
+def test_failed_batch_retried_once_then_succeeds():
+    session = FakeSession(*[LIMIT] * 5, product_response(DETAIL, raw(1, commission="7.0%")))
+    source = AliExpressSource({}, credentials=CREDS, session=session)
+    source.sleep = lambda s: None
+    assert source.get_commissions([parse_product(raw(1))]) == {"1": 7.0}

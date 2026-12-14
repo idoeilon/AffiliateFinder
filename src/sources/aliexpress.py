@@ -49,6 +49,10 @@ DEFAULTS = {
     "timeout": 20,
     # ניסיונות חוזרים ב-timeout / שגיאת רשת: המתנה לפני כל ניסיון חוזר (שניות)
     "retry_delays": [5, 15, 30],
+    # מגבלת תדירות (ApiCallLimit, "ban will last 1 seconds"): השהיה בין קריאות רצופות,
+    # ועל חסימה - המתנה הולכת וגדלה (2, 4, 6, 8 שניות) ועד 4 ניסיונות חוזרים
+    "call_interval": 0.5,
+    "rate_limit_delays": [2, 4, 6, 8],
 }
 
 ENDPOINT_METHODS = {
@@ -127,6 +131,17 @@ SUB_ID_KEY = "sub_id"
 
 class AliExpressError(Exception):
     pass
+
+
+class CommissionCheckFailed(AliExpressError):
+    """אימות העמלה נכשל (הקריאה עצמה, לא "המוצר לא הוחזר"). המצב של המוצרים לא ידוע.
+
+    rates = מה שכן אומת (מקבוצות שהצליחו), failed_ids = מוצרים שלא ידוע אם יש להם עמלה."""
+
+    def __init__(self, message: str, rates: dict, failed_ids: set[str]):
+        super().__init__(message)
+        self.rates = rates
+        self.failed_ids = failed_ids
 
 
 # ---------- חתימה ----------
@@ -236,6 +251,8 @@ class AliExpressSource(AffiliateSource):
         self.session = session or requests.Session()
         self._hotproduct_denied = False
         self.sleep = time.sleep  # מוחלף בבדיקות
+        self.clock = time.monotonic  # מוחלף בבדיקות
+        self._last_call: float | None = None
 
     # ----- קריאה בסיסית ל-API -----
 
@@ -276,8 +293,32 @@ class AliExpressSource(AffiliateSource):
             return response.json()
         raise AssertionError("לא אמור להגיע לכאן")
 
+    def _throttle(self) -> None:
+        """השהיה בין קריאות רצופות (call_interval), כדי לא להיחסם ב-ApiCallLimit."""
+        interval = float(self.opts["call_interval"] or 0)
+        if interval > 0 and self._last_call is not None:
+            wait = interval - (self.clock() - self._last_call)
+            if wait > 0:
+                self.sleep(round(wait, 3))
+        self._last_call = self.clock()
+
     def call(self, method: str, params: dict) -> dict:
-        """קורא ל-API ומחזיר את ה-result. מנסה md5 אם sha256 נדחה בשגיאת חתימה."""
+        """קורא ל-API ומחזיר את ה-result. על ApiCallLimit מחכה ומנסה שוב (rate_limit_delays)."""
+        delays = [float(d) for d in self.opts["rate_limit_delays"]]
+        for attempt in range(len(delays) + 1):
+            self._throttle()
+            try:
+                return self._call_once(method, params)
+            except AliExpressError as exc:
+                if "ApiCallLimit" not in str(exc) or attempt == len(delays):
+                    raise
+                log.warning("AliExpress %s: חסימת תדירות (ApiCallLimit), ניסיון חוזר %d/%d בעוד %g שניות",
+                            method, attempt + 1, len(delays), delays[attempt])
+                self.sleep(delays[attempt])
+        raise AssertionError("לא אמור להגיע לכאן")
+
+    def _call_once(self, method: str, params: dict) -> dict:
+        """קריאה אחת ל-API ומחזיר את ה-result. מנסה md5 אם sha256 נדחה בשגיאת חתימה."""
         data = self._request(method, params, self.sign_method)
         error = data.get("error_response")
         if error and self.sign_method == "sha256" and _is_signature_error(
@@ -371,22 +412,38 @@ class AliExpressSource(AffiliateSource):
         return products
 
     def get_commissions(self, products: list[Product]) -> dict[str, float | None]:
-        """עמלה אמיתית מ-productdetail.get, בקריאה אחת לכל קבוצה של עד 20 מוצרים."""
+        """עמלה אמיתית מ-productdetail.get, בקריאה אחת לכל קבוצה של עד 20 מוצרים.
+
+        מוצר שלא הוחזר = לא בתוכנית השותפים (חסר במילון). קריאה שנכשלה (גם אחרי הניסיונות
+        החוזרים) = לא ידוע: CommissionCheckFailed עם מה שכן אומת ועם המוצרים שלא נבדקו."""
         rates: dict[str, float | None] = {}
+        failed: set[str] = set()
+        errors: list[str] = []
         for start in range(0, len(products), DETAIL_BATCH):
             batch = products[start:start + DETAIL_BATCH]
+            params = {**self._common_params(), "product_ids": ",".join(p.id for p in batch)}
             try:
-                result = self.call(
-                    "aliexpress.affiliate.productdetail.get",
-                    {**self._common_params(), "product_ids": ",".join(p.id for p in batch)},
-                )
-            except AliExpressError as exc:
-                # קבוצה שנכשלה לא מפילה את השאר; המוצרים שבה נשארים בלי אימות
-                log.warning("productdetail.get נכשל לקבוצה של %d מוצרים: %s", len(batch), exc)
+                try:
+                    result = self.call("aliexpress.affiliate.productdetail.get", params)
+                except (AliExpressError, requests.RequestException) as exc:
+                    # ניסיון חוזר לכל הקבוצה אחרי הפסקה, לפני שמוותרים
+                    log.warning("productdetail.get נכשל לקבוצה של %d מוצרים (%s), מנסים שוב",
+                                len(batch), exc)
+                    self.sleep(float(self.opts["rate_limit_delays"][-1]))
+                    result = self.call("aliexpress.affiliate.productdetail.get", params)
+            except (AliExpressError, requests.RequestException) as exc:
+                # קבוצה שנכשלה לא מפילה את השאר; המוצרים שבה במצב "לא ידוע", לא "בלי עמלה"
+                log.warning("productdetail.get נכשל שוב לקבוצה של %d מוצרים: %s", len(batch), exc)
+                failed.update(p.id for p in batch)
+                errors.append(str(exc)[:200])
                 continue
             for raw in _as_list((result.get("products") or {}).get("product")):
                 # parse_product מעדיף hot_product_commission_rate אם קיים
                 rates[str(raw.get("product_id"))] = parse_product(raw).commission_rate
+        if failed:
+            raise CommissionCheckFailed(
+                f"אימות העמלות נכשל ל-{len(failed)} מתוך {len(products)} מוצרים: {errors[0]}",
+                rates, failed)
         return rates
 
     def get_product(self, product_id: str) -> Product | None:
@@ -397,7 +454,10 @@ class AliExpressSource(AffiliateSource):
         return parse_product(items[0], "לפי בקשה") if items else None
 
     def get_commission(self, product: Product) -> float | None:
-        return self.get_commissions([product]).get(product.id)
+        try:
+            return self.get_commissions([product]).get(product.id)
+        except CommissionCheckFailed:
+            return None   # לא ידוע; האימות המלא בהמשך הריצה יחליט
 
     def generate_link(self, product: Product, sub_id: str = "") -> str | None:
         """לינק שותפים קצר (s.click.aliexpress.com/e/_xxx).
@@ -457,16 +517,9 @@ class AliExpressSource(AffiliateSource):
         links = _as_list((result.get("promotion_links") or {}).get("promotion_link"))
         return (links[0].get("promotion_link") if links else None) or None
 
-    def _call_with_rate_limit(self, method: str, params: dict, attempts: int = 3) -> dict:
-        """link.generate מוגבל בתדירות (ApiCallLimit, חסימה של שנייה): מחכים ומנסים שוב."""
-        for attempt in range(1, attempts + 1):
-            try:
-                return self.call(method, params)
-            except AliExpressError as exc:
-                if "ApiCallLimit" not in str(exc) or attempt == attempts:
-                    raise
-                self.sleep(1.5 * attempt)
-        return {}
+    def _call_with_rate_limit(self, method: str, params: dict) -> dict:
+        """ההמתנה על ApiCallLimit נעשית עכשיו ב-call לכל הקריאות."""
+        return self.call(method, params)
 
     def list_categories(self) -> list[dict]:
         result = self.call("aliexpress.affiliate.category.get", {})
