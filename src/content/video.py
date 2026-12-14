@@ -11,6 +11,7 @@
 - עם קריינות ותזמון מילים: כתוביות מילה-מילה (המילה המוקראת בצהוב, src/content/captions.py)
   בפס בתחתית ה-safe zone, והחיתוכים בין הסצנות נופלים בהפסקות של הקריינות.
 - תמונות: zoom עדין + pan איטי לצד (כיוון מתחלף בין סצנות).
+- פתיחה עם נועה (אופציונלי, src/avatar): קליפ talking-head בתחילת הריל, crossfade לסצנות.
 """
 
 from __future__ import annotations
@@ -361,6 +362,35 @@ def scene_durations(scenes: list[dict], voice_seconds: float = 0.0) -> list[int]
     return durations
 
 
+def final_video_graph(captions_input: int | None, intro_input: int | None = None,
+                      hook_input: int | None = None, intro_seconds: float = 0.0,
+                      crossfade: float = 0.4) -> str:
+    """שכבות הווידאו בשלב האחרון: פתיחה עם נועה (crossfade) ואז כתוביות. הפלט: [v].
+
+    הפתיחה לא מאריכה את הריל: הסצנות ממשיכות מאותה נקודת זמן אחרי ה-crossfade,
+    כך שהקריינות, הכתוביות והחיתוכים נשארים מסונכרנים. טקסט ה-hook מונח גם על הפתיחה.
+    """
+    parts, base = [], "[0:v]"
+    if intro_input is not None and intro_seconds > crossfade:
+        start = intro_seconds - crossfade
+        norm = f"fps={FPS},settb=AVTB,{TO_TV}"
+        parts.append(f"[{intro_input}:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
+                     f"setsar=1,trim=duration={intro_seconds:.3f},setpts=PTS-STARTPTS[iv0]")
+        if hook_input is not None:
+            parts.append(f"[{hook_input}:v]format=rgba[hk];[iv0][hk]overlay=0:0:shortest=1[iv1]")
+        else:
+            parts.append("[iv0]null[iv1]")
+        parts.append(f"[iv1]{norm}[iv]")
+        parts.append(f"[0:v]trim=start={start:.3f},setpts=PTS-STARTPTS,{norm}[sv]")
+        parts.append(f"[iv][sv]xfade=transition=fade:duration={crossfade:.3f}:offset={start:.3f}[x]")
+        base = "[x]"
+    if captions_input is not None:
+        parts.append(f"[{captions_input}:v]format=rgba[cap];{base}[cap]overlay=0:0:eof_action=repeat,{TO_TV}[v]")
+    else:
+        parts.append(f"{base}{TO_TV}[v]")
+    return ";".join(parts)
+
+
 MIN_SCENE = 1.0     # סצנה לא קצרה משנייה
 VOICE_TAIL = 0.5    # כמה זמן אחרי המילה האחרונה הריל ממשיך
 
@@ -401,12 +431,15 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
                 session=None, preset: str = "veryfast", music: Path | None = None,
                 music_offset: float = 0.0, voice: Path | None = None,
                 voice_seconds: float = 0.0, words: list | None = None,
-                captions: bool = True) -> Path:
+                captions: bool = True, intro: Path | None = None, intro_seconds: float = 0.0,
+                crossfade: float = 0.4) -> Path:
     """מרנדר את הריל של טיוטה אחת. זורק VideoError אם אין ffmpeg או שהרינדור נכשל.
 
     music = קובץ שיר לרקע (או None); music_offset = מאיזו שנייה בשיר להתחיל.
     voice = קובץ הקריינות (או None); voice_seconds = אורך הדיבור.
     words = תזמון לכל מילה בקריינות: חיתוכים בקצב הקול, וכתוביות מילה-מילה (אם captions).
+    intro = קליפ פתיחה של נועה (talking-head) באורך intro_seconds, שמתחיל יחד עם הקריינות
+    ועובר לסצנות ב-crossfade. רק כשיש קריינות (הקליפ מדבר את משפט הפתיחה שלה).
     """
     ffmpeg_bin = find_tool(ffmpeg)
     ffprobe_bin = shutil.which("ffprobe") or shutil.which(str(Path(ffmpeg_bin).with_name("ffprobe")))
@@ -467,12 +500,21 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
             music_input = (["-i", str(music)] if music
                            else ["-f", "lavfi", "-t", "1", "-i", "anullsrc=r=44100:cl=stereo"])
             listing_caps = build_captions(words, font_path, folder / "captions", total) if band else None
-            if listing_caps:
-                video_in = ["-f", "concat", "-safe", "0", "-i", str(listing_caps)]
+            use_intro = bool(intro and Path(intro).exists() and intro_seconds > crossfade)
+            if listing_caps or use_intro:
+                video_in, next_input = [], 3
+                caps_idx = intro_idx = hook_idx = None
+                if listing_caps:
+                    video_in += ["-f", "concat", "-safe", "0", "-i", str(listing_caps)]
+                    caps_idx, next_input = next_input, next_input + 1
+                if use_intro:
+                    video_in += ["-i", str(intro), "-loop", "1", "-framerate", str(FPS),
+                                 "-t", f"{intro_seconds:.3f}", "-i", str(folder / "text_0.png")]
+                    intro_idx, hook_idx = next_input, next_input + 1
                 video_map = ["-map", "[v]", "-c:v", "libx264", "-preset", preset, "-crf", "22",
                              "-pix_fmt", "yuv420p", *COLOR_FLAGS]
-                graph = (voice_mix_filter(music_offset, total, bool(music))
-                         + f";[3:v]format=rgba[cap];[0:v][cap]overlay=0:0:eof_action=repeat,{TO_TV}[v]")
+                graph = (voice_mix_filter(music_offset, total, bool(music)) + ";"
+                         + final_video_graph(caps_idx, intro_idx, hook_idx, intro_seconds, crossfade))
             else:
                 video_in, video_map = [], ["-map", "0:v", "-c:v", "copy"]
                 graph = voice_mix_filter(music_offset, total, bool(music))

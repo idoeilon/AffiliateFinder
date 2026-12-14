@@ -86,8 +86,28 @@ def synthesize_voices(drafts: list[Draft], voice, cfg: dict, output_dir: Path, n
             draft.warnings.append(f"הקריינות נכשלה, הריל בלי קול: {exc}")
 
 
-def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetime) -> None:
-    """מרנדר ריל לכל טיוטה. כשל ברינדור לא מפיל את התוכן: הטיוטה נשלחת בלי סרטון."""
+def intro_for(draft: Draft, avatar, words: list, voice: Path | None, workdir: Path) -> dict:
+    """פרמטרי הפתיחה עם נועה ל-render_reel. כשל = ריל בלי פתיחה, עם אזהרה בטלגרם."""
+    if not avatar or not voice or not words:
+        return {}
+    from src.avatar.fal import AvatarError
+    try:
+        found = avatar.clip_for(words, voice, workdir)
+    except (AvatarError, OSError) as exc:
+        log.warning("הפתיחה עם נועה נכשלה ל-%s: %s", draft.product.id, exc)
+        draft.warnings.append(f"הפתיחה עם נועה נכשלה, הריל בלי פתיחה: {exc}")
+        return {}
+    if not found:
+        return {}
+    clip, seconds = found
+    return {"intro": clip, "intro_seconds": seconds, "crossfade": float(avatar.cfg["crossfade"])}
+
+
+def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetime, avatar=None) -> None:
+    """מרנדר ריל לכל טיוטה. כשל ברינדור לא מפיל את התוכן: הטיוטה נשלחת בלי סרטון.
+
+    avatar = FalAvatar (פתיחה עם נועה) או None.
+    """
     from src.content.video import VideoError, cleanup_videos, pick_music, render_reel
 
     folder = output_dir / "content" / "videos"
@@ -106,10 +126,12 @@ def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetim
             voice = Path(draft.voice_path) if draft.voice_path else None
             from src.voice.base import load_words
             words = load_words(voice) if voice else []
+            intro = intro_for(draft, avatar, words, voice, output_dir / "content" / "avatar")
             draft.video_path = str(render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"],
                                                music=track, music_offset=offset, voice=voice,
                                                voice_seconds=draft.voice_seconds, words=words,
-                                               captions=bool(cfg.get("word_captions", True))))
+                                               captions=bool(cfg.get("word_captions", True)),
+                                               **intro))
             draft.music_track = track.name if track else ""
             if track:
                 log.info("ריל %s: מוזיקה %s מ-%gs", draft.product.id, track.name, offset)
@@ -284,7 +306,10 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
         voice = voice or _build_voice(config, credentials, cfg["voice_profile"])
         if voice:
             synthesize_voices(drafts, voice, cfg, output_dir, now)
-        render_videos(drafts, cfg, output_dir, now)
+        from src.avatar.fal import build_avatar
+        from src.core.settings import load_ha_options
+        avatar = build_avatar(config, credentials, output_dir / "content" / "avatar", load_ha_options())
+        render_videos(drafts, cfg, output_dir, now, avatar)
 
     if drafts:
         path = save_drafts(drafts, output_dir, now, rate, rate_source)

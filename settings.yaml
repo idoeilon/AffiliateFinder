@@ -99,6 +99,19 @@ analytics:
   enabled: true
   lookback_days: 14
 
+avatar:
+  # פתיחה עם נועה: קליפ talking-head של עד 3 שניות (תמונת נועה + אודיו משפט הפתיחה מהקריינות)
+  # בתחילת הריל, עם crossfade לסצנות. דורש FAL_KEY (fal_key ב-add-on). ברירת מחדל: כבוי.
+  # avatar_enabled / avatar_image_path ב-add-on דורסים. משפט פתיחה זהה = מה-cache, בלי לייצר מחדש.
+  enabled: false
+  image_path: assets/avatar/noa.png     # תמונת הבסיס של נועה (פנים מול המצלמה, 9:16 או ריבוע)
+  model: fal-ai/sadtalker               # מודל talking-head ב-fal (לבדוק מול החשבון)
+  image_field: source_image_url         # שם שדה התמונה בקלט המודל
+  audio_field: driven_audio_url         # שם שדה האודיו בקלט המודל
+  extra_input: {}
+  max_seconds: 3
+  crossfade: 0.4
+
 finance:
   # כספים לדוח היומי: הכנסה (עמלות מ-aliexpress.affiliate.order.list), עלות ורווח,
   # להיום ומתחילת החודש. העלויות הן הערכה לפי שימוש בפועל ובמחירים שכאן (דולרים).
