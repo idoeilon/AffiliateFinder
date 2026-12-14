@@ -425,6 +425,21 @@ metric שלא קיים או שאין עליו הרשאה – מדלגים עלי
 (בית/מטבח), לפי סלוט שעה ולפי מוזיקה. ההרשאות הדרושות: `read_insights`,
 `pages_read_engagement`, `instagram_manage_insights`.
 
+## TikTok (תשתית)
+
+אחרי הפרסום ב-Meta, כל טיוטה עולה גם ל-TikTok, פעם אחת בלבד (`tt_*` בטבלת drafts).
+כשל ב-TikTok לא משפיע על הפרסום בפייסבוק ובאינסטגרם. ברירת המחדל: כבוי.
+- **ידני** (`tiktok_manual: true`): כל עוד אין אישור API. הבוט שולח לטלגרם את הסרטון ואת הכיתוב
+  כ-`<code>`, ומעתיקים אותם בנגיעה אחת להעלאה מהנייד. בהעלאה מסמנים AI-generated ו-Branded content.
+- **אוטומטי** (`tiktok_enabled: true`): Content Posting API, direct post. השלבים:
+  refresh token, creator_info, video/init (FILE_UPLOAD), העלאה, status/fetch.
+  הטוקנים נשלחים ב-header בלבד, והסודות ב-.env או ב-add-on (`tiktok_client_key`,
+  `tiktok_client_secret`, `tiktok_refresh_token`).
+- **הכיתוב:** גוף הכיתוב של הריל, "🔗 הלינק בפרופיל", עד 5 האשטגים, ושורת הגילוי
+  (#פרסומת, קישור שותפים, נועה היא דמות AI) תמיד בסוף. `is_aigc` מסמן תוכן AI.
+- **פרטיות:** אפליקציה שלא עברה audit יכולה לפרסם רק `SELF_ONLY`, וזו ברירת המחדל.
+  TikTok לא מאפשרת Branded content בפוסט פרטי, ולכן הוא נכבה אז. הגילוי נשאר בכיתוב.
+
 ## לולאת למידה
 
 נתוני האנליסט משפיעים על בחירת המוצרים ועל התוכן (`learning:` ב-settings.yaml):

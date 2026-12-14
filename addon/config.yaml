@@ -35,6 +35,11 @@ options:
   avatar_image_path: ""
   fal_key: ""
   comment_links_enabled: false
+  tiktok_enabled: false
+  tiktok_manual: false
+  tiktok_client_key: ""
+  tiktok_client_secret: ""
+  tiktok_refresh_token: ""
 schema:
   app_key: str
   app_secret: password
@@ -60,3 +65,8 @@ schema:
   avatar_image_path: str
   fal_key: password
   comment_links_enabled: bool
+  tiktok_enabled: bool
+  tiktok_manual: bool
+  tiktok_client_key: password
+  tiktok_client_secret: password
+  tiktok_refresh_token: password

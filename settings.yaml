@@ -113,6 +113,18 @@ avatar:
   max_seconds: 3
   crossfade: 0.4
 
+# TikTok: direct post דרך Content Posting API, או ידני (manual: הסרטון והכיתוב נשלחים לטלגרם).
+# רץ אחרי הפרסום ב-Meta, פעם אחת לכל טיוטה. tiktok_enabled / tiktok_manual ב-add-on דורסים.
+# עד שהאפליקציה עוברת audit מותר רק SELF_ONLY (פרטי); אחר כך PUBLIC_TO_EVERYONE
+tiktok:
+  enabled: false
+  manual: false
+  privacy_level: SELF_ONLY
+  is_aigc: true            # תווית AI-generated (נועה היא דמות AI)
+  brand_content: true      # Branded content (קישורי שותפים). TikTok לא מאפשרת אותו בפרסום פרטי
+  hashtags_max: 5
+  extra_hashtags: []
+
 # לולאת למידה: נתוני האנליסט נותנים משקל לבחירת המוצרים (×0.7 עד ×1.5 לקטגוריה,
 # רק אחרי min_posts פוסטים), explore = חלק הבחירות שנשארות אקראיות.
 # הקופירייטר כותב 2 hooks, העורך בוחר, והסוג נשמר. סיכום שבועי בטלגרם ביום ראשון (weekly_day 6)

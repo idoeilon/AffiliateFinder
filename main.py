@@ -204,7 +204,9 @@ def build_approval_bot(config: dict, db_path: Path):
     from src.finance.summary import finance_settings
     from src.engage.comment_links import settings as comment_settings
     niches = {category: niche for (_, category), niche in niche_map(config).items()}
-    bot = ApprovalBot(sender, db_path, settings, publisher=publisher,
+    from src.publish.tiktok import build_tiktok
+    tiktok, tiktok_cfg = build_tiktok(config, sender)
+    bot = ApprovalBot(sender, db_path, settings, publisher=publisher, tiktok=tiktok, tiktok_cfg=tiktok_cfg,
                       after_publish=build_bio_updater(config, db_path),
                       daily_jobs=build_daily_jobs(config, db_path, publisher),
                       report_context={"niches": niches, "finance": finance_settings(config),
