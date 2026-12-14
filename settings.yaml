@@ -70,6 +70,13 @@ voice:
 
 publish:
   # שלב 3: אישור בטלגרם (✅ פרסם / ❌ דלג) ותור פרסום
+  # mode: auto = טיוטה שעברה את כל בדיקות הכללים וקיבלה ציון עורך auto_min_score ומעלה
+  #   מתפרסמת לבד בסלוט הבא (פייסבוק + אינסטגרם), עם הודעת ❌ ביטול reminder_minutes לפני.
+  #   טיוטה שנכשלה בבדיקות מחכה ל-✅ ידני. approve = הכול רק אחרי ✅.
+  #   publish_mode ב-add-on / PUBLISH_MODE ב-.env דורסים. בטלגרם: /pause /resume /status
+  mode: auto
+  auto_min_score: 7
+  reminder_minutes: 60
   timezone: Asia/Jerusalem
   slots: ["12:30", "17:30", "20:30"]   # טיוטה שאושרה נכנסת לסלוט הפנוי הבא
   approval_hours: 48         # טיוטה שלא אושרה עד אז - פגה

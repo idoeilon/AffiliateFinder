@@ -155,19 +155,53 @@ def print_drafts(drafts: list[Draft]) -> None:
     print("=" * 70)
 
 
+def auto_blockers(draft: Draft, settings: dict, paused: bool) -> list[str]:
+    """למה הטיוטה לא תתפרסם לבד במצב auto (ריק = תתפרסם)."""
+    reasons = []
+    if paused:
+        reasons.append("הפרסום מושהה (/resume)")
+    if draft.warnings:
+        reasons.append("לא עברה את בדיקות הכללים")
+    min_score = int(settings["auto_min_score"])
+    if draft.editor_score is None:
+        reasons.append("אין ציון עורך")
+    elif draft.editor_score < min_score:
+        reasons.append(f"ציון עורך {draft.editor_score}/10 (צריך {min_score})")
+    if not draft.video_path:
+        reasons.append("אין ריל")
+    return reasons
+
+
 def send_approval(sender, db_path: Path, draft: Draft, index: int, total: int,
                   now: datetime, config: dict) -> None:
-    """רושם את הטיוטה בטבלת drafts ושולח הודעה עם ✅ פרסם / ❌ דלג.
+    """רושם את הטיוטה בטבלת drafts ושולח הודעה.
 
+    approve: ✅ פרסם / ❌ דלג. auto: טיוטה שעברה את כל בדיקות הכללים וקיבלה ציון
+    auto_min_score ומעלה נכנסת לבד לסלוט הבא, עם ❌ ביטול; אחרת מחכה ל-✅ ידני.
     כשל כאן לא מבטל את הטיוטה שכבר נשלחה - רק לא יהיו לה כפתורים.
     """
-    from src.delivery.approval_bot import created_now, pending_message
+    from src.core.events import get_state
+    from src.delivery.approval_bot import PAUSED_KEY, auto_message, created_now, pending_message
     from src.publish import queue
 
     try:
         settings = queue.publish_settings(config)
-        draft_id = queue.add_draft(db_path, draft, created_now(now, settings["timezone"]))
-        text, buttons = pending_message(queue.get_draft(db_path, draft_id), index, total)
+        created = created_now(now, settings["timezone"])
+        draft_id = queue.add_draft(db_path, draft, created)
+        text = buttons = None
+        if settings["mode"] == "auto":
+            blockers = auto_blockers(draft, settings, get_state(db_path, PAUSED_KEY) == "1")
+            slot = None if blockers else queue.auto_queue(
+                db_path, draft_id, created, settings["slots"], float(settings["reminder_minutes"]))
+            if slot:
+                log.info("טיוטה %d (%s) שובצה אוטומטית ל-%s", draft_id, draft.product.id, slot.isoformat())
+                text, buttons = auto_message(queue.get_draft(db_path, draft_id), slot, created,
+                                             index, total)
+            else:
+                text, buttons = pending_message(queue.get_draft(db_path, draft_id), index, total,
+                                                not_auto="; ".join(blockers))
+        if text is None:
+            text, buttons = pending_message(queue.get_draft(db_path, draft_id), index, total)
         message_id = sender.send_text(text, buttons)
         if message_id:
             queue.set_message_id(db_path, draft_id, message_id)

@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+from src.core.events import get_state, set_state
 from src.delivery.telegram import TelegramSender
 from src.publish import queue
 
@@ -71,16 +72,41 @@ def score_line(row: dict) -> str:
     return f"\n{head}" + (f" · {html.escape(reason[:200])}" if reason else "")
 
 
-def pending_message(row: dict, index: int | None = None, total: int | None = None):
+PAUSED_KEY = "publishing_paused"
+
+
+def pending_message(row: dict, index: int | None = None, total: int | None = None,
+                    not_auto: str = ""):
     label = f"טיוטה {index}/{total}" if index else "טיוטה"
     music = f"\n🎵 {html.escape(track_title(row['music_track']))}" if row.get("music_track") else ""
-    text = f"🗳️ <b>{label}</b> · {_head(row)}{score_line(row)}{music}\nלפרסם כ-Reel?"
+    why = f"\n✋ לא תתפרסם לבד: {html.escape(not_auto)}" if not_auto else ""
+    text = f"🗳️ <b>{label}</b> · {_head(row)}{score_line(row)}{music}{why}\nלפרסם כ-Reel?"
     return text, [[("✅ פרסם", f"pub:{row['id']}"), ("❌ דלג", f"skip:{row['id']}")]]
 
 
 def queued_message(row: dict, slot: datetime, now: datetime):
     text = f"⏳ <b>בתור לפרסום</b> · {slot_text(slot, now)}\n{_head(row)}"
     return text, [[("🚀 פרסם עכשיו", f"now:{row['id']}"), ("↩️ ביטול", f"undo:{row['id']}")]]
+
+
+def auto_message(row: dict, slot: datetime, now: datetime, index: int | None = None,
+                 total: int | None = None):
+    """מצב auto: הטיוטה שובצה לבד. ❌ ביטול מחזיר אותה להמתנה לאישור ידני."""
+    label = f"טיוטה {index}/{total}" if index else "טיוטה"
+    text = (f"🤖 <b>{label} · תתפרסם אוטומטית</b> · {slot_text(slot, now)}\n{_head(row)}"
+            f"{score_line(row)}\nפייסבוק + אינסטגרם. שעה לפני תגיע תזכורת.")
+    return text, [[("❌ ביטול", f"cancel:{row['id']}"), ("🚀 פרסם עכשיו", f"now:{row['id']}")]]
+
+
+def reminder_message(row: dict, slot: datetime, now: datetime):
+    minutes = max(0, round((slot - now).total_seconds() / 60))
+    text = (f"⏰ <b>בעוד {minutes} דקות מתפרסם אוטומטית</b> · {slot.strftime('%H:%M')}\n"
+            f"{_head(row)}{score_line(row)}")
+    return text, [[("❌ ביטול", f"cancel:{row['id']}")]]
+
+
+def cancelled_message(row: dict):
+    return f"❌ <b>הפרסום האוטומטי בוטל</b> · {_head(row)}\nהטיוטה מחכה ל-✅ / ❌.", None
 
 
 def publishing_message(row: dict):
@@ -155,6 +181,9 @@ class ApprovalBot:
     # ---------- לחיצות ----------
 
     def handle_update(self, update: dict) -> None:
+        if update.get("message"):
+            self.handle_command(update["message"])
+            return
         cq = update.get("callback_query")
         if not cq:
             return
@@ -183,6 +212,16 @@ class ApprovalBot:
             log.info("טיוטה %d (%s) אושרה, בתור ל-%s", draft_id, row["product_id"], slot.isoformat())
             self._edit(row, *queued_message(row, slot, now))
             return f"✅ בתור: {slot_text(slot, now)}"
+        if action == "cancel":
+            if not queue.cancel_auto(self.db_path, draft_id, now):
+                return f"אי אפשר לבטל ({row['status']})"
+            log.info("הפרסום האוטומטי של טיוטה %d (%s) בוטל", draft_id, row["product_id"])
+            fresh = queue.get_draft(self.db_path, draft_id) or row
+            self._edit(row, *pending_message(fresh))
+            if row.get("reminder_message_id"):
+                self._edit({**row, "telegram_message_id": row["reminder_message_id"]},
+                           *cancelled_message(row))
+            return "❌ בוטל - הטיוטה מחכה לאישור"
         if action == "skip":
             if not queue.skip(self.db_path, draft_id, now):
                 return f"כבר טופלה ({row['status']})"
@@ -194,6 +233,8 @@ class ApprovalBot:
                 return f"אפשר לפרסם עכשיו רק טיוטה שבתור ({row['status']})"
             if not self.publisher:
                 return "אין חיבור ל-Meta (META_ACCESS_TOKEN) - הטיוטה תחכה בתור"
+            if self.paused():
+                return "⏸️ הפרסום מושהה - יתפרסם אחרי /resume"
             log.info("טיוטה %d (%s): פרסם עכשיו", draft_id, row["product_id"])
             return "🚀 מפרסם עכשיו, זה לוקח כדקה-שתיים"
         if action == "retry":
@@ -216,6 +257,68 @@ class ApprovalBot:
             return "↩️ בוטל, הטיוטה ממתינה שוב"
         return "פעולה לא מוכרת"
 
+    # ---------- פקודות: /pause /resume /status ----------
+
+    def paused(self) -> bool:
+        return get_state(self.db_path, PAUSED_KEY) == "1"
+
+    def handle_command(self, message: dict) -> None:
+        chat_id = str((message.get("chat") or {}).get("id", ""))
+        if chat_id != self.sender.chat_id:
+            log.warning("פקודה מצ'אט לא מורשה (%s) - מתעלמים", chat_id)
+            return
+        command = (message.get("text") or "").strip().split()[0:1]
+        command = command[0].split("@")[0].lower() if command else ""
+        now = self.now_fn()
+        if command == "/pause":
+            set_state(self.db_path, PAUSED_KEY, "1")
+            log.info("הפרסום הושהה (/pause)")
+            self._notify("⏸️ <b>הפרסום מושהה</b>\nשום דבר לא יתפרסם (גם לא אוטומטית) עד /resume.\n"
+                         "טיוטות חדשות יחכו לאישור ידני.")
+        elif command == "/resume":
+            set_state(self.db_path, PAUSED_KEY, "0")
+            moved = queue.reschedule_overdue(self.db_path, now, self.settings["slots"],
+                                             float(self.settings["reminder_minutes"]))
+            log.info("הפרסום חודש (/resume), %d טיוטות הוזזו", len(moved))
+            lines = ["▶️ <b>הפרסום חודש</b>"]
+            lines += [f"• {_head(row)} → {slot_text(slot, now)}" for row, slot in moved]
+            self._notify("\n".join(lines))
+        elif command in ("/status", "/start"):
+            self._notify(self.status_text(now))
+        elif command.startswith("/"):
+            self._notify("פקודות: /pause /resume /status")
+
+    def status_text(self, now: datetime) -> str:
+        mode = {"auto": "אוטומטי 🤖", "approve": "באישור ידני ✅"}.get(self.settings.get("mode"), "-")
+        lines = [f"ℹ️ <b>מצב פרסום</b>: {mode}" + (" · ⏸️ מושהה" if self.paused() else ""),
+                 f"פלטפורמות: {' + '.join(self.platforms()) or 'אין חיבור ל-Meta'}"]
+        upcoming = [r for r in queue.queued(self.db_path)][:5]
+        for row in upcoming:
+            slot = datetime.fromisoformat(row["scheduled_for"])
+            lines.append(f"• {slot_text(slot, now)} · {_head(row)}" + (" 🤖" if row.get("auto") else ""))
+        if not upcoming:
+            lines.append("אין טיוטות בתור")
+        return "\n".join(lines)
+
+    # ---------- תזכורת לפני פרסום אוטומטי ----------
+
+    def send_reminders(self) -> int:
+        """שעה (reminder_minutes) לפני פרסום אוטומטי: הודעה עם ❌ ביטול. לא בזמן השהיה."""
+        if self.paused():
+            return 0
+        now = self.now_fn()
+        sent = 0
+        for row in queue.reminders_due(self.db_path, now, float(self.settings["reminder_minutes"])):
+            slot = datetime.fromisoformat(row["scheduled_for"])
+            try:
+                message_id = self.sender.send_text(*reminder_message(row, slot, now))
+            except Exception:
+                log.exception("תזכורת לטיוטה %d נכשלה, ננסה שוב", row["id"])
+                continue
+            queue.mark_reminded(self.db_path, row["id"], now, message_id)
+            sent += 1
+        return sent
+
     def _edit(self, row: dict, text: str, buttons) -> None:
         if row.get("telegram_message_id"):
             try:
@@ -230,6 +333,8 @@ class ApprovalBot:
         now = self.now_fn()
         rows = queue.due(self.db_path, now)
         if not rows:
+            return 0
+        if self.paused():  # הטיוטות נשארות בתור; /resume מזיז אותן לסלוטים הבאים
             return 0
         if not self.publisher:
             if not self._warned_no_publisher:
@@ -322,7 +427,8 @@ class ApprovalBot:
                                  report.last_sent(self.db_path)):
             return False
         try:
-            self.sender.send_text(report.build_report(self.db_path, now))
+            self.sender.send_text(report.build_report(self.db_path, now, paused=self.paused(),
+                                                      mode=str(self.settings.get("mode", ""))))
         except Exception:
             log.exception("שליחת הדוח היומי נכשלה, ננסה שוב בסבב הבא")
             return False
@@ -365,8 +471,9 @@ class ApprovalBot:
     def run_forever(self, stop: threading.Event | None = None,
                     sleep: Callable[[float], None] = time.sleep) -> None:
         stop = stop or threading.Event()
-        log.info("בוט האישור פועל (סלוטים: %s, %s, פרסום: %s)", ", ".join(self.settings["slots"]),
-                 self.settings["timezone"], " + ".join(self.platforms()) or "כבוי - אין טוקן")
+        log.info("בוט האישור פועל (מצב %s%s, סלוטים: %s, %s, פרסום: %s)",
+                 self.settings.get("mode", "approve"), ", מושהה" if self.paused() else "",
+                 ", ".join(self.settings["slots"]), self.settings["timezone"], " + ".join(self.platforms()) or "כבוי - אין טוקן")
         for row in queue.recover_interrupted(self.db_path, self.now_fn()):
             log.warning("טיוטה %d נקטעה באמצע פרסום - סומנה כנכשלה", row["id"])
             self._edit(row, *failed_message(row, "הפרסום נקטע באמצע. לבדוק בדף לפני ניסיון חוזר."))
@@ -374,6 +481,7 @@ class ApprovalBot:
             try:
                 self.expire()
                 self.maybe_send_report()
+                self.send_reminders()
                 self.publish_due()
                 self.poll_once()
                 self.publish_due()  # "פרסם עכשיו" שנלחץ הרגע - בלי לחכות לסבב הבא

@@ -206,11 +206,7 @@ def build_approval_bot(config: dict, db_path: Path):
 def bot_settings(config: dict) -> dict:
     """הגדרות publish מ-settings.yaml, ו-options של ה-add-on דורסים (report_time)."""
     from src.publish.queue import publish_settings
-    settings = publish_settings(config)
-    options = load_ha_options()
-    if options.get("report_time") is not None:
-        settings["report_time"] = str(options["report_time"])
-    return settings
+    return publish_settings(config)
 
 
 def report_command(config: dict, db_path: Path) -> int:
