@@ -21,7 +21,6 @@ log = logging.getLogger(__name__)
 
 API = "https://api.telegram.org/bot{token}/{method}"
 CAPTION_LIMIT = 1024
-MESSAGE_LIMIT = 4096
 # מקום לכותרת ולתגיות ה-HTML מסביב לבלוק, והגנה מפני escape שמאריך את הטקסט
 CHUNK = 3500
 

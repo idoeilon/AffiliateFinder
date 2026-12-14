@@ -44,7 +44,7 @@ DEFAULTS = {
 ELEVENLABS_API = "https://api.elevenlabs.io"
 ALIEXPRESS_KINDS = ("איתור", "הזמנות")
 STATE_PREFIX = "alert:"
-STATE_LAST_EVENT = "supervisor_last_event"
+STATE_LAST_EVENT = "supervisor_last_event_id"
 STATE_SCOPES = "meta_scopes"   # נקרא ע"י src.engage.comment_links
 
 
@@ -53,6 +53,22 @@ def settings(config: dict) -> dict:
 
 
 # ---------- בדיקות (כל אחת מחזירה הודעה, או None כשהכול תקין) ----------
+
+def drafts_deadline_for(deadline: str, run_time: str, margin_hours: int = 3) -> str:
+    """השעה שבה מתריעים על "אין טיוטות": לא לפני run_time + מרווח, כדי שלא תצא התראה
+    כל יום לפני שהתוכן בכלל רץ (למשל run_time=10:00 מול ברירת המחדל 10:00)."""
+    if not run_time:
+        return deadline
+    try:
+        hour, minute = (int(x) for x in run_time.split(":"))
+    except ValueError:
+        return deadline
+    earliest = min(hour + margin_hours, 23) * 60 + (minute if hour + margin_hours <= 23 else 0)
+    d_hour, d_minute = (int(x) for x in deadline.split(":"))
+    if d_hour * 60 + d_minute >= earliest:
+        return deadline
+    return f"{earliest // 60:02d}:{earliest % 60:02d}"
+
 
 def check_no_drafts(db_path: Path, now: datetime, deadline: str) -> str | None:
     hour, minute = (int(x) for x in deadline.split(":"))
@@ -105,11 +121,28 @@ def check_meta_token(publisher, db_path: Path) -> str | None:
 
 
 def check_aliexpress(db_path: Path) -> str | None:
-    """שגיאות חדשות מאז הבדיקה הקודמת, ממה שקשור ל-AliExpress."""
-    last = get_state(db_path, STATE_LAST_EVENT)
-    fresh = [e for e in events(db_path, level="error") if e["at"] > last]
+    """שגיאות חדשות מאז הבדיקה הקודמת, ממה שקשור ל-AliExpress.
+
+    "חדש" לפי rowid (סדר הכתיבה) ולא לפי הזמן: אירועים נכתבים באזורי זמן שונים
+    (המכולה / ירושלים), ומחרוזות ISO עם offset שונה לא ממוינות נכון.
+    בהפעלה הראשונה רק מסמנים נקודת התחלה, בלי התראה על שגיאות ישנות.
+    """
+    if not db_path.exists():
+        return None
+    with sqlite3.connect(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("CREATE TABLE IF NOT EXISTS events (at TEXT NOT NULL, kind TEXT NOT NULL,"
+                     " level TEXT NOT NULL, message TEXT)")
+        last = get_state(db_path, STATE_LAST_EVENT)
+        if not last.isdigit():
+            top = conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()[0]
+            set_state(db_path, STATE_LAST_EVENT, str(top))
+            return None
+        fresh = [dict(r) for r in conn.execute(
+            "SELECT rowid AS id, * FROM events WHERE level = 'error' AND rowid > ? ORDER BY rowid",
+            (int(last),))]
     if fresh:
-        set_state(db_path, STATE_LAST_EVENT, fresh[-1]["at"])
+        set_state(db_path, STATE_LAST_EVENT, str(fresh[-1]["id"]))
     related = [e for e in fresh if e["kind"] in ALIEXPRESS_KINDS
                and ("aliexpress" in (e["message"] or "").lower() or e["kind"] == "הזמנות")]
     if not related:

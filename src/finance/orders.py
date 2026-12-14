@@ -21,6 +21,7 @@ from pathlib import Path
 import requests
 
 from src.sources.aliexpress import AliExpressError, _as_list, _to_float
+from src.core.migrations import add_column
 
 log = logging.getLogger(__name__)
 
@@ -60,7 +61,7 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     columns = {row[1] for row in conn.execute("PRAGMA table_info(orders)")}
     for column in _ADDED_COLUMNS:
         if column not in columns:
-            conn.execute(f"ALTER TABLE orders ADD COLUMN {column} TEXT")
+            add_column(conn, "orders", f"{column} TEXT")
     return conn
 
 

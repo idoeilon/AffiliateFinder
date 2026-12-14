@@ -152,3 +152,24 @@ def test_daily_jobs_run_once_before_report_and_failures_dont_block(tmp_path):
     assert len(ran) == 1
     from src.core.events import events
     assert any(e["kind"] == "אנליסט" and "graph down" in e["message"] for e in events(db))
+
+
+def test_daily_jobs_run_even_when_report_is_off(tmp_path):
+    """report_time ריק מכבה רק את הדוח: האנליסט וההזמנות עדיין רצים פעם ביום (גם אחרי הפעלה מחדש)."""
+    db = tmp_path / "db.sqlite"
+    ran = []
+    clock = [at(14, 20)]
+
+    def make_bot():
+        return ApprovalBot(TelegramSender("T", "123", session=FakeBotSession()), db,
+                           {**SETTINGS, "report_time": ""}, now_fn=lambda: clock[0],
+                           daily_jobs={"הזמנות": lambda now: ran.append(now)})
+    bot = make_bot()
+    assert bot.maybe_send_report() is False and ran == []        # לפני 21:00
+    clock[0] = at(14, 21, 5)
+    assert bot.maybe_send_report() is False and len(ran) == 1
+    make_bot().maybe_send_report()                                # הפעלה מחדש באותו יום
+    assert len(ran) == 1
+    clock[0] = at(15, 21, 5)
+    make_bot().maybe_send_report()
+    assert len(ran) == 2

@@ -24,6 +24,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from src.core.migrations import add_column
+
 DRAFTS_SCHEMA = """
 CREATE TABLE IF NOT EXISTS drafts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -120,7 +122,7 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     columns = {row[1] for row in conn.execute("PRAGMA table_info(drafts)")}
     for column in _ADDED_COLUMNS:
         if column not in columns:
-            conn.execute(f"ALTER TABLE drafts ADD COLUMN {column} TEXT")
+            add_column(conn, "drafts", f"{column} TEXT")
     return conn
 
 

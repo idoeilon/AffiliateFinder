@@ -232,3 +232,22 @@ def test_elevenlabs_network_error_has_no_url():
 
     alert = check_elevenlabs("KEY", 0.1, session=Down())
     assert alert and "ConnectionError" in alert and "/v1/" not in alert and "KEY" not in alert
+
+
+def test_aliexpress_check_ignores_timezone_order_and_old_errors(tmp_path):
+    from datetime import datetime, timezone
+    db = tmp_path / "a.db"
+    ev.record_event(db, "איתור", "aliexpress: ישנה מלפני ההפעלה", at=at(13, 6))
+    assert watchdog.check_aliexpress(db) is None               # הפעלה ראשונה: בלי התראה על ישן
+    ev.record_event(db, "הזמנות", "order.list: 500", at=at(14, 21))          # 21:00+02:00
+    assert watchdog.check_aliexpress(db)
+    # מאוחר יותר בפועל, אבל ב-UTC המחרוזת "קטנה" יותר
+    ev.record_event(db, "איתור", "aliexpress: נכשל", at=datetime(2026, 12, 14, 20, 30, tzinfo=timezone.utc))
+    assert "aliexpress: נכשל" in watchdog.check_aliexpress(db)
+
+
+def test_drafts_deadline_follows_run_time():
+    assert watchdog.drafts_deadline_for("10:00", "06:00") == "10:00"
+    assert watchdog.drafts_deadline_for("10:00", "10:30") == "13:30"
+    assert watchdog.drafts_deadline_for("10:00", "22:15") == "23:00"
+    assert watchdog.drafts_deadline_for("10:00", "") == "10:00"

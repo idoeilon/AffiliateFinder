@@ -152,3 +152,18 @@ def test_sync_orders_network_error_without_url(tmp_path):
     with pytest.raises(AliExpressError) as err:
         sync_orders(Down(), tmp_path / "a.db", datetime(2026, 12, 14))
     assert "/sync" not in str(err.value)
+
+
+def test_rejected_sub_id_is_not_recorded_on_draft():
+    """ה-API דחה את custom_parameters: tagged_link מחזיר None והטיוטה לא נרשמת עם sub ID."""
+    from datetime import datetime
+    from src.content.runner import tag_links
+    source = AliExpressSource({}, credentials=CREDS, session=FakeSession(ERROR))
+    item = parse_product({"product_id": 7, "promotion_link": "https://s.click.aliexpress.com/e/_have",
+                          "product_detail_url": "https://www.aliexpress.com/item/7.html"})
+    assert source.tagged_link(item, "af1") is None
+    copies, tagged = tag_links([item], datetime(2026, 12, 14), source.tagged_link)
+    assert tagged == {} and copies[0].affiliate_url == "https://s.click.aliexpress.com/e/_have"
+    ok = AliExpressSource({}, credentials=CREDS, session=FakeSession(LINK_RESPONSE))
+    copies, tagged = tag_links([item], datetime(2026, 12, 14), ok.tagged_link)
+    assert list(tagged.values()) == ["af2612147"]

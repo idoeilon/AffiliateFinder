@@ -204,3 +204,9 @@ def test_bot_runs_interval_job_every_15_minutes(tmp_path):
     bot.interval_jobs = {"y": (15, boom)}
     bot.run_interval_jobs()
     assert any(e["kind"] == "y" for e in ev.events(db, "error"))
+
+
+def test_addon_option_overrides_settings():
+    from src.engage.comment_links import settings
+    assert settings({"comment_links": {"enabled": False}}, {"comment_links_enabled": True})["enabled"] is True
+    assert settings({"comment_links": {"enabled": True}}, {})["enabled"] is True

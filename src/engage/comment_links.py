@@ -66,8 +66,12 @@ CREATE TABLE IF NOT EXISTS comment_replies (
 """
 
 
-def settings(config: dict) -> dict:
-    return {**DEFAULTS, **(config.get("comment_links") or {})}
+def settings(config: dict, options: dict | None = None) -> dict:
+    """הגדרות settings.yaml, ו-comment_links_enabled מה-add-on גובר כשהוא קיים."""
+    cfg = {**DEFAULTS, **(config.get("comment_links") or {})}
+    if options and "comment_links_enabled" in options:
+        cfg["enabled"] = bool(options["comment_links_enabled"])
+    return cfg
 
 
 def _connect(db_path: Path) -> sqlite3.Connection:

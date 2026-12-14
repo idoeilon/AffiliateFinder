@@ -15,6 +15,15 @@ import logging
 import sqlite3
 from pathlib import Path
 
+
+def add_column(conn: sqlite3.Connection, table: str, column: str) -> None:
+    """ALTER TABLE ADD COLUMN שלא נכשל כשעמודה כבר נוספה (גם ע"י thread אחר באותו רגע)."""
+    try:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
+    except sqlite3.OperationalError as exc:
+        if "duplicate column" not in str(exc).lower():
+            raise
+
 log = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1

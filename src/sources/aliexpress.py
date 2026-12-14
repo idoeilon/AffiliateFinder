@@ -361,15 +361,9 @@ class AliExpressSource(AffiliateSource):
             "ship_to_country": self.opts["ship_to_country"],
         }
         if sub_id:
-            params[SUB_ID_PARAM] = json.dumps({SUB_ID_KEY: sub_id})
-            try:
-                result = self._call_with_rate_limit("aliexpress.affiliate.link.generate", params)
-                links = _as_list((result.get("promotion_links") or {}).get("promotion_link"))
-                if links and links[0].get("promotion_link"):
-                    return links[0]["promotion_link"]
-            except (AliExpressError, requests.RequestException) as exc:
-                log.warning("לינק עם sub ID נכשל ל-%s (%s), לינק רגיל בלי sub ID", product.id, exc)
-            params.pop(SUB_ID_PARAM)
+            link = self.tagged_link(product, sub_id)
+            if link:
+                return link
             if is_short_link(product.affiliate_url):
                 return product.affiliate_url
         try:
@@ -382,6 +376,26 @@ class AliExpressSource(AffiliateSource):
         links = _as_list((result.get("promotion_links") or {}).get("promotion_link"))
         link = links[0].get("promotion_link") if links else None
         return link or product.affiliate_url or None
+
+    def tagged_link(self, product: Product, sub_id: str) -> str | None:
+        """לינק עם sub ID בלבד. None אם ה-API לא החזיר לינק כזה (ואז אין לרשום sub ID לטיוטה)."""
+        source_url = clean_product_url(product)
+        if not source_url or not sub_id:
+            return None
+        params = {
+            "promotion_link_type": 0,
+            "source_values": source_url,
+            "tracking_id": self.tracking_id,
+            "ship_to_country": self.opts["ship_to_country"],
+            SUB_ID_PARAM: json.dumps({SUB_ID_KEY: sub_id}),
+        }
+        try:
+            result = self._call_with_rate_limit("aliexpress.affiliate.link.generate", params)
+        except (AliExpressError, requests.RequestException) as exc:
+            log.warning("לינק עם sub ID נכשל ל-%s (%s)", product.id, type(exc).__name__)
+            return None
+        links = _as_list((result.get("promotion_links") or {}).get("promotion_link"))
+        return (links[0].get("promotion_link") if links else None) or None
 
     def _call_with_rate_limit(self, method: str, params: dict, attempts: int = 3) -> dict:
         """link.generate מוגבל בתדירות (ApiCallLimit, חסימה של שנייה): מחכים ומנסים שוב."""

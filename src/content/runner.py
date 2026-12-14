@@ -281,7 +281,8 @@ def sub_id_for(product: Product, now: datetime) -> str:
 
 def tag_links(products: list[Product], now: datetime,
               link_tagger) -> tuple[list[Product], dict[tuple[str, str], str]]:
-    """לינק עם sub ID לכל מוצר שנבחר (על עותק). כשל = הלינק הקיים, בלי sub ID."""
+    """לינק עם sub ID לכל מוצר שנבחר (על עותק). כשל או None = הלינק הקיים, וה-sub ID לא נרשם
+    (כדי שהטיוטה לא תיחשב כמסומנת כשהלינק בפועל לא נושא אותו)."""
     tagged: dict[tuple[str, str], str] = {}
     if not link_tagger:
         return products, tagged

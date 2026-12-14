@@ -206,6 +206,8 @@ class FalAvatar:
         if cached.exists() and cached.stat().st_size > 0:
             log.info("קליפ פתיחה מה-cache: \"%s\"", text)
             return cached, seconds
+        workdir.mkdir(parents=True, exist_ok=True)   # בהתקנה חדשה התיקייה עוד לא קיימת
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
         audio = cut_audio(voice, seconds, workdir / "opening.mp3")
         tmp = cached.with_suffix(".part.mp4")
         self.generate(audio, tmp)

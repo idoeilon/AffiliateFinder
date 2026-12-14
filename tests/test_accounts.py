@@ -177,3 +177,12 @@ def test_cli_downgrade(tmp_path, monkeypatch, capsys):
     migrations.migrate(db)
     assert main.main(["--downgrade-db", "--output", str(tmp_path)]) == 0
     assert "account_id" not in columns(db, "snapshots")
+
+
+def test_add_column_tolerates_concurrent_add(tmp_path):
+    """שני threads שמוסיפים את אותה עמודה ב-DB משודרג: השני לא נכשל."""
+    with sqlite3.connect(tmp_path / "x.db") as conn:
+        conn.execute("CREATE TABLE t (a TEXT)")
+        migrations.add_column(conn, "t", "b TEXT")
+        migrations.add_column(conn, "t", "b TEXT")
+        assert [r[1] for r in conn.execute("PRAGMA table_info(t)")] == ["a", "b"]

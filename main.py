@@ -139,7 +139,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.supervisor:
         from src.publish.queue import local_now
         from src.supervisor import watchdog
-        supervisor = build_supervisor(config, db_path, bool(load_ha_options().get("content_enabled", True)))
+        supervisor = build_supervisor(config, db_path, bool(load_ha_options().get("content_enabled", False)))
         if not supervisor:
             return 1
         timezone = bot_settings(config)["timezone"]
@@ -239,7 +239,7 @@ def build_approval_bot(config: dict, db_path: Path):
                       after_publish=build_bio_updater(config, db_path),
                       daily_jobs=build_daily_jobs(config, db_path, publisher),
                       report_context={"niches": niches, "finance": finance_settings(config),
-                                      "comment_links": comment_settings(config)},
+                                      "comment_links": comment_settings(config, load_ha_options())},
                       interval_jobs=build_interval_jobs(config, db_path, publisher))
     weekly = build_weekly_summary(config, db_path, bot._notify, niches)
     if weekly:
@@ -287,6 +287,9 @@ def build_supervisor(config: dict, db_path: Path, content_enabled: bool = True):
         log.info("המפקח: כבוי")
         return None
     cfg["check_drafts"] = bool(cfg["check_drafts"]) and content_enabled
+    from src.supervisor.watchdog import drafts_deadline_for
+    cfg["drafts_deadline"] = drafts_deadline_for(str(cfg["drafts_deadline"]),
+                                                 str(load_ha_options().get("run_time") or ""))
     credentials = get_content_credentials()
     try:
         sender = TelegramSender(credentials.get("telegram_bot_token", ""),
@@ -349,10 +352,7 @@ def build_interval_jobs(config: dict, db_path: Path, publisher) -> dict:
     """עבודות מחזוריות בבוט: תגובה->לינק (כל 15 דקות, אם הופעל)."""
     from src.engage.comment_links import CommentResponder, settings as comment_settings
     jobs = {}
-    cfg = comment_settings(config)
-    options = load_ha_options()
-    if "comment_links_enabled" in options:
-        cfg["enabled"] = bool(options["comment_links_enabled"])
+    cfg = comment_settings(config, load_ha_options())
     if cfg["enabled"] and publisher:
         responder = CommentResponder(publisher, db_path, cfg)
         jobs["תגובה->לינק"] = (float(cfg["interval_minutes"]), responder.run)
@@ -368,7 +368,7 @@ def build_link_tagger(config: dict):
     source = build_order_source(config)
     if not source:
         return None
-    return lambda product, sub_id: source.generate_link(product, sub_id)
+    return source.tagged_link   # None = בלי sub ID: הטיוטה לא תסומן, ההזמנות יקושרו לפי זמן
 
 
 def build_order_source(config: dict):

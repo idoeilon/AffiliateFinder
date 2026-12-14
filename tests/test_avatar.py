@@ -200,7 +200,8 @@ def test_clip_for_uses_cache_for_same_opening(tmp_path, noa_image):
     first = MockVoice().synthesize("מכירים את זה? מתקן קטן.", tmp_path / "v1.mp3")
     again = MockVoice().synthesize("מכירים את זה? משהו אחר לגמרי.", tmp_path / "v2.mp3")
     other = MockVoice().synthesize("שלום לכולם! מה קורה?", tmp_path / "v3.mp3")
-    clip1, seconds = avatar.clip_for(first.words, first.audio_path, tmp_path)
+    fresh = tmp_path / "new" / "avatar"        # התקנה חדשה: תיקיית העבודה עוד לא קיימת
+    clip1, seconds = avatar.clip_for(first.words, first.audio_path, fresh)
     clip2, _ = avatar.clip_for(again.words, again.audio_path, tmp_path)
     assert clip1 == clip2 and len(fal.posts()) == 1                 # אותו משפט פתיחה: מה-cache
     clip3, _ = avatar.clip_for(other.words, other.audio_path, tmp_path)

@@ -338,12 +338,6 @@ def _amounts(text: str) -> list[str]:
     return [(a or b).replace(",", "") for a, b in _SHEKEL.findall(text)]
 
 
-def phrases_used(data: dict, phrases: list[str] = LIMITED_PHRASES) -> list[str]:
-    """אילו ביטויים מוגבלים מופיעים בטיוטה (בכל הטקסטים שלה)."""
-    text = _all_text(data)
-    return [p for p in phrases if p in text]
-
-
 def _all_text(data: dict) -> str:
     scenes = " ".join(s.get("on_screen_text", "") for s in data.get("reel_scenes") or [])
     return " ".join([data.get("facebook_post", ""), data.get("instagram_caption", ""),
