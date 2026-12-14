@@ -6,7 +6,9 @@ output:
   top_n: 50          # כמה מוצרים מובילים לשמור (ולהם נוצרים לינקים)
 
 pipeline:
-  verify_commission_top: 20     # לכמה מובילים מכל מקור למשוך עמלה אמיתית (productdetail.get)
+  verify_commission_top: 0      # לכמה מובילים מכל מקור למשוך עמלה אמיתית (productdetail.get). 0 = לכולם
+  # מוצר ש-productdetail.get לא מחזיר (או מחזיר בלי עמלה) לא נכנס לטופ ולא לטיוטות
+  require_verified_commission: true
   dedupe_title_similarity: 0.9  # כותרות מנורמלות דומות לפחות ב-90%...
   dedupe_price_tolerance: 0.10  # ...ומחיר בטווח ±10% = כפילות (נשאר זה עם הכי הרבה הזמנות)
   max_per_category: 12          # לכל היותר 12 מוצרים מכל קטגוריה ב-top_n, לגיוון (0 = בלי תקרה)
@@ -44,6 +46,27 @@ content:
   music_dir: assets/music
   # כתוביות מילה-מילה לפי תזמון הקריינות (המילה המוקראת בצהוב), והחיתוכים בהפסקות של הקול
   word_captions: true
+  # תבנית "וידאו קודם" (ברירת המחדל כשלמוצר יש וידאו שמיש): פתיחת נועה -> וידאו המוכר בקצב
+  # הקריינות -> כתוביות -> כרטיס מחיר (עד 2.5 שניות). בדיקת הווידאו: OCR (tesseract, אנגלית +
+  # סינית), לוגו / overlay כמו REC, ורזולוציה מינימלית. קטעים פסולים נחתכים; פחות מ-6 שניות
+  # שמישות = תבנית התמונות. סרטון שנראה לקוח מפרסומת - לא בשימוש, והתראה בטלגרם.
+  # התוצאה נשמרת ב-DB (video_checks), כל סרטון נבדק פעם אחת.
+  video_check:
+    enabled: true
+    min_short_side: 480       # רזולוציה מינימלית (הצלע הקצרה)
+    min_usable_seconds: 6
+    # OCR: rapidocr-onnxruntime אם מותקן (pip, בפיתוח על Windows), אחרת tesseract (מותקן ב-add-on:
+    # ל-onnxruntime אין גרסה ל-Alpine/musl). בלי אף אחד - לא משתמשים בווידאו (require_ocr).
+    ocr_engine: auto
+    require_ocr: true
+    check_top: 10             # בבחירה: כמה מועמדים עם וידאו לבדוק
+    bonus: 1.3                # מכפיל ציון למוצר עם וידאו שמיש
+  # פתיחת נועה מקליפ תגובה מוכן (בשתי התבניות, בלי עלות לריל). זמני המחוות ב-YAML ליד הקליפ;
+  # הקריינות מיושרת אליהם (המילה הראשונה על הרמת האצבע, ההמשך על ההצבעה).
+  reaction:
+    enabled: true
+    clip: assets/avatar/reactions/wait.yaml
+    crossfade: 0.3
   # קריינות: איזה פרופיל קול מ-voice.profiles משמש את החשבון הזה
   voice_profile: noa_he
   # ביצועי רינדור על ה-Pi: זמן כל שלב נכתב ללוג ומוצג ב-/status.
@@ -58,6 +81,15 @@ content:
     lead_minutes: 90         # טיוטה בלי ריל: הרינדור ברקע מתחיל 90 דקות לפני הסלוט. לא מוכן בסלוט = הסלוט הבא
   # עורך שיווקי: ציון 1-10 לכל טיוטה (hook, בהירות, עצירת גלילה, כללי נועה) עם נימוק קצר.
   # מתחת ל-min_score - שכתוב אחד ובדיקה חוזרת (נשארת הגרסה הטובה). הציון מוצג בטלגרם.
+  # סינון לפי קהל: Claude (מודל זול, effort low, קריאה אחת) מסווג כל מוצר פעם אחת (טבלת audience):
+  # audience_fit = ישראלי/ת 25–45 עם בית או דירה היו קונים לעצמם / לבית; is_core_niche = בית ומטבח.
+  # audience_fit=false לא נכנס. core_share מהטיוטות מ-core, והשאר "מציאה חמה" (wildcard),
+  # הנמכרים ביותר. כל טיוטה מתויגת slot_type, והסיכום השבועי משווה ביניהם.
+  audience:
+    enabled: true
+    model: claude-haiku-5-5
+    effort: low
+    core_share: 0.8
   editor:
     enabled: true
     min_score: 7
@@ -311,6 +343,7 @@ sources:
         phone, iphone, samsung, smartphone, tablet, laptop,
         wig, makeup, nail, lipstick, jewelry, earrings, necklace,
         toy, toys,
+        photocard, tactical,
       ]
     # ה-API חושף רק 2 רמות קטגוריה (אין Kitchen Tools / Cookware כקטגוריה),
     # לכן תת-נישה = קטגוריית רמה 2 + מילות מפתח. niche = kitchen / home (ל-niche_split).

@@ -210,3 +210,18 @@ def test_addon_option_overrides_settings():
     from src.engage.comment_links import settings
     assert settings({"comment_links": {"enabled": False}}, {"comment_links_enabled": True})["enabled"] is True
     assert settings({"comment_links": {"enabled": True}}, {})["enabled"] is True
+
+
+def test_round_log_counts_posts_and_only_new_comments(tmp_path, caplog):
+    import logging
+    caplog.set_level(logging.INFO)
+    db = tmp_path / "db.sqlite"
+    published(db)
+    old = {**fb("c1", "U1", "יפה"), "created_time": "2026-12-13T07:00:00+0000"}
+    graph = FakeCommentsGraph(fb_comments=[old], ig_comments=[])
+    responder(graph, db).run(at(13, 10))
+    assert "תגובות: נבדקו 1 פוסטים, 1 תגובות חדשות" in caplog.text        # סבב ראשון: הכל חדש
+    caplog.clear()
+    graph.fb.append({**fb("c2", "U2", "מהמם"), "created_time": "2026-12-13T09:00:00+0000"})  # 11:00 בישראל
+    responder(graph, db).run(at(13, 12))
+    assert "תגובות: נבדקו 1 פוסטים, 1 תגובות חדשות" in caplog.text        # רק c2 נכתבה מאז

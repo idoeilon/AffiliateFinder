@@ -161,6 +161,71 @@ def intro_for(draft: Draft, avatar, words: list, voice: Path | None, workdir: Pa
     return {"intro": clip, "intro_seconds": seconds, "crossfade": float(avatar.cfg["crossfade"])}
 
 
+def choose_template(draft: Draft, cfg: dict, output_dir: Path, db_path: Path | None, alert=None) -> dict:
+    """"וידאו קודם" כשלמוצר יש וידאו שמיש (בדיקת הווידאו), אחרת תבנית התמונות.
+
+    מחזיר פרמטרים ל-render_reel. סרטון שנראה לקוח מפרסומת - לא בשימוש, ומסמנים בטלגרם."""
+    from src.content import video_check
+    vcfg = {**video_check.CHECK_DEFAULTS, **(cfg.get("video_check") or {})}
+    product = draft.product
+    if not product.video_url or not vcfg["enabled"]:
+        draft.template = "images"
+        return {}
+    check = video_check.check_product(product, db_path, vcfg, output_dir / "content" / "video_cache",
+                                      cfg.get("ffmpeg", "ffmpeg"))
+    if check and check.usable(float(vcfg["min_usable_seconds"])):
+        draft.template = "video_first"
+        log.info("ריל %s: וידאו קודם (%.1f שניות שמישות)", product.id, check.usable_seconds)
+        return {"video_ranges": check.ranges, "video_file": Path(check.path) if check.path else None}
+    draft.template = "images"
+    if check and check.ad_like:
+        text = (f"🚫 <b>סרטון שנראה לקוח מפרסומת</b> · {html.escape(draft.short_name or product.id)}\n"
+                f"{html.escape(check.reason)}\nלא משתמשים בו: הריל עם תמונות.")
+        log.warning("וידאו %s נראה כמו פרסומת: %s", product.id, check.reason)
+        if alert:
+            try:
+                alert(text)
+            except Exception as exc:  # התראה שלא נשלחה לא עוצרת את הרינדור
+                log.warning("התראת וידאו לא נשלחה: %s", exc)
+    elif check:
+        log.info("ריל %s: תבנית תמונות (%s)", product.id, check.reason or "מעט וידאו שמיש")
+    return {"use_video": False}
+
+
+def opening_for(draft: Draft, cfg: dict, words: list, voice: Path | None, workdir: Path) -> dict:
+    """פתיחת נועה מקליפ התגובה (בשתי התבניות), עם קריינות מיושרת למחוות. כשל = בלי, עם לוג."""
+    from src.avatar.reaction import ReactionError, opening, reaction_settings
+    rcfg = reaction_settings(cfg)
+    if not rcfg["enabled"] or not voice or not words:
+        return {}
+    try:
+        return opening(words, rcfg, workdir, cfg.get("ffmpeg", "ffmpeg"))
+    except (ReactionError, OSError, ValueError) as exc:
+        log.warning("פתיחת נועה (קליפ תגובה) נכשלה ל-%s: %s", draft.product.id, exc)
+        return {}
+
+
+def video_bonus(products: list[Product], cfg: dict, db_path: Path, output_dir: Path,
+                exclude: set) -> dict[tuple[str, str], float]:
+    """בונוס בציון (×1.3) למוצרים עם וידאו שמיש. נבדקים רק check_top המועמדים הטובים (עם cache)."""
+    from src.content import video_check
+    vcfg = {**video_check.CHECK_DEFAULTS, **(cfg.get("video_check") or {})}
+    if not vcfg["enabled"] or float(vcfg["bonus"]) == 1.0:
+        return {}
+    candidates = sorted((p for p in products if p.video_url and (p.source, p.id) not in exclude),
+                        key=lambda p: p.score, reverse=True)[:int(vcfg["check_top"])]
+    bonus = {}
+    for product in candidates:
+        check = video_check.check_product(product, db_path, vcfg, output_dir / "content" / "video_cache",
+                                          cfg.get("ffmpeg", "ffmpeg"))
+        if check and check.usable(float(vcfg["min_usable_seconds"])):
+            bonus[(product.source, product.id)] = float(vcfg["bonus"])
+    if candidates:
+        log.info("וידאו שמיש: %d מתוך %d מועמדים עם וידאו (בונוס ×%g)", len(bonus), len(candidates),
+                 float(vcfg["bonus"]))
+    return bonus
+
+
 def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetime, avatar=None,
                   rcfg: dict | None = None, db_path: Path | None = None, alert=None) -> None:
     """מרנדר ריל לכל טיוטה. כשל ברינדור לא מפיל את התוכן: הטיוטה נשלחת בלי סרטון.
@@ -172,6 +237,7 @@ def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetim
 
     folder = output_dir / "content" / "videos"
     removed = cleanup_videos(folder, int(cfg["video_keep_days"]))
+    removed += cleanup_videos(output_dir / "content" / "video_cache", int(cfg["video_keep_days"]))
     if removed:
         log.info("נמחקו %d ריל ישנים", removed)
     tracks = pick_music(Path(cfg["music_dir"]) if cfg.get("music_dir") else None, len(drafts), now)
@@ -200,16 +266,19 @@ def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=
         voice = Path(draft.voice_path) if draft.voice_path and Path(draft.voice_path).exists() else None
         from src.voice.base import load_words
         words = load_words(voice) if voice else []
+        video = choose_template(draft, cfg, output_dir, db_path, alert)
         started = time.monotonic()
-        intro = intro_for(draft, avatar, words, voice, output_dir / "content" / "avatar")
-        if avatar and voice:
-            timings["avatar"] = round(time.monotonic() - started, 1)
+        intro = opening_for(draft, cfg, words, voice, output_dir / "content" / "avatar")
+        if not intro:   # בלי קליפ התגובה: talking-head מ-fal (אם מוגדר)
+            intro = intro_for(draft, avatar, words, voice, output_dir / "content" / "avatar")
+            if avatar and voice:
+                timings["avatar"] = round(time.monotonic() - started, 1)
         draft.video_path = str(render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"],
                                            preset=rcfg["preset"], threads=int(rcfg["threads"]),
                                            music=track, music_offset=offset, voice=voice,
                                            voice_seconds=draft.voice_seconds, words=words,
                                            captions=bool(cfg.get("word_captions", True)),
-                                           timings=timings, **intro))
+                                           timings=timings, **video, **intro))
         draft.music_track = track.name if track else ""
         if track:
             log.info("ריל %s: מוזיקה %s מ-%gs", draft.product.id, track.name, offset)
@@ -335,12 +404,45 @@ def run_content(products: list[Product], config: dict, db_path: Path, output_dir
     from src.finance.ledger import CostLedger, get_ledger, set_ledger
     previous = get_ledger()
     prices = (config.get("finance") or {}).get("prices")
-    set_ledger(CostLedger(db_path, prices))
+    ledger = CostLedger(db_path, prices)
+    set_ledger(ledger)
     try:
         return _run_content(products, config, db_path, output_dir, credentials, send, now,
                             client, sender, fx_session, voice, link_tagger, requested)
     finally:
+        log.info("עלויות הריצה: %s", ledger.totals_text())
+        # חזרה ליומן הקודם (ב-add-on: היומן הקבוע של התהליך), לא ל"אין יומן"
         set_ledger(previous)
+
+
+def audience_selection(products: list[Product], config: dict, db_path: Path, client, now: datetime,
+                       exclude: set, selection: dict,
+                       fallback: list[Product]) -> tuple[list[Product], dict[tuple[str, str], str]]:
+    """בחירה לפי קהל: core_share מ-fit+core (סבב נישות וקטגוריות כרגיל), והשאר wildcard
+    ("מציאה חמה") מ-fit בלי core, הנמכרים ביותר. audience_fit=false לא נכנס בכלל.
+    כבוי (content.audience.enabled: false) = הבחירה הרגילה (fallback), בלי תיוג."""
+    from src.content import audience
+
+    acfg = audience.audience_settings(config)
+    if not acfg["enabled"]:
+        return fallback, {}
+    cfg = {**CONTENT_DEFAULTS, **(config.get("content") or {})}
+    count = int(cfg["posts_per_day"])
+    fresh = [p for p in products if (p.source, p.id) not in exclude]
+    decisions = audience.classify(fresh, client, db_path, acfg, now)
+    core_pool, wild_pool = audience.split_pools(fresh, decisions)
+    wild_n = audience.wildcard_slots(count, 1 - float(acfg["core_share"]), now.toordinal())
+    wild = audience.pick_wildcards(wild_pool, wild_n)
+    core = select_for_content(core_pool, count - len(wild), set(), **niche_rotation(config, now),
+                              **selection)
+    if len(core) + len(wild) < count:   # אין מספיק core - משלימים מה-wildcard (ולהפך)
+        wild += audience.pick_wildcards([p for p in wild_pool if p not in wild], count - len(core) - len(wild))
+    types = {(p.source, p.id): "core" for p in core}
+    types.update({(p.source, p.id): "wildcard" for p in wild})
+    log.info("קהל: %d core + %d wildcard (מתוך %d מתאימים, %d לא מתאימים)", len(core), len(wild),
+             len(core_pool) + len(wild_pool),
+             sum(1 for p in fresh if not decisions.get((p.source, p.id), {}).get("audience_fit", True)))
+    return core + wild, types
 
 
 def sub_id_for(product: Product, now: datetime) -> str:
@@ -376,14 +478,24 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
 
     learning = learning_for(config, db_path)
     season = season_for(config, now)
+    slot_types: dict[tuple[str, str], str] = {}
     if requested:
         chosen = list(products)
     else:
+        # רק מוצרים עם עמלה מאומתת (productdetail.get החזיר אותם עם עמלה)
+        unverified = [p for p in products if not p.commission_verified]
+        if unverified:
+            log.info("%d מוצרים בלי עמלה מאומתת לא נכנסים לטיוטות", len(unverified))
+        products = [p for p in products if p.commission_verified]
         exclude = recently_posted(db_path, int(cfg["cooldown_days"]), now)
         selection = dict(learning["selection"])
         if season.weights:  # לוח עונתי: כפול משקלי הלמידה (כבוי = בלי שינוי)
             from src.content.seasonal import combine_weights
             selection["weights"] = combine_weights(selection.get("weights") or {}, season.weights)
+        if cfg["video_enabled"]:  # ×1.3 למוצר עם וידאו שמיש ("וידאו קודם")
+            bonus = video_bonus(products, cfg, db_path, output_dir, exclude)
+            if bonus:
+                selection["bonus"] = bonus
         chosen = select_for_content(products, int(cfg["posts_per_day"]), exclude,
                                     **niche_rotation(config, now), **selection)
     if learning["hook_hint"]:
@@ -410,6 +522,12 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
         return []
 
     client = client or make_client(credentials["anthropic_api_key"])
+    if not requested:
+        chosen, slot_types = audience_selection(products, config, db_path, client, now, exclude,
+                                                selection, chosen)
+        if not chosen:
+            log.warning("אין מוצרים שמתאימים לקהל (audience_fit) לתוכן")
+            return []
     from src.content import editor
     editor_cfg = editor.editor_settings(cfg)
     editor_prompt = load_prompt(editor_cfg["prompt_file"]) if editor_cfg["enabled"] else ""
@@ -426,6 +544,7 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
                 draft = editor.edit(client, draft, rate, system_prompt, product_cfg, structure, used_today,
                                     editor_prompt)
             draft.sub_id = sub_ids.get((product.source, product.id), "")
+            draft.slot_type = slot_types.get((product.source, product.id), "")
             drafts.append(draft)
             used_today += [p for p in _phrases_in(draft, cfg["limited_phrases"]) if p not in used_today]
         except Exception as exc:  # מוצר אחד שנכשל לא עוצר את השאר

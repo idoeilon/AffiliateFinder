@@ -1,7 +1,10 @@
 """האנליסט: פעם ביום אוסף נתוני ביצועים מ-Graph API לכל פוסט מ-14 הימים האחרונים.
 
 פייסבוק (Reel בדף):
-  views    - GET /{video_id}/video_insights?metric=blue_reels_play_count
+  views    - GET /{video_id}/video_insights?metric=blue_reels_play_count,fb_reels_total_plays
+             (הגבוה מביניהם: "צפיות" בממשק של פייסבוק כוללות צפיות חוזרות; כל metric נבדק
+             גם לבד אם הבקשה המשותפת נכשלה)
+  post_id  - אם לא נשמר בפרסום (פייסבוק עוד לא יצר פוסט), נשלף מ-GET /{video_id}?fields=post_id
   comments - GET /{page_id}_{post_id}?fields=comments.limit(0).summary(true)
   shares   - GET /{page_id}_{post_id}?fields=shares
 אינסטגרם (Reel):
@@ -35,7 +38,7 @@ CREATE TABLE IF NOT EXISTS post_metrics (
 """
 
 LOOKBACK_DAYS = 14
-FB_VIEWS_METRIC = "blue_reels_play_count"
+FB_VIEWS_METRICS = ("blue_reels_play_count", "fb_reels_total_plays")
 IG_METRICS = {"views": "views", "reach": "reach", "likes": "likes", "comments": "comments",
               "saved": "saves", "shares": "shares"}   # שם ב-API -> השם אצלנו
 
@@ -129,15 +132,11 @@ class InsightsCollector:
         get = self.publisher._request
         values: dict[str, float] = {}
         video_id, post_id = row.get("fb_video_id"), row.get("fb_post_id")
-        try:
-            data = get("GET", f"{video_id}/video_insights", token,
-                       params={"metric": FB_VIEWS_METRIC}).get("data") or []
-            value = _insight_value(data[0]) if data else None
-            if value is None:
-                raise MetaError("אין ערך בתשובה")
-            values["views"] = value
-        except MetaError as exc:
-            self._skip("facebook", "views", str(video_id), exc)
+        views = self._fb_views(video_id, token)
+        if views is not None:
+            values["views"] = views
+        if not post_id:
+            post_id = self._backfill_post_id(row, token)
         if not post_id:
             return values
         target = f"{self.publisher.page_id}_{post_id}"
@@ -152,6 +151,47 @@ class InsightsCollector:
         except MetaError as exc:
             self._skip("facebook", "shares", target, exc)
         return values
+
+    def _fb_views(self, video_id: str, token: str) -> float | None:
+        """הגבוה מבין ה-metrics של צפיות ב-Reel. None (ונרשם בלוג) אם אף אחד לא החזיר ערך."""
+        from src.publish.meta import MetaError
+        get = self.publisher._request
+        found: dict[str, float] = {}
+        errors: list[str] = []
+        for metrics in (FB_VIEWS_METRICS, *[(m,) for m in FB_VIEWS_METRICS]):
+            if all(m in found for m in metrics):
+                continue
+            try:
+                data = get("GET", f"{video_id}/video_insights", token,
+                           params={"metric": ",".join(metrics)}).get("data") or []
+            except MetaError as exc:
+                errors.append(str(exc))
+                continue
+            for item in data:
+                value = _insight_value(item)
+                if item.get("name") in FB_VIEWS_METRICS and value is not None:
+                    found[item["name"]] = value
+            if len(found) == len(FB_VIEWS_METRICS):
+                break
+        if not found:
+            self._skip("facebook", "views", str(video_id), MetaError("; ".join(errors) or "אין ערך בתשובה"))
+            return None
+        return max(found.values())
+
+    def _backfill_post_id(self, row: dict, token: str) -> str:
+        """post_id שלא נשמר בפרסום: שולפים מהווידאו ושומרים (גם תגובה->לינק צריך אותו)."""
+        from src.publish.meta import MetaError
+        try:
+            post_id = str(self.publisher._request("GET", str(row["fb_video_id"]), token,
+                                                  params={"fields": "post_id"}).get("post_id") or "")
+        except MetaError as exc:
+            log.warning("אנליסט: post_id לטיוטה %s לא נמצא (%s)", row["id"], exc)
+            return ""
+        if post_id:
+            with _connect(self.db_path) as conn:
+                conn.execute("UPDATE drafts SET fb_post_id = ? WHERE id = ?", (post_id, row["id"]))
+            log.info("אנליסט: post_id נשלף ונשמר לטיוטה %s", row["id"])
+        return post_id
 
     # ---------- אינסטגרם ----------
 

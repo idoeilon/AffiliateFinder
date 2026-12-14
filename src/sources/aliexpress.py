@@ -3,7 +3,7 @@
 Endpoints בשימוש:
   aliexpress.affiliate.hotproduct.query   - מוצרים חמים (מקור ראשי)
   aliexpress.affiliate.product.query      - חיפוש כללי (גיבוי כשחוזרות מעט תוצאות)
-  aliexpress.affiliate.productdetail.get  - עמלה אמיתית למובילים (get_commissions)
+  aliexpress.affiliate.productdetail.get  - עמלה אמיתית לכל מוצר שנכנס לטופ (get_commissions)
   aliexpress.affiliate.link.generate      - יצירת לינק שותפים
   aliexpress.affiliate.category.get       - רשימת קטגוריות (main.py --list-categories)
 
@@ -375,10 +375,15 @@ class AliExpressSource(AffiliateSource):
         rates: dict[str, float | None] = {}
         for start in range(0, len(products), DETAIL_BATCH):
             batch = products[start:start + DETAIL_BATCH]
-            result = self.call(
-                "aliexpress.affiliate.productdetail.get",
-                {**self._common_params(), "product_ids": ",".join(p.id for p in batch)},
-            )
+            try:
+                result = self.call(
+                    "aliexpress.affiliate.productdetail.get",
+                    {**self._common_params(), "product_ids": ",".join(p.id for p in batch)},
+                )
+            except AliExpressError as exc:
+                # קבוצה שנכשלה לא מפילה את השאר; המוצרים שבה נשארים בלי אימות
+                log.warning("productdetail.get נכשל לקבוצה של %d מוצרים: %s", len(batch), exc)
+                continue
             for raw in _as_list((result.get("products") or {}).get("product")):
                 # parse_product מעדיף hot_product_commission_rate אם קיים
                 rates[str(raw.get("product_id"))] = parse_product(raw).commission_rate

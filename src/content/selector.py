@@ -16,7 +16,8 @@ def select_for_content(products: list[Product], count: int = 3,
                        niche_for: Callable[[Product], str] | None = None,
                        niche_order: list[str] | None = None,
                        weights: dict[str, float] | None = None, explore: float = 0.0,
-                       rng: random.Random | None = None) -> list[Product]:
+                       rng: random.Random | None = None,
+                       bonus: dict[tuple[str, str], float] | None = None) -> list[Product]:
     """בוחר count מוצרים מהטופ.
 
     סבב על הקטגוריות לפי סדר החוזק שלהן (המוצר הכי טוב בכל אחת): בכל סבב
@@ -28,11 +29,14 @@ def select_for_content(products: list[Product], count: int = 3,
 
     weights = משקל לקטגוריה מלולאת הלמידה (0.7-1.5): הציון כפול המשקל קובע את הסדר.
     explore = חלק הבחירות שמוחלפות במוצר אקראי (מאותה נישה), כדי להמשיך ללמוד.
+    bonus = מכפיל לציון של מוצר מסוים, (source, id) -> x (למשל ×1.3 למוצר עם וידאו שמיש).
     """
     exclude = exclude or set()
     weights = weights or {}
+    bonus = bonus or {}
     eligible = sorted((p for p in products if (p.source, p.id) not in exclude),
-                      key=lambda p: p.score * weights.get(p.category, 1.0), reverse=True)
+                      key=lambda p: p.score * weights.get(p.category, 1.0) * bonus.get((p.source, p.id), 1.0),
+                      reverse=True)
     chosen = _choose(eligible, count, niche_for, niche_order)
     if explore > 0:
         chosen = _explore(chosen, eligible, explore, rng or random.Random(), niche_for)

@@ -233,3 +233,39 @@ def test_unauthorized_chat_cannot_approve_spend(tmp_path):
                       now_fn=lambda: at(12, 10), report_context={"finance": FIN})
     bot.handle_update(callback(rid, "spendok", chat_id="999"))
     assert marketing.get_request(db, rid)["status"] == "pending"
+
+
+def test_process_ledger_records_outside_run_content_and_run_logs_totals(tmp_path, caplog):
+    """ב-add-on יומן קבוע לתהליך: קריאה מחוץ למחולל התוכן נרשמת; run_content מחזיר אליו ומדווח סיכום."""
+    import logging
+    from datetime import datetime, timedelta, timezone
+    from src.finance.summary import finance_lines, finance_settings
+    db = tmp_path / "a.db"
+    base = ledger.CostLedger(db)
+    ledger.set_ledger(base)
+    try:
+        ledger.track_claude(SimpleNamespace(model="claude-haiku-5-5", usage=usage(1000, 100)), "x")
+        caplog.set_level(logging.INFO)
+        ledger.track_claude(SimpleNamespace(model="m"), "m")      # בלי usage: אזהרה, לא נפילה
+        assert any("בלי usage" in r.getMessage() for r in caplog.records)
+        assert "claude 1100" in base.totals_text()
+    finally:
+        ledger.set_ledger(None)
+    now = datetime.now(timezone(timedelta(hours=2)))
+    assert ledger.costs_between(db, now - timedelta(hours=1), now + timedelta(hours=1))["claude"] > 0
+    text = "\n".join(finance_lines(db, now, finance_settings({})))
+    assert "לא נרשמה עלות" not in text
+
+
+def test_report_warns_when_drafts_today_but_no_cost(tmp_path):
+    import sqlite3
+    from datetime import datetime, timedelta, timezone
+    from src.finance.summary import finance_lines, finance_settings
+    db = tmp_path / "a.db"
+    now = datetime(2026, 12, 14, 21, 0, tzinfo=timezone(timedelta(hours=2)))
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE drafts (id INTEGER PRIMARY KEY, created_at TEXT)")
+        conn.execute("INSERT INTO drafts (created_at) VALUES (?)", ((now - timedelta(hours=12)).isoformat(),))
+        conn.execute("INSERT INTO drafts (created_at) VALUES (?)", ((now - timedelta(days=2)).isoformat(),))
+    text = "\n".join(finance_lines(db, now, finance_settings({})))
+    assert "נכתבו היום 1 טיוטות אבל לא נרשמה עלות" in text

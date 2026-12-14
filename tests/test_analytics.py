@@ -173,3 +173,52 @@ def test_daily_jobs_run_even_when_report_is_off(tmp_path):
     clock[0] = at(15, 21, 5)
     make_bot().maybe_send_report()
     assert len(ran) == 2
+
+
+class ReelsGraph(FakeInsightsGraph):
+    """הבקשה המשותפת לשני ה-metrics נכשלת; כל אחד לבד מחזיר ערך. post_id נשלף מהווידאו."""
+
+    def request(self, method, url, headers=None, timeout=None, params=None, data=None):
+        path = url.replace("https://graph.facebook.com/", "")
+        if path.endswith("/video_insights"):
+            self.calls.append({"path": path, "params": params, "headers": headers})
+            metric = params["metric"]
+            if "," in metric:
+                return self._error("(#100) Invalid metric combination")
+            value = {"blue_reels_play_count": 40, "fb_reels_total_plays": 57}[metric]
+            return self._resp({"data": [{"name": metric, "values": [{"value": value}]}]})
+        if path == "V1" and params == {"fields": "post_id"}:
+            self.calls.append({"path": path, "params": params, "headers": headers})
+            return self._resp({"post_id": "P9", "id": "V1"})
+        return super().request(method, url, headers, timeout, params, data)
+
+
+def test_facebook_views_fall_back_per_metric_and_take_highest(tmp_path):
+    db = tmp_path / "db.sqlite"
+    draft_id = published(db)
+    InsightsCollector(publisher(ReelsGraph()), db).collect(at(14, 21))
+    assert latest_metrics(db)[draft_id]["facebook"]["views"] == 57     # fb_reels_total_plays (כולל חוזרות)
+
+
+def test_missing_post_id_is_backfilled_and_saved(tmp_path):
+    import sqlite3
+    db = tmp_path / "db.sqlite"
+    draft_id = published(db)
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE drafts SET fb_post_id = NULL WHERE id = ?", (draft_id,))
+    graph = ReelsGraph()
+    InsightsCollector(publisher(graph), db).collect(at(14, 21))
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT fb_post_id FROM drafts WHERE id = ?", (draft_id,)).fetchone()[0] == "P9"
+    assert latest_metrics(db)[draft_id]["facebook"]["comments"] == 4  # התגובות נאספו מהפוסט שנמצא
+
+
+def test_report_marks_uncollected_views_and_lists_posts_without_data(tmp_path):
+    db = tmp_path / "db.sqlite"
+    first = published(db, "1")
+    published(db, "2", when=at(13, 9))
+    save_metrics(db, first, "facebook", {"comments": 2}, at(14, 21))   # הצפיות לא נאספו
+    save_metrics(db, first, "instagram", {"views": 30}, at(14, 21))
+    text = "\n".join(performance_lines(db, now=at(14, 21)))
+    assert "📘 —" in text and "📸 30" in text
+    assert "⏳ עוד בלי נתונים:" in text                                  # הפוסט השני לא נעלם

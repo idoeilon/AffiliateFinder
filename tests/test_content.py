@@ -29,7 +29,8 @@ RATE = 3.8  # 6.59$ × 3.8 = 25.04 → ₪25
 def product(**kw) -> Product:
     base = dict(source="aliexpress", id="1", title="Sink Drain Rack", price=6.59, orders=15448,
                 positive_rate=98.0, commission_rate=7.0, category="kitchen_storage",
-                image_url="https://img.example/1.jpg", affiliate_url="https://s.click.example/1")
+                image_url="https://img.example/1.jpg", affiliate_url="https://s.click.example/1",
+                commission_verified=True)  # רק מוצר עם עמלה מאומתת נכנס לטיוטות
     base.update(kw)
     return Product(**base)
 
@@ -706,6 +707,7 @@ def test_validate_hook_max_four_words():
     ("כמו של Ninja בחצי מחיר", "Ninja"),
     ("כמו של נינג'ה בחצי מחיר", "Ninja"),
     ("ופיליפס עולה פי 3", "Philips"),
+    ("רגע, לפני שאתם מגללים", "בישראל אומרים \"גוללים\""),
 ])
 def test_validate_terms_and_brands(text, problem):
     data = good_data()
@@ -780,3 +782,11 @@ def test_hook_is_bigger_and_at_top(tmp_path):
     hook_h = boxes[True][3] - boxes[True][1]
     normal_h = boxes[False][3] - boxes[False][1]
     assert hook_h > normal_h * 1.3                         # גדול משמעותית (פי 1.5 בפונט)
+
+
+def test_voiceover_scroll_verb_is_checked():
+    data = good_data()
+    data["voiceover"] = "רגע, לפני שאתם מגללים - " + data["voiceover"]
+    assert any(p.startswith("voiceover:") and "גוללים" in p for p in validate(data, 25, {}))
+    data["voiceover"] = data["voiceover"].replace("מגללים", "גוללים")
+    assert not any("גוללים" in p for p in validate(data, 25, {}))

@@ -3,7 +3,8 @@
 שלבים:
   1. שליפה מכל מקור + סינון ראשוני (ספים + exclude_keywords)
   2. איחוד כפילויות (כותרת דומה + מחיר דומה) - נשאר זה עם הכי הרבה הזמנות
-  3. דירוג ראשוני, ואימות עמלה ל-verify_commission_top המובילים מכל מקור
+  3. אימות עמלה מול המקור לכל המוצרים (או ל-verify_commission_top המובילים, אם > 0).
+     מוצר שהמקור לא מחזיר באימות, או מחזיר בלי עמלה, לא נכנס (require_verified_commission)
   4. סינון חוזר (עמלה מאומתת יכולה לרדת מתחת לסף) ודירוג סופי
   5. בחירת top_n לגיוון: חלוקה בין הנישות (niche_split, למשל 50/50 בית/מטבח), ובתוך
      כל נישה לפחות min_per_category ועד max_per_category מכל קטגוריה
@@ -27,7 +28,8 @@ from src.sources.base import AffiliateSource
 log = logging.getLogger(__name__)
 
 PIPELINE_DEFAULTS = {
-    "verify_commission_top": 20,     # לכמה מובילים (מכל מקור) לאמת עמלה
+    "verify_commission_top": 0,      # לכמה מובילים (מכל מקור) לאמת עמלה. 0 = לכולם
+    "require_verified_commission": True,  # מוצר בלי עמלה מאומתת לא נכנס לטופ (ולא לטיוטות)
     "dedupe_title_similarity": 0.9,  # דמיון כותרות מנורמלות (0-1) שנחשב כפילות
     "dedupe_price_tolerance": 0.10,  # הפרש מחיר יחסי מקסימלי לכפילות (10%)
     "max_per_category": 12,          # תקרה לכל קטגוריה ב-top_n (0 = בלי תקרה)
@@ -216,7 +218,7 @@ def verify_commissions(source: AffiliateSource, products: list[Product]) -> None
         return
     for product in products:
         rate = rates.get(product.id)
-        if rate is None:
+        if not rate:   # לא הוחזר, או הוחזר בלי עמלה (None / 0) - לא מאומת
             continue
         if rate != product.commission_rate:
             log.debug("עמלה %s/%s: %s -> %s", product.source, product.id,
@@ -276,13 +278,21 @@ def run_pipeline(sources: dict[str, AffiliateSource], config: dict, output_dir: 
         if len(unique) < len(passed):
             log.info("%s: אוחדו %d כפילויות", name, len(passed) - len(unique))
 
-        # אימות עמלה למובילים, ואז סינון חוזר: עמלה אמיתית עלולה לרדת מתחת לסף
-        to_verify = rank_products(unique)[: int(opts["verify_commission_top"])]
+        # אימות עמלה (לכולם, או למובילים), ואז סינון חוזר: עמלה אמיתית עלולה לרדת מתחת לסף
+        limit = int(opts["verify_commission_top"] or 0)
+        to_verify = rank_products(unique)[:limit] if limit > 0 else list(unique)
         verify_commissions(source, to_verify)
         verified_ids = {p.id for p in to_verify}
         final = [p for p in unique if p.id not in verified_ids or not check_filters(p, filters)]
         if len(final) < len(unique):
             log.info("%s: %d נפסלו אחרי אימות עמלה", name, len(unique) - len(final))
+        if opts["require_verified_commission"]:
+            # המקור לא החזיר את המוצר באימות (או החזיר בלי עמלה) = לא בתוכנית השותפים
+            unverified = [p for p in final if not p.commission_verified]
+            if unverified:
+                log.info("%s: %d בלי עמלה מאומתת, לא נכנסים: %s", name, len(unverified),
+                         ", ".join(p.id for p in unverified[:10]))
+            final = [p for p in final if p.commission_verified]
         ranked_all.extend(final)
 
     mapping = niche_map(config)

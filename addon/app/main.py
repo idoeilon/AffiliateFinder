@@ -132,6 +132,10 @@ def main(argv: list[str] | None = None) -> int:
     prepare_accounts(config, db_path)
     from src.core.settings import register_overrides
     register_overrides(db_path)   # /enable /disable /mode מטלגרם גוברים על options עד /reset
+    # יומן עלויות קבוע לתהליך: כל קריאה בתשלום (Claude / ElevenLabs / fal) נרשמת, גם מחוץ
+    # למחולל התוכן ומכל thread (בוט, רינדור מראש). run_content מחליף אותו זמנית ומחזיר.
+    from src.finance.ledger import CostLedger, set_ledger
+    set_ledger(CostLedger(db_path, (config.get("finance") or {}).get("prices")))
 
     if args.content:
         return content_command(args.dry_run, job, config, db_path, output_dir)

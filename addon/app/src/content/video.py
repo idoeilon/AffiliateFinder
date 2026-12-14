@@ -108,11 +108,16 @@ def _gradient_background(path: Path) -> Path:
     return path
 
 
-def collect_media(draft: Draft, folder: Path, session=None) -> dict[str, Path]:
-    """מוריד את חומרי המוצר. מחזיר {"video": ..., "image_1": ..., ...} רק למה שהצליח."""
+def collect_media(draft: Draft, folder: Path, session=None, video_file: Path | None = None,
+                  use_video: bool = True) -> dict[str, Path]:
+    """מוריד את חומרי המוצר. מחזיר {"video": ..., "image_1": ..., ...} רק למה שהצליח.
+
+    video_file = הסרטון כבר הורד (בבדיקת הווידאו); use_video=False = תבנית התמונות, בלי הסרטון."""
     product = draft.product
     media: dict[str, Path] = {}
-    if product.video_url:
+    if use_video and video_file and Path(video_file).exists():
+        media["video"] = Path(video_file)
+    elif use_video and product.video_url:
         video = _download(product.video_url, folder / "video.mp4", MAX_VIDEO_BYTES, session)
         if video:
             media["video"] = video
@@ -290,23 +295,31 @@ COLOR_FLAGS = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries",
                "-color_trc", "bt709"]
 
 
-def scene_filter(is_image: bool, duration: float, full_frame: bool = False, pan: int = 0) -> str:
+def scene_filter(is_image: bool, duration: float, full_frame: bool = False, pan: int = 0,
+                 fill: bool = False, pad: bool = False) -> str:
     """רקע מטושטש + המוצר במרכז (+ zoom ו-pan לתמונות) + שכבת הטקסט.
 
     full_frame = רקע הגיבוי: ממלא את כל המסך, בלי שכבת "מוצר" באמצע.
     pan: 0 = zoom למרכז, 1 = נע לאט ימינה, -1 = שמאלה (עד הקצה של ה-zoom, 8% מהרוחב).
+    fill = סרטון אנכי ("וידאו קודם"): ממלא את המסך (crop), בלי רקע מטושטש.
+    pad = קטע הווידאו קצר מהסצנה: הפריים האחרון קופא עד הסוף (ולא נכנס קטע פסול).
     """
     frames = max(1, round(duration * FPS))
+    head = f"[0:v]tpad=stop_mode=clone:stop_duration={duration:.3f}," if pad else "[0:v]"
+    if fill:
+        return (f"{head}fps={FPS},scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1[base];"
+                f"[1:v]format=rgba,fade=in:st=0:d=0.3:alpha=1[txt];"
+                f"[base][txt]overlay=0:0,{TO_TV}[out]")
     crop_x = f"(iw-ow)*(0.5+{0.5 * pan:g}*n/{frames})" if pan else "(iw-ow)/2"
     zoom = (f",scale=w='trunc({W}*(1+{ZOOM}*n/{frames})/2)*2':h=-2:eval=frame,"
             f"crop={W}:{H}:x='{crop_x}':y='(ih-oh)/2'"
             if is_image else "")
     if full_frame:
-        return (f"[0:v]fps={FPS},scale={W}:{H},setsar=1{zoom}[base];"
+        return (f"{head}fps={FPS},scale={W}:{H},setsar=1{zoom}[base];"
                 f"[1:v]format=rgba,fade=in:st=0:d=0.3:alpha=1[txt];"
                 f"[base][txt]overlay=0:0,{TO_TV}[out]")
     return (
-        f"[0:v]fps={FPS},split[a][b];"
+        f"{head}fps={FPS},split[a][b];"
         # רקע: מקטינים, מטשטשים ומגדילים בחזרה (זול גם על Raspberry Pi)
         f"[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
         f"boxblur=10:2,scale={W}:{H},eq=brightness=-0.10[bg];"
@@ -337,14 +350,17 @@ def music_filter(offset: float, total: float) -> str:
             f"loudnorm=I=-16:TP=-1.5:LRA=11,aresample=44100[a]")
 
 
-def voice_mix_filter(music_offset: float, total: float, has_music: bool) -> str:
+def voice_mix_filter(music_offset: float, total: float, has_music: bool, voice_delay: float = 0.0) -> str:
     """קריינות (קלט 2) + מוזיקה (קלט 1, אם יש) שיורדת מתחת לקול.
 
     הקול מנורמל ל-14- LUFS; המוזיקה שקטה יותר ונדחסת עוד כשנועה מדברת (sidechain).
+    voice_delay = שניות שקט לפני הקול (מיושר למחוות של נועה בפתיחה).
     """
     voice = "[2:a]loudnorm=I=-14:TP=-1.5:LRA=7,aresample=44100"
-    if not has_music:
-        return f"{voice},apad[a]"
+    if voice_delay > 0:
+        voice += f",adelay={round(voice_delay * 1000)}:all=1"
+    if not has_music:   # whole_dur: אורך סופי, כך ש-ffmpeg תמיד נגמר (גם אם הווידאו קצר מהצפוי)
+        return f"{voice},apad=whole_dur={total:.3f}[a]"
     fade_out = max(0.0, total - 1.0)
     return (f"[1:a]atrim=start={music_offset:.2f},asetpts=PTS-STARTPTS,afade=t=in:d=0.3,"
             f"afade=t=out:st={fade_out:.2f}:d=1,loudnorm=I=-18,volume=0.55,aresample=44100[m];"
@@ -427,12 +443,58 @@ def paced_durations(scenes: list[dict], words: list, voice_offset: float = 0.0) 
     return [round(b - a, 3) for a, b in zip(edges, edges[1:])]
 
 
+CARD_MAX = 2.5      # כרטיס המחיר בסוף "וידאו קודם": לא יותר מזה
+
+
+def card_durations(durations: list[float], card_max: float = CARD_MAX) -> list[float]:
+    """הסצנה האחרונה (כרטיס המחיר) לכל היותר card_max; העודף עובר לסצנה שלפניה."""
+    if len(durations) < 2 or durations[-1] <= card_max:
+        return list(durations)
+    extra = durations[-1] - card_max
+    return [*durations[:-2], round(durations[-2] + extra, 3), card_max]
+
+
+def plan_clips(ranges: list[tuple[float, float]], durations: list[float]) -> list[tuple[float, bool]]:
+    """מאיפה בסרטון לקחת כל סצנה: (התחלה, האם הקטע קצר מהסצנה).
+
+    עוברים על הקטעים השמישים לפי הסדר; סצנה שלא נכנסת בשארית הקטע עוברת לקטע הבא
+    שהיא נכנסת בו. אין קטע מספיק ארוך - הארוך ביותר, והפריים האחרון קופא (pad)."""
+    if not ranges:
+        return [(0.0, False) for _ in durations]
+    plan, i, pos = [], 0, ranges[0][0]
+    longest = max(range(len(ranges)), key=lambda k: ranges[k][1] - ranges[k][0])
+    for d in durations:
+        if ranges[i][1] - pos < d:
+            fits = [k for k in list(range(i + 1, len(ranges))) + list(range(0, i + 1))
+                    if ranges[k][1] - ranges[k][0] >= d]
+            i = fits[0] if fits else longest
+            pos = ranges[i][0]
+        plan.append((round(pos, 3), ranges[i][1] - pos < d))
+        pos += d
+    return plan
+
+
+def _probe_size(ffprobe: str | None, path: Path) -> tuple[int, int]:
+    if not ffprobe:
+        return 0, 0
+    try:
+        out = subprocess.run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
+                              "stream=width,height", "-of", "csv=p=0", str(path)],
+                             capture_output=True, text=True, timeout=60).stdout.strip()
+        w, h = out.split(",")[:2]
+        return int(w), int(h)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return 0, 0
+
+
 def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ffmpeg",
                 session=None, preset: str = "veryfast", music: Path | None = None,
                 music_offset: float = 0.0, voice: Path | None = None,
                 voice_seconds: float = 0.0, words: list | None = None,
                 captions: bool = True, intro: Path | None = None, intro_seconds: float = 0.0,
-                crossfade: float = 0.4, threads: int = 0, timings: dict | None = None) -> Path:
+                crossfade: float = 0.4, threads: int = 0, timings: dict | None = None,
+                voice_offset: float = 0.0, video_ranges: list | None = None,
+                video_file: Path | None = None, use_video: bool = True) -> Path:
     """מרנדר את הריל של טיוטה אחת. זורק VideoError אם אין ffmpeg או שהרינדור נכשל.
 
     music = קובץ שיר לרקע (או None); music_offset = מאיזו שנייה בשיר להתחיל.
@@ -442,6 +504,10 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
     ועובר לסצנות ב-crossfade. רק כשיש קריינות (הקליפ מדבר את משפט הפתיחה שלה).
     preset / threads = הגדרות libx264 (threads 0 = ברירת המחדל של ffmpeg, בלי הדגל).
     timings = מילון שמתמלא בזמן (שניות) של כל שלב: media, scenes, final, total.
+    voice_offset = הקול מתחיל אחרי X שניות (מיושר למחוות של נועה בקליפ התגובה).
+    video_ranges = הקטעים השמישים בסרטון המוכר (בדיקת הווידאו) = תבנית "וידאו קודם":
+    כל הסצנות מהסרטון (בקצב הקריינות, בלי טקסט על המסך - הכתוביות מספרות), וכרטיס מחיר
+    בסוף (עד CARD_MAX שניות). video_file = הסרטון כבר הורד; use_video=False = רק תמונות.
     """
     timings = timings if timings is not None else {}
     encode = ["-threads", str(int(threads))] if int(threads or 0) > 0 else []
@@ -455,28 +521,47 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
 
     with tempfile.TemporaryDirectory(prefix="reel_") as tmp:
         folder = Path(tmp)
-        media = collect_media(draft, folder, session)
+        extra = {"video_file": video_file} if video_file else {}
+        if not use_video:
+            extra["use_video"] = False
+        media = collect_media(draft, folder, session, **extra)
         timings["media"] = round(time.monotonic() - started, 1)
+        video_first = bool(video_ranges) and "video" in media and len(scenes) >= 2
         chosen = resolve_media(scenes, media)
         video_len = _probe_duration(ffprobe_bin, media["video"]) if "video" in media else 0.0
         video_uses = 0
         segments: list[Path] = []
         words = list(words or []) if voice else []
+        offset_voice = voice_offset if voice else 0.0
         if words:
-            durations = paced_durations(scenes, words)
+            durations = paced_durations(scenes, words, offset_voice)
         else:
-            durations = [float(d) for d in scene_durations(scenes, voice_seconds if voice else 0.0)]
+            durations = [float(d) for d in scene_durations(scenes, (voice_seconds + offset_voice) if voice else 0.0)]
+        fill = clips = None
+        if video_first:
+            durations = card_durations(durations)
+            clips = plan_clips([tuple(r) for r in video_ranges], durations[:-1])
+            images = [k for k in media if k.startswith("image_")]
+            chosen = ["video"] * (len(scenes) - 1) + [images[0] if images else "video"]
+            vw, vh = _probe_size(ffprobe_bin, media["video"])
+            fill = bool(vw and vh and vw / vh <= 0.8)   # סרטון אנכי ממלא את המסך
         from src.content.captions import CAPTION_BAND, build_captions
         band = CAPTION_BAND if words and captions else 0
 
         for i, (scene, key, duration) in enumerate(zip(scenes, chosen, durations)):
             last = i == len(scenes) - 1
-            overlay = render_overlay(scene.get("on_screen_text", ""), font_path,
+            # "וידאו קודם": hook אחד (בסצנה הראשונה) וכרטיס המחיר; באמצע רק הכתוביות
+            text = scene.get("on_screen_text", "") if not video_first or i == 0 or last else ""
+            overlay = render_overlay(text, font_path,
                                      folder / f"text_{i}.png",
                                      price=f"₪{draft.price_ils}" if last else None,
                                      hook=i == 0, caption_band=band)
             source = media[key]
-            if key == "video":
+            pad = False
+            if video_first and key == "video" and not last:
+                start, pad = clips[i]
+                inputs = ["-ss", f"{start:.3f}", "-t", f"{duration:.3f}", "-i", str(source)]
+            elif key == "video":
                 # כל סצנה מקטע אחר של הסרטון; סרטון קצר מסתובב בלולאה
                 offset = (video_uses * 3.0) % max(1.0, video_len - duration) if video_len > duration else 0
                 video_uses += 1
@@ -489,7 +574,7 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
                   "-loop", "1", "-framerate", str(FPS), "-t", f"{duration:.3f}", "-i", str(overlay),
                   "-filter_complex",
                   scene_filter(key != "video", duration, full_frame=source.name == "background.jpg",
-                               pan=1 if i % 2 else -1),
+                               pan=1 if i % 2 else -1, fill=bool(fill and key == "video"), pad=pad),
                   "-map", "[out]",
                   "-t", f"{duration:.3f}", "-r", str(FPS), "-an",
                   "-c:v", "libx264", "-preset", preset, *encode, "-crf", "22", "-pix_fmt", "yuv420p",
@@ -500,13 +585,17 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
 
         listing = folder / "segments.txt"
         listing.write_text("".join(f"file '{s.as_posix()}'\n" for s in segments), encoding="utf-8")
-        concat = [ffmpeg_bin, "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(listing)]
+        # reinit_filter 0: סצנת תמונה וסצנת וידאו שונות במטא-דאטה (chroma location) - בלי זה ffmpeg
+        # מאתחל את הפילטרים באמצע, ה-trim של הפתיחה מתאפס והסצנה האחרונה (כרטיס המחיר) נעלמת
+        concat = [ffmpeg_bin, "-y", "-v", "error", "-reinit_filter", "0", "-f", "concat", "-safe", "0",
+                  "-i", str(listing)]
         total = float(sum(durations))
         if voice:
             # קלט 1 = מוזיקה (או שקט, כדי שהקול יישאר קלט 2); קלט 3 = כתוביות (אם יש)
             music_input = (["-i", str(music)] if music
                            else ["-f", "lavfi", "-t", "1", "-i", "anullsrc=r=44100:cl=stereo"])
-            listing_caps = build_captions(words, font_path, folder / "captions", total) if band else None
+            listing_caps = (build_captions(words, font_path, folder / "captions", total, offset_voice)
+                            if band else None)
             use_intro = bool(intro and Path(intro).exists() and intro_seconds > crossfade)
             if listing_caps or use_intro:
                 video_in, next_input = [], 3
@@ -520,11 +609,11 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
                     intro_idx, hook_idx = next_input, next_input + 1
                 video_map = ["-map", "[v]", "-c:v", "libx264", "-preset", preset, *encode, "-crf", "22",
                              "-pix_fmt", "yuv420p", *COLOR_FLAGS]
-                graph = (voice_mix_filter(music_offset, total, bool(music)) + ";"
+                graph = (voice_mix_filter(music_offset, total, bool(music), offset_voice) + ";"
                          + final_video_graph(caps_idx, intro_idx, hook_idx, intro_seconds, crossfade))
             else:
                 video_in, video_map = [], ["-map", "0:v", "-c:v", "copy"]
-                graph = voice_mix_filter(music_offset, total, bool(music))
+                graph = voice_mix_filter(music_offset, total, bool(music), offset_voice)
             _run([*concat, *music_input, "-i", str(voice), *video_in,
                   "-filter_complex", graph,
                   *video_map, "-map", "[a]",

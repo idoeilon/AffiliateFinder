@@ -163,6 +163,37 @@ def missing_permissions(db_path: Path, platforms: tuple[str, ...] = ("facebook",
     return sorted(required & set(filter(None, ev.get_state(db_path, MISSING_KEY).split(","))))
 
 
+LAST_CHECK_KEY = "comment_links:last_check"
+
+
+def _aware(moment: datetime) -> datetime:
+    """זמן עם אזור זמן (זמן בלי אזור = שעון המערכת)."""
+    return moment if moment.tzinfo else moment.astimezone()
+
+
+def _parse_time(text: str | None) -> datetime | None:
+    """זמן מ-Graph API ("2026-12-14T10:00:00+0000") או ISO שנשמר אצלנו. None אם אין / לא תקין."""
+    if not text:
+        return None
+    for fmt in ("%Y-%m-%dT%H:%M:%S%z",):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            pass
+    try:
+        return _aware(datetime.fromisoformat(text))
+    except ValueError:
+        return None
+
+
+def _is_new(comment: dict, since: datetime | None) -> bool:
+    """תגובה שנכתבה אחרי הסבב הקודם (בסבב הראשון - כולן)."""
+    if since is None:
+        return True
+    written = _parse_time(comment.get("created_time") or comment.get("timestamp"))
+    return written is None or written > since
+
+
 class CommentResponder:
     def __init__(self, publisher, db_path: Path, cfg: dict, sleep=time.sleep):
         self.publisher = publisher
@@ -171,6 +202,9 @@ class CommentResponder:
         self.sleep = sleep
         self.sent = 0
         self.dm = True       # נקבע מחדש בכל סבב (dm_allowed)
+        self.checked: set[int] = set()   # טיוטות שנבדקו בסבב
+        self.new = 0                     # תגובות שנכתבו מאז הסבב הקודם
+        self.since: datetime | None = None
 
     # ----- עזרים -----
 
@@ -183,10 +217,16 @@ class CommentResponder:
         if self.sent:
             self.sleep(float(self.cfg["pause_seconds"]))
 
-    def _comments(self, path: str, token: str, fields: str) -> list[dict]:
+    def _comments(self, path: str, token: str, fields: str, row: dict | None = None,
+                  own: str = "") -> list[dict]:
         data = self.publisher._request("GET", path, token, params={"fields": fields, "limit": 100,
                                                                     "filter": "stream"})
-        return data.get("data") or []
+        comments = data.get("data") or []
+        if row is not None:
+            self.checked.add(row["id"])
+            self.new += sum(1 for c in comments if str((c.get("from") or {}).get("id") or "") != own
+                            and _is_new(c, self.since))
+        return comments
 
     # ----- פייסבוק -----
 
@@ -197,7 +237,8 @@ class CommentResponder:
         token = pub.page_token()
         post = f"{pub.page_id}_{row['fb_post_id']}"
         link = link_for(row)
-        for c in self._comments(f"{post}/comments", token, "id,message,from{id,name},created_time"):
+        for c in self._comments(f"{post}/comments", token, "id,message,from{id,name},created_time",
+                                row, pub.page_id):
             user = str((c.get("from") or {}).get("id") or "")
             if not user or user == pub.page_id or not has_keyword(c.get("message"), self.cfg["keywords"]):
                 continue
@@ -227,7 +268,8 @@ class CommentResponder:
             return
         token = pub.token
         link = link_for(row)
-        for c in self._comments(f"{row['ig_media_id']}/comments", token, "id,text,username,from{id,username}"):
+        for c in self._comments(f"{row['ig_media_id']}/comments", token,
+                                "id,text,username,from{id,username},timestamp", row, pub.ig_user_id):
             user = str((c.get("from") or {}).get("id") or c.get("username") or "")
             if not user or user == pub.ig_user_id or not has_keyword(c.get("text"), self.cfg["keywords"]):
                 continue
@@ -292,6 +334,9 @@ class CommentResponder:
         purge_old(self.db_path, now, int(self.cfg["retention_days"]))
         self.sent = 0
         self.dm = dm_allowed(self.db_path)
+        self.checked, self.new = set(), 0
+        self.since = _parse_time(ev.get_state(self.db_path, LAST_CHECK_KEY))
+        started = _aware(now)
         blocked: set[str] = set()
         for row in recent_posts(self.db_path, now, int(self.cfg["lookback_days"])):
             for platform in ("facebook", "instagram"):
@@ -305,6 +350,9 @@ class CommentResponder:
                         blocked.add(platform)
                     else:
                         log.warning("תגובה->לינק (%s) נכשל לטיוטה %d: %s", platform, row["id"], exc)
+        ev.set_state(self.db_path, LAST_CHECK_KEY, started.isoformat(timespec="seconds"))
+        log.info("תגובות: נבדקו %d פוסטים, %d תגובות חדשות (נשלחו %d לינקים)%s", len(self.checked), self.new,
+                 self.sent, f", חסרות הרשאות: {', '.join(sorted(blocked))}" if blocked else "")
         return {"sent": self.sent, "blocked": sorted(blocked)}
 
 

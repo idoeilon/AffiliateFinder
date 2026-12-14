@@ -4,7 +4,8 @@ FROM ${BUILD_FROM}
 WORKDIR /app
 
 # ffmpeg לריל האוטומטי. הפונט העברי (Heebo, רישיון OFL) מגיע עם הקוד ב-app/assets/fonts
-RUN apk add --no-cache ffmpeg
+# tesseract (אנגלית + סינית): OCR בבדיקת וידאו המוכר (טקסט צרוב = קטע פסול)
+RUN apk add --no-cache ffmpeg tesseract-ocr tesseract-ocr-data-eng tesseract-ocr-data-chi_sim
 
 # app/ נוצרת ע"י scripts/build_addon.py (עותק של הקוד מהשורש)
 COPY app/requirements.txt /app/requirements.txt
