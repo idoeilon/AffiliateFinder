@@ -1,3 +1,4 @@
+import pytest
 """בדיקות למעקב הזמנות לפי פוסט: sub ID בלינק, קישור הזמנה לטיוטה, לולאת הלמידה והדוח."""
 
 import json
@@ -135,3 +136,19 @@ def test_old_orders_table_gets_new_columns(tmp_path):
     orders.save_orders(db, [order("s1", custom="af1")], at(13, 21))
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT sub_id FROM orders").fetchone() == ("af1",)
+
+
+def test_sync_orders_network_error_without_url(tmp_path):
+    """שגיאת רשת במשיכת הזמנות לא מגיעה לאירועים/טלגרם עם ה-URL."""
+    import requests as rq
+    from datetime import datetime
+    from src.finance.orders import sync_orders
+    from src.sources.aliexpress import AliExpressError
+
+    class Down:
+        def call(self, method, params):
+            raise rq.ConnectionError("Max retries exceeded with url: /sync")
+
+    with pytest.raises(AliExpressError) as err:
+        sync_orders(Down(), tmp_path / "a.db", datetime(2026, 12, 14))
+    assert "/sync" not in str(err.value)

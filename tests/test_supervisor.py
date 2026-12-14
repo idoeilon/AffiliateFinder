@@ -220,3 +220,15 @@ def test_cli_supervisor_once(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(main, "load_dotenv", lambda: None)
     assert main.main(["--supervisor", "--once", "--output", str(tmp_path)]) == 0
     assert "backup" in capsys.readouterr().out
+
+
+def test_elevenlabs_network_error_has_no_url():
+    import requests as rq
+    from src.supervisor.watchdog import check_elevenlabs
+
+    class Down:
+        def get(self, url, **kw):
+            raise rq.ConnectionError(f"Max retries exceeded with url: {url}")
+
+    alert = check_elevenlabs("KEY", 0.1, session=Down())
+    assert alert and "ConnectionError" in alert and "/v1/" not in alert and "KEY" not in alert

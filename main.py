@@ -326,7 +326,7 @@ def start_supervisor(config: dict, db_path: Path, content_enabled: bool):
     return start_in_thread(supervisor, lambda: local_now(timezone))
 
 
-def build_daily_jobs(config: dict, db_path: Path, publisher, order_source=None) -> dict:
+def build_daily_jobs(config: dict, db_path: Path, publisher) -> dict:
     """עבודות יומיות לפני הדוח: אנליסט (Graph insights) והזמנות (AliExpress order.list)."""
     jobs = {}
     if publisher and (config.get("analytics") or {}).get("enabled", True):
@@ -337,7 +337,7 @@ def build_daily_jobs(config: dict, db_path: Path, publisher, order_source=None) 
     from src.finance.summary import finance_settings
     finance = finance_settings(config)
     if finance["enabled"]:
-        source = order_source or build_order_source(config)
+        source = build_order_source(config)
         if source:
             from src.finance.orders import sync_orders
             jobs["הזמנות"] = lambda now: sync_orders(source, db_path, now, finance["order_lookback_days"],

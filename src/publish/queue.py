@@ -347,15 +347,6 @@ def set_tiktok(db_path: Path, draft_id: int, now: datetime, status: str, publish
                      (status, publish_id or None, post_id or None, error[:1000] or None, stamp(now), draft_id))
 
 
-def mark_published(db_path: Path, draft_id: int, now: datetime, result: dict) -> None:
-    """פייסבוק בלבד (תאימות לאחור)."""
-    finish_publishing(db_path, draft_id, now, fb=result)
-
-
-def mark_failed(db_path: Path, draft_id: int, now: datetime, error: str) -> None:
-    finish_publishing(db_path, draft_id, now, fb_error=error)
-
-
 def retry_missing(db_path: Path, draft_id: int, now: datetime) -> bool:
     """"🔁 נסה שוב" לטיוטה שפורסמה רק בחלק מהפלטפורמות: חוזרת לתור, לפרסום מיידי.
 

@@ -122,11 +122,17 @@ def elevenlabs_quota(api_key: str, session=None) -> tuple[int, int]:
     """(תווים שנוצלו, מגבלה) מהמנוי. המפתח ב-header בלבד."""
     import requests
     session = session or requests.Session()
-    resp = session.get(f"{ELEVENLABS_API}/v1/user/subscription",
-                       headers={"xi-api-key": api_key}, timeout=30)
+    try:
+        resp = session.get(f"{ELEVENLABS_API}/v1/user/subscription",
+                           headers={"xi-api-key": api_key}, timeout=30)
+    except requests.RequestException as exc:   # הטקסט של requests כולל URL - רק שם הסוג
+        raise RuntimeError(f"ElevenLabs subscription: {type(exc).__name__}") from None
     if resp.status_code != 200:
         raise RuntimeError(f"ElevenLabs subscription: HTTP {resp.status_code}")
-    data = resp.json()
+    try:
+        data = resp.json()
+    except ValueError:
+        raise RuntimeError("ElevenLabs subscription: תשובה לא תקינה") from None
     return int(data.get("character_count") or 0), int(data.get("character_limit") or 0)
 
 

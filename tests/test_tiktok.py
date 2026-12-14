@@ -259,3 +259,18 @@ def test_refresh_error_never_contains_tokens(tmp_path):
     with pytest.raises(tiktok.TikTokError) as exc:
         rotating_publisher(db, session).access_token()
     assert "OPT" not in str(exc.value) and SECRET not in str(exc.value)
+
+
+def test_network_error_hides_upload_token(tmp_path):
+    """שגיאת רשת בהעלאה לא חושפת את ה-upload_url (שמכיל upload_token)."""
+    import requests as rq
+
+    class Broken(FakeTikTok):
+        def put(self, url, **kw):
+            raise rq.ConnectionError(f"Max retries exceeded with url: {url}?upload_token=SECRETUP")
+
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"x" * 100)
+    with pytest.raises(tiktok.TikTokError) as err:
+        publisher(Broken()).publish(video, "כיתוב")
+    assert "SECRETUP" not in str(err.value) and "ConnectionError" in str(err.value)

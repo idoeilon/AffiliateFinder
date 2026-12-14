@@ -18,6 +18,8 @@ import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import requests
+
 from src.sources.aliexpress import AliExpressError, _as_list, _to_float
 
 log = logging.getLogger(__name__)
@@ -210,6 +212,9 @@ def sync_orders(source, db_path: Path, now: datetime, days: int = 14,
             saved += save_orders(db_path, fetch_orders(source, start, now, [status]), now)
         except AliExpressError as exc:
             log.error("משיכת הזמנות (%s) נכשלה: %s", status, exc)
+            failed.append(status)
+        except requests.RequestException as exc:   # רק שם הסוג: הטקסט של requests כולל URL
+            log.error("משיכת הזמנות (%s) נכשלה: שגיאת רשת %s", status, type(exc).__name__)
             failed.append(status)
     log.info("הזמנות: נשמרו/עודכנו %d", saved)
     if failed and not saved:

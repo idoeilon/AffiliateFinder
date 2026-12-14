@@ -177,15 +177,25 @@ class TikTokPublisher:
                 log.error("שמירת הטוקן של TikTok נכשלה: %s", type(exc).__name__)
         return self._access
 
+    def _http(self, step: str, method: str, url: str, **kw):
+        """קריאת רשת. שגיאת רשת מדווחת רק בשם הסוג: הטקסט של requests כולל את ה-URL,
+        ו-upload_url של TikTok מכיל upload_token."""
+        try:
+            return getattr(self.session, method)(url, **kw)
+        except Exception as exc:
+            if type(exc).__module__.split(".")[0] not in ("requests", "urllib3"):
+                raise
+            raise TikTokError(f"{step}: שגיאת רשת ({type(exc).__name__})") from None
+
     def _refresh_request(self, refresh_token: str):
-        resp = self.session.post(f"{API}/v2/oauth/token/", timeout=TIMEOUT,
+        resp = self._http("רענון טוקן", "post", f"{API}/v2/oauth/token/", timeout=TIMEOUT,
                                  headers={"Content-Type": "application/x-www-form-urlencoded"},
                                  data={"client_key": self.client_key, "client_secret": self._secret,
                                        "grant_type": "refresh_token", "refresh_token": refresh_token})
         return resp, _json(resp)
 
     def _api(self, path: str, body: dict) -> dict:
-        resp = self.session.post(f"{API}{path}", json=body, timeout=TIMEOUT,
+        resp = self._http(path.rsplit('/', 2)[-2], "post", f"{API}{path}", json=body, timeout=TIMEOUT,
                                  headers={"Authorization": f"Bearer {self.access_token()}",
                                           "Content-Type": "application/json; charset=UTF-8"})
         payload = _json(resp)
@@ -237,7 +247,7 @@ class TikTokPublisher:
                 start = i * chunk
                 end = size - 1 if i == count - 1 else start + chunk - 1   # החלק האחרון לוקח את השארית
                 f.seek(start)
-                resp = self.session.put(url, data=f.read(end - start + 1), timeout=TIMEOUT * 5,
+                resp = self._http(f"העלאה {i + 1}/{count}", "put", url, data=f.read(end - start + 1), timeout=TIMEOUT * 5,
                                         headers={"Content-Type": "video/mp4",
                                                  "Content-Range": f"bytes {start}-{end}/{size}"})
                 if resp.status_code not in (200, 201, 206):

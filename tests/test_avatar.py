@@ -264,3 +264,28 @@ def test_render_reel_with_intro_keeps_length_and_shows_clip_first(tmp_path):
             frames[t] = img.convert("RGB").getpixel((60, 1700))   # מחוץ לטקסט ולכתוביות
     red = lambda p: p[0] > 180 and p[1] < 80 and p[2] < 80
     assert red(frames[0.5]) and not red(frames[2.5])                 # קודם נועה, אחר כך הסצנות
+
+
+def test_fal_rejects_foreign_queue_urls(tmp_path, noa_image):
+    """המפתח לא נשלח לכתובת status/response מחוץ ל-fal."""
+    from src.avatar import fal as falmod
+
+    class Foreign:
+        def __init__(self):
+            self.urls = []
+
+        def request(self, method, url, **kw):
+            self.urls.append(url)
+            return type("R", (), {"status_code": 200, "json": lambda self: {
+                "status_url": "https://evil.example/s", "response_url": "https://queue.fal.run/x"}})()
+
+        post = get = None
+
+    sess = Foreign()
+    audio = tmp_path / "a.mp3"
+    audio.write_bytes(b"ID3")
+    client = falmod.FalAvatar("KEY", {"image_path": str(noa_image)}, tmp_path, session=sess,
+                              sleep=lambda s: None)
+    with pytest.raises(falmod.AvatarError, match="מחוץ"):
+        client.generate(audio, tmp_path / "o.mp4")
+    assert all("evil" not in u for u in sess.urls)
