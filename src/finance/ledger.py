@@ -37,7 +37,7 @@ PRICE_DEFAULTS = {
         "claude-opus-5-5": {"input": 4.0, "output": 20.0, "cache_read": 0.20, "cache_write": 5.0},
         "claude-sonnet-5-5": {"input": 2.0, "output": 10.0, "cache_read": 0.10, "cache_write": 2.5},
     },
-    "elevenlabs_per_1k_chars": 0.30,
+    "elevenlabs_per_1k_chars": 0.083,   # Starter ($5 ל-30,000 קרדיטים) × 0.5 קרדיט לתו ב-turbo
     "fal_per_clip": 0.20,       # talking-head של 3 שניות
     "fal_per_image": 0.03,
 }

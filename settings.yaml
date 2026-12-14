@@ -42,6 +42,8 @@ content:
   # מוזיקת רקע: קטעי MP3 של 45 שניות (CC0, פרטים ב-credits.txt). שיר שונה לכל ריל ביום.
   # השיר של כל ריל נשמר בטבלת drafts (music_track). תיקייה ריקה = בלי אודיו.
   music_dir: assets/music
+  # כתוביות מילה-מילה לפי תזמון הקריינות (המילה המוקראת בצהוב), והחיתוכים בהפסקות של הקול
+  word_captions: true
   # קריינות: איזה פרופיל קול מ-voice.profiles משמש את החשבון הזה
   voice_profile: noa_he
   # עורך שיווקי: ציון 1-10 לכל טיוטה (hook, בהירות, עצירת גלילה, כללי נועה) עם נימוק קצר.
@@ -110,7 +112,7 @@ finance:
   prices:
     claude:                       # דולר למיליון טוקנים
       claude-opus-5-5: {input: 4.0, output: 20.0, cache_read: 0.20, cache_write: 5.0}
-    elevenlabs_per_1k_chars: 0.30 # לעדכן לפי התוכנית בחשבון
+    elevenlabs_per_1k_chars: 0.083 # Starter: $5 ל-30K קרדיטים, turbo = 0.5 קרדיט לתו. לעדכן לפי התוכנית
     fal_per_clip: 0.20            # talking-head 3 שניות - לעדכן לפי המודל ב-fal
     fal_per_image: 0.03
 

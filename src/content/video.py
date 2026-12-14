@@ -8,6 +8,9 @@
 - safe zone: כל הטקסטים בין 15% ל-70% מגובה הפריים, ו-12% מכל צד
   (מימין יושבים כפתורי הפלטפורמה; משמאל אותו מרווח כדי שהטקסט יישאר ממורכז).
 - אודיו: מוזיקת רקע, וקריינות של נועה (אם יש) - המוזיקה יורדת מתחת לקול (ducking).
+- עם קריינות ותזמון מילים: כתוביות מילה-מילה (המילה המוקראת בצהוב, src/content/captions.py)
+  בפס בתחתית ה-safe zone, והחיתוכים בין הסצנות נופלים בהפסקות של הקריינות.
+- תמונות: zoom עדין + pan איטי לצד (כיוון מתחלף בין סצנות).
 """
 
 from __future__ import annotations
@@ -216,22 +219,28 @@ def _fit(text: str, font_path: Path, size: int, min_size: int, weight: str = "Bo
 
 
 def render_overlay(text: str, font_path: Path, out: Path, price: str | None = None,
-                   hook: bool = False) -> Path:
+                   hook: bool = False, caption_band: int = 0) -> Path:
     """PNG שקוף בגודל המסך, כל הטקסט בתוך ה-safe zone.
 
     רגיל: בלוק הטקסט צמוד לתחתית ה-safe zone (מתחת למוצר).
     hook: טקסט גדול פי 1.5 בצהוב, צמוד לראש ה-safe zone.
     price: מחיר גדול באמצע המקום שנשאר מעל בלוק הטקסט.
+    caption_band: גובה שמור לכתוביות בתחתית ה-safe zone. אז הטקסט הרגיל עולה לראש האזור.
     """
     from PIL import Image, ImageDraw
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     text = clean_screen_text(text)
-    space_top, space_bottom = SAFE_TOP, SAFE_BOTTOM  # המקום שנשאר למחיר
+    bottom_limit = SAFE_BOTTOM - caption_band
+    space_top, space_bottom = SAFE_TOP, bottom_limit  # המקום שנשאר למחיר
 
     if text and hook:
         block = _fit(text, font_path, HOOK_SIZE, 72, "Black", color=HIGHLIGHT, box=HIGHLIGHT_BOX,
                      pad_x=48, pad_y=24)
+        block.draw(draw, SAFE_TOP)
+        space_top = SAFE_TOP + block.height + BLOCK_GAP
+    elif text and caption_band:
+        block = _fit(text, font_path, TEXT_SIZE, 56)
         block.draw(draw, SAFE_TOP)
         space_top = SAFE_TOP + block.height + BLOCK_GAP
     elif text:
@@ -280,13 +289,16 @@ COLOR_FLAGS = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries",
                "-color_trc", "bt709"]
 
 
-def scene_filter(is_image: bool, duration: float, full_frame: bool = False) -> str:
-    """רקע מטושטש + המוצר במרכז (+ zoom לתמונות) + שכבת הטקסט.
+def scene_filter(is_image: bool, duration: float, full_frame: bool = False, pan: int = 0) -> str:
+    """רקע מטושטש + המוצר במרכז (+ zoom ו-pan לתמונות) + שכבת הטקסט.
 
     full_frame = רקע הגיבוי: ממלא את כל המסך, בלי שכבת "מוצר" באמצע.
+    pan: 0 = zoom למרכז, 1 = נע לאט ימינה, -1 = שמאלה (עד הקצה של ה-zoom, 8% מהרוחב).
     """
     frames = max(1, round(duration * FPS))
-    zoom = (f",scale=w='trunc({W}*(1+{ZOOM}*n/{frames})/2)*2':h=-2:eval=frame,crop={W}:{H}"
+    crop_x = f"(iw-ow)*(0.5+{0.5 * pan:g}*n/{frames})" if pan else "(iw-ow)/2"
+    zoom = (f",scale=w='trunc({W}*(1+{ZOOM}*n/{frames})/2)*2':h=-2:eval=frame,"
+            f"crop={W}:{H}:x='{crop_x}':y='(ih-oh)/2'"
             if is_image else "")
     if full_frame:
         return (f"[0:v]fps={FPS},scale={W}:{H},setsar=1{zoom}[base];"
@@ -349,14 +361,52 @@ def scene_durations(scenes: list[dict], voice_seconds: float = 0.0) -> list[int]
     return durations
 
 
+MIN_SCENE = 1.0     # סצנה לא קצרה משנייה
+VOICE_TAIL = 0.5    # כמה זמן אחרי המילה האחרונה הריל ממשיך
+
+
+def _frames(seconds: float) -> float:
+    """עיגול לפריים שלם, כדי שסכום הסצנות יתאים לאורך הסרטון."""
+    return round(seconds * FPS) / FPS
+
+
+def paced_durations(scenes: list[dict], words: list, voice_offset: float = 0.0) -> list[float]:
+    """אורכי סצנות בקצב הקריינות: כל חיתוך נופל בהפסקה בין מילים.
+
+    היעד לכל חיתוך = החלק היחסי של הסצנות לפי התסריט, מתוך אורך הדיבור;
+    משם הוא נצמד להפסקה הקרובה בין שתי מילים. הסצנה האחרונה נמשכת עד סוף הקול
+    (+VOICE_TAIL), ולא קצרה מאורך התסריט. voice_offset = הקול מתחיל מאוחר יותר (פתיחה).
+    """
+    base = [max(1, int(s["end_sec"]) - int(s["start_sec"])) for s in scenes]
+    if not words:
+        return [float(d) for d in base]
+    speech_end = voice_offset + words[-1].end
+    total = max(float(sum(base)), speech_end + VOICE_TAIL, MIN_SCENE * len(scenes))
+    gaps = [voice_offset + (a.end + b.start) / 2 for a, b in zip(words, words[1:])]
+    cuts: list[float] = []
+    elapsed = 0
+    for i, length in enumerate(base[:-1]):
+        elapsed += length
+        target = speech_end * elapsed / sum(base)
+        low = (cuts[-1] if cuts else 0.0) + MIN_SCENE
+        high = total - MIN_SCENE * (len(base) - 1 - i)
+        options = [g for g in gaps if low <= g <= high]
+        cut = min(options, key=lambda g: abs(g - target)) if options else min(max(target, low), high)
+        cuts.append(_frames(cut))
+    edges = [0.0, *cuts, _frames(total)]
+    return [round(b - a, 3) for a, b in zip(edges, edges[1:])]
+
+
 def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ffmpeg",
                 session=None, preset: str = "veryfast", music: Path | None = None,
                 music_offset: float = 0.0, voice: Path | None = None,
-                voice_seconds: float = 0.0) -> Path:
+                voice_seconds: float = 0.0, words: list | None = None,
+                captions: bool = True) -> Path:
     """מרנדר את הריל של טיוטה אחת. זורק VideoError אם אין ffmpeg או שהרינדור נכשל.
 
     music = קובץ שיר לרקע (או None); music_offset = מאיזו שנייה בשיר להתחיל.
     voice = קובץ הקריינות (או None); voice_seconds = אורך הדיבור.
+    words = תזמון לכל מילה בקריינות: חיתוכים בקצב הקול, וכתוביות מילה-מילה (אם captions).
     """
     ffmpeg_bin = find_tool(ffmpeg)
     ffprobe_bin = shutil.which("ffprobe") or shutil.which(str(Path(ffmpeg_bin).with_name("ffprobe")))
@@ -373,29 +423,37 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
         video_len = _probe_duration(ffprobe_bin, media["video"]) if "video" in media else 0.0
         video_uses = 0
         segments: list[Path] = []
-        durations = scene_durations(scenes, voice_seconds if voice else 0.0)
+        words = list(words or []) if voice else []
+        if words:
+            durations = paced_durations(scenes, words)
+        else:
+            durations = [float(d) for d in scene_durations(scenes, voice_seconds if voice else 0.0)]
+        from src.content.captions import CAPTION_BAND, build_captions
+        band = CAPTION_BAND if words and captions else 0
 
         for i, (scene, key, duration) in enumerate(zip(scenes, chosen, durations)):
             last = i == len(scenes) - 1
             overlay = render_overlay(scene.get("on_screen_text", ""), font_path,
                                      folder / f"text_{i}.png",
                                      price=f"₪{draft.price_ils}" if last else None,
-                                     hook=i == 0)
+                                     hook=i == 0, caption_band=band)
             source = media[key]
             if key == "video":
                 # כל סצנה מקטע אחר של הסרטון; סרטון קצר מסתובב בלולאה
                 offset = (video_uses * 3.0) % max(1.0, video_len - duration) if video_len > duration else 0
                 video_uses += 1
-                inputs = ["-stream_loop", "-1", "-ss", f"{offset:.2f}", "-t", str(duration), "-i", str(source)]
+                inputs = ["-stream_loop", "-1", "-ss", f"{offset:.2f}", "-t", f"{duration:.3f}",
+                          "-i", str(source)]
             else:
-                inputs = ["-loop", "1", "-framerate", str(FPS), "-t", str(duration), "-i", str(source)]
+                inputs = ["-loop", "1", "-framerate", str(FPS), "-t", f"{duration:.3f}", "-i", str(source)]
             segment = folder / f"seg_{i}.mp4"
             _run([ffmpeg_bin, "-y", "-v", "error", *inputs,
-                  "-loop", "1", "-framerate", str(FPS), "-t", str(duration), "-i", str(overlay),
+                  "-loop", "1", "-framerate", str(FPS), "-t", f"{duration:.3f}", "-i", str(overlay),
                   "-filter_complex",
-                  scene_filter(key != "video", duration, full_frame=source.name == "background.jpg"),
+                  scene_filter(key != "video", duration, full_frame=source.name == "background.jpg",
+                               pan=1 if i % 2 else -1),
                   "-map", "[out]",
-                  "-t", str(duration), "-r", str(FPS), "-an",
+                  "-t", f"{duration:.3f}", "-r", str(FPS), "-an",
                   "-c:v", "libx264", "-preset", preset, "-crf", "22", "-pix_fmt", "yuv420p", *COLOR_FLAGS,
                   str(segment)])
             segments.append(segment)
@@ -405,20 +463,30 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
         concat = [ffmpeg_bin, "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(listing)]
         total = float(sum(durations))
         if voice:
-            # קלט 1 = מוזיקה (או שקט, כדי שהקול יישאר קלט 2)
+            # קלט 1 = מוזיקה (או שקט, כדי שהקול יישאר קלט 2); קלט 3 = כתוביות (אם יש)
             music_input = (["-i", str(music)] if music
                            else ["-f", "lavfi", "-t", "1", "-i", "anullsrc=r=44100:cl=stereo"])
-            _run([*concat, *music_input, "-i", str(voice),
-                  "-filter_complex", voice_mix_filter(music_offset, total, bool(music)),
-                  "-map", "0:v", "-map", "[a]", "-c:v", "copy",
+            listing_caps = build_captions(words, font_path, folder / "captions", total) if band else None
+            if listing_caps:
+                video_in = ["-f", "concat", "-safe", "0", "-i", str(listing_caps)]
+                video_map = ["-map", "[v]", "-c:v", "libx264", "-preset", preset, "-crf", "22",
+                             "-pix_fmt", "yuv420p", *COLOR_FLAGS]
+                graph = (voice_mix_filter(music_offset, total, bool(music))
+                         + f";[3:v]format=rgba[cap];[0:v][cap]overlay=0:0:eof_action=repeat,{TO_TV}[v]")
+            else:
+                video_in, video_map = [], ["-map", "0:v", "-c:v", "copy"]
+                graph = voice_mix_filter(music_offset, total, bool(music))
+            _run([*concat, *music_input, "-i", str(voice), *video_in,
+                  "-filter_complex", graph,
+                  *video_map, "-map", "[a]",
                   "-c:a", "aac", "-b:a", "128k", "-ac", "2",
-                  "-t", f"{total:g}", "-movflags", "+faststart", str(out_path)])
+                  "-t", f"{total:.3f}", "-movflags", "+faststart", str(out_path)])
         elif music:
             _run([*concat, "-i", str(music),
                   "-filter_complex", music_filter(music_offset, total),
                   "-map", "0:v", "-map", "[a]", "-c:v", "copy",
                   "-c:a", "aac", "-b:a", "128k", "-ac", "2",
-                  "-t", f"{total:g}", "-movflags", "+faststart", str(out_path)])
+                  "-t", f"{total:.3f}", "-movflags", "+faststart", str(out_path)])
         else:
             _run([*concat, "-c", "copy", "-movflags", "+faststart", str(out_path)])
 

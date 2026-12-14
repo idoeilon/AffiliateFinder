@@ -42,6 +42,15 @@ class VoiceResult:
         return path
 
 
+def load_words(audio_path: str | Path) -> list[Word]:
+    """התזמונים שנשמרו ליד קובץ האודיו (save_words). קובץ חסר או פגום = רשימה ריקה."""
+    path = Path(audio_path).with_suffix(".words.json")
+    try:
+        return [Word(**w) for w in json.loads(path.read_text(encoding="utf-8"))]
+    except (OSError, ValueError, TypeError):
+        return []
+
+
 class VoiceProvider(Protocol):
     name: str
 

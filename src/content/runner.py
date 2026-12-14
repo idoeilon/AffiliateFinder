@@ -31,6 +31,7 @@ CONTENT_DEFAULTS = {
     "ffmpeg": "ffmpeg",
     "video_keep_days": 14,
     "music_dir": "assets/music",   # ריק/חסר = ריל בלי אודיו
+    "word_captions": True,         # כתוביות מילה-מילה כשיש קריינות עם תזמון
     "voice_profile": "noa_he",     # קול ומודל מ-voice.profiles ב-settings.yaml
     "editor": {},                  # העורך השיווקי (ברירות מחדל ב-src/content/editor.py)
 }
@@ -103,9 +104,12 @@ def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetim
         offset = float(((now.toordinal() + i) * 7) % 20)
         try:
             voice = Path(draft.voice_path) if draft.voice_path else None
+            from src.voice.base import load_words
+            words = load_words(voice) if voice else []
             draft.video_path = str(render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"],
                                                music=track, music_offset=offset, voice=voice,
-                                               voice_seconds=draft.voice_seconds))
+                                               voice_seconds=draft.voice_seconds, words=words,
+                                               captions=bool(cfg.get("word_captions", True))))
             draft.music_track = track.name if track else ""
             if track:
                 log.info("ריל %s: מוזיקה %s מ-%gs", draft.product.id, track.name, offset)
