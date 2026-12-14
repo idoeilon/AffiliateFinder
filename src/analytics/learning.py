@@ -4,7 +4,8 @@
   צפיות ממוצעות לפוסט / הממוצע הכללי, וגם "הקלקות" ממוצעות / הממוצע הכללי.
   המשקל הוא הממוצע של שני היחסים, חתוך לטווח [0.7, 1.5]. פחות פוסטים = 1.0 (לא נוגעים).
 "הקלקות": Meta לא מחזירה הקלקות על לינק בביו / בתגובה, ו-AliExpress לא נותן הקלקות לפי לינק.
-  לכן הסימן הוא בקשות לינק (תגובה->לינק שנשלחו) + הזמנות שזוהו לפוסט. אם אין כאלה - רק צפיות.
+  לכן הסימן הוא בקשות לינק (תגובה->לינק שנשלחו) + הזמנות שזוהו לפוסט (לפי sub ID בלינק
+  כשיש, אחרת הערכה לפי מוצר + זמן). אם אין כאלה - רק צפיות.
 exploration: 20% מהבחירות נשארות אקראיות (ב-selector), כדי לא להינעל על מה שכבר ידוע.
 hooks: כל טיוטה שומרת את סוג ה-hook שנבחר; הסוג הכי חזק נשלח לקופירייטר כרמז (לא חובה).
 סיכום שבועי בטלגרם ביום ראשון: מה עובד ומה לא.
@@ -51,8 +52,9 @@ def clicks_by_draft(db_path: Path) -> dict[int, int]:
     """בקשות לינק שנענו + הזמנות שזוהו, לכל טיוטה."""
     clicks = _count_by_draft(db_path, "SELECT draft_id, COUNT(*) FROM comment_replies"
                                       " WHERE status = 'sent' GROUP BY draft_id")
-    for draft_id, n in _count_by_draft(db_path, "SELECT draft_id, COUNT(*) FROM orders"
-                                                " WHERE draft_id IS NOT NULL GROUP BY draft_id").items():
+    # הזמנות: לפי sub ID כשיש (מדויק), אחרת ההערכה לפי מוצר + זמן
+    from src.finance.orders import orders_by_draft
+    for draft_id, n in orders_by_draft(db_path).items():
         clicks[draft_id] = clicks.get(draft_id, 0) + n
     return clicks
 

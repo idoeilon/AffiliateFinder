@@ -134,7 +134,8 @@ def test_sync_orders_pages_saves_and_matches_post(tmp_path):
     assert sent["start_time"] == "2026-11-28 21:00:00" and sent["end_time"] == "2026-12-12 21:00:00"
     assert [c["page_no"] for c in session.calls] == ["1", "2", "1"]
     assert income_by_draft(db) == {post: 1.75}
-    assert income_between(db, at(12, 0), at(13, 0)) == {"commission": 1.75, "orders": 1}
+    assert income_between(db, at(12, 0), at(13, 0)) == {"commission": 1.75, "orders": 1, "by_sub_id": 0,
+                                                        "by_time": 1}
     assert income_between(db, at(1, 0), at(13, 0))["orders"] == 2
 
 

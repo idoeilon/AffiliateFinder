@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import logging
 import time
 
@@ -69,6 +70,11 @@ def clean_product_url(product: Product) -> str:
     if product.id:
         return f"https://www.aliexpress.com/item/{product.id}.html"
     return (product.product_url or "").split("?")[0]
+
+
+# מעקב הזמנות לפי פוסט: הפרמטר שנשלח ל-link.generate והמפתח שבתוכו (order.list מחזיר custom_parameters)
+SUB_ID_PARAM = "custom_parameters"
+SUB_ID_KEY = "sub_id"
 
 
 class AliExpressError(Exception):
@@ -333,14 +339,17 @@ class AliExpressSource(AffiliateSource):
     def get_commission(self, product: Product) -> float | None:
         return self.get_commissions([product]).get(product.id)
 
-    def generate_link(self, product: Product) -> str | None:
+    def generate_link(self, product: Product, sub_id: str = "") -> str | None:
         """לינק שותפים קצר (s.click.aliexpress.com/e/_xxx).
 
         ה-promotion_link שמגיע מחיפוש המוצרים הוא בפורמט הארוך (/s/..., מאות תווים).
         link.generate מחזיר את הקצר כשמעבירים לו כתובת מוצר נקייה, בלי פרמטרים.
         אם הקריאה נכשלת או לא מחזירה לינק - נשארים עם הלינק הארוך.
+
+        sub_id = מזהה ייחודי לטיוטה, נשלח כ-custom_parameters (JSON). order.list מחזיר
+        אותו בהזמנה, וכך ההזמנה מקושרת לפוסט. אם ה-API דוחה את הפרמטר - לינק רגיל בלי sub ID.
         """
-        if is_short_link(product.affiliate_url):
+        if is_short_link(product.affiliate_url) and not sub_id:
             return product.affiliate_url
         source_url = clean_product_url(product)
         if not source_url:
@@ -351,6 +360,18 @@ class AliExpressSource(AffiliateSource):
             "tracking_id": self.tracking_id,
             "ship_to_country": self.opts["ship_to_country"],
         }
+        if sub_id:
+            params[SUB_ID_PARAM] = json.dumps({SUB_ID_KEY: sub_id})
+            try:
+                result = self._call_with_rate_limit("aliexpress.affiliate.link.generate", params)
+                links = _as_list((result.get("promotion_links") or {}).get("promotion_link"))
+                if links and links[0].get("promotion_link"):
+                    return links[0]["promotion_link"]
+            except (AliExpressError, requests.RequestException) as exc:
+                log.warning("לינק עם sub ID נכשל ל-%s (%s), לינק רגיל בלי sub ID", product.id, exc)
+            params.pop(SUB_ID_PARAM)
+            if is_short_link(product.affiliate_url):
+                return product.affiliate_url
         try:
             result = self._call_with_rate_limit("aliexpress.affiliate.link.generate", params)
         except (AliExpressError, requests.RequestException) as exc:

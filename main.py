@@ -299,6 +299,16 @@ def build_interval_jobs(config: dict, db_path: Path, publisher) -> dict:
     return jobs
 
 
+def build_link_tagger(config: dict):
+    """לינק שותפים עם sub ID לכל טיוטה (מעקב הזמנות לפי פוסט). None = כבוי / אין מפתחות."""
+    if not ((config.get("finance") or {}).get("sub_id_tracking", True)):
+        return None
+    source = build_order_source(config)
+    if not source:
+        return None
+    return lambda product, sub_id: source.generate_link(product, sub_id)
+
+
 def build_order_source(config: dict):
     """AliExpressSource למשיכת הזמנות, או None אם חסרים מפתחות."""
     from src.sources.aliexpress import AliExpressError
@@ -362,7 +372,8 @@ def run_content_safely(products: list[Product], config: dict, db_path: Path,
 
     credentials = get_content_credentials()
     try:
-        run_content(products, config, db_path, output_dir, credentials, send=True)
+        run_content(products, config, db_path, output_dir, credentials, send=True,
+                    link_tagger=build_link_tagger(config))
     except Exception as exc:
         log.exception("מחולל התוכן נכשל")
         from src.core.events import record_event
@@ -388,7 +399,7 @@ def content_command(dry_run: bool, job, config: dict, db_path: Path, output_dir:
         log.error("אין מוצרים לתוכן (%s). צריך קודם ריצת איתור.", db_path)
         return 1
     drafts = run_content(products, config, db_path, output_dir, get_content_credentials(),
-                         send=not dry_run)
+                         send=not dry_run, link_tagger=None if dry_run else build_link_tagger(config))
     if dry_run:
         print_drafts(drafts)
     elif drafts:

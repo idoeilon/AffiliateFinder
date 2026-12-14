@@ -201,6 +201,7 @@ class Draft:
     hook_options: list[dict] = field(default_factory=list)  # [{text, type}] - א' (בריל) ו-ב' (חלופה)
     hook_type: str = ""                   # סוג ה-hook שבריל (ללולאת הלמידה)
     hook_choice: str = ""                 # "A" / "B" לפי העורך ("" = העורך לא בחר)
+    sub_id: str = ""                      # מזהה הטיוטה בלינק השותפים (מעקב הזמנות לפי פוסט)
 
     def to_dict(self) -> dict:
         p = self.product
@@ -229,6 +230,7 @@ class Draft:
             "hook_options": self.hook_options,
             "hook_type": self.hook_type,
             "hook_choice": self.hook_choice,
+            "sub_id": self.sub_id,
         }
 
 
