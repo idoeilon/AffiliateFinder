@@ -356,6 +356,34 @@ python main.py --content             # מהטופ האחרון ב-DB, שליחה
   `⭐ עורך: 8/10 · נימוק`.
 - כשל של העורך לא עוצר את התוכן: הטיוטה נשלחת בלי ציון (ובמצב auto מחכה ל-✅ ידני).
 
+## שליטה מטלגרם
+
+`src/delivery/control.py`. כבוי כברירת מחדל: `telegram_control: true` ב-add-on, או
+`TELEGRAM_CONTROL=1` ב-.env. הפקודות עובדות רק מה-`telegram_chat_id` המורשה. כך אפשר לבדוק את
+המערכת ולהדליק פיצ'רים בלי SSH ובלי `docker exec`.
+
+| פקודה | מה עושה |
+|---|---|
+| `/mode approve\|auto` | מצב הפרסום. נשמר ב-DB וגובר על options (ועל `PUBLISH_MODE`) עד `/reset mode` |
+| `/features` | הפיצ'רים ומצבם (🟢/⚪), ומה שונה מטלגרם |
+| `/enable X` · `/disable X` | הדלקה או כיבוי בזמן ריצה. נשמר ב-DB וגובר על options עד `/reset X` |
+| `/reset X` | חזרה לערך מה-options |
+| `/run` | מחזור איתור ותוכן עכשיו, ברקע |
+| `/report` | הדוח היומי עכשיו |
+| `/categories` | הקטגוריות ב-AliExpress, כמו `--list-categories` |
+| `/check` | בדיקת חיבורים: Meta (והרשאות חסרות), AliExpress, ElevenLabs, fal, Claude. ✅/❌/⚪, בלי סודות |
+| `/supervisor` | כל הבדיקות של המפקח עכשיו, בלי ההשתקה של 6 שעות |
+| `/forget ID` | בקשת מחיקה: רשומות תגובה→לינק לפי מזהה משתמש או מזהה תגובה |
+| `/help` | רשימת הפקודות |
+
+הפיצ'רים: `content`, `publish`, `comment_links`, `bio`, `avatar`, `tiktok`, `tiktok_manual`,
+`product_links`, `ha_sensors`.
+
+- **החלה מיידית:** שינוי חל בלי הפעלה מחדש. ההגדרות של הבוט נבנות מחדש, ו-`content` נבדק בכל מחזור.
+- **תיעוד:** כל שינוי נרשם ב-events (kind "שליטה").
+- **פעולות ארוכות:** `/run`, `/check`, `/categories` ו-`/supervisor` רצות ב-thread, אחת בכל פעם.
+- **הבוט רץ** ב-add-on כשמחולל התוכן פעיל **או** כש-`telegram_control` פעיל.
+
 ## אישור בטלגרם ותור פרסום (שלב 3, חלק 1)
 
 אחרי כל טיוטה בטלגרם מגיעה הודעה עם **✅ פרסם** / **❌ דלג**:

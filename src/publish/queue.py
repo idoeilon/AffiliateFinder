@@ -76,7 +76,7 @@ PUBLISH_DEFAULTS = {
     "approval_hours": 48,
     "poll_seconds": 50,
     "report_time": "21:00",   # דוח יומי בטלגרם ("" = כבוי)
-    "mode": "auto",           # auto = טיוטה שעברה הכול מתפרסמת לבד; approve = רק אחרי ✅
+    "mode": "approve",        # auto = טיוטה שעברה הכול מתפרסמת לבד; approve = רק אחרי ✅
     "auto_min_score": 7,      # ציון עורך מינימלי לפרסום אוטומטי
     "reminder_minutes": 60,   # כמה זמן לפני פרסום אוטומטי נשלחת הודעה עם ❌ ביטול
 }
@@ -104,6 +104,9 @@ def publish_settings(config: dict) -> dict:
             result[key] = str(options[option])
     if os.environ.get("PUBLISH_MODE"):
         result["mode"] = os.environ["PUBLISH_MODE"]
+    # /mode מטלגרם גובר גם על PUBLISH_MODE ב-.env, עד /reset mode
+    if core_settings.runtime_overrides().get("publish_mode"):
+        result["mode"] = core_settings.runtime_overrides()["publish_mode"]
     result["mode"] = str(result["mode"]).strip().lower()
     if result["mode"] not in PUBLISH_MODES:
         raise ValueError(f"publish_mode לא תקין: {result['mode']} (auto או approve)")

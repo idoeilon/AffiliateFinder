@@ -129,6 +129,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{db_path}: account_id הוסר מ-{len(tables)} טבלאות" if tables else f"{db_path}: אין מה לשנות")
         return 0
     prepare_accounts(config, db_path)
+    from src.core.settings import register_overrides
+    register_overrides(db_path)   # /enable /disable /mode מטלגרם גוברים על options עד /reset
 
     if args.content:
         return content_command(args.dry_run, job, config, db_path, output_dir)
@@ -152,8 +154,17 @@ def main(argv: list[str] | None = None) -> int:
             pass
         return 0
 
+    def cycle_text() -> str:
+        """/run: מחזור איתור + תוכן עכשיו, וסיכום להודעה."""
+        result, drafts = run_cycle(job, config, db_path, output_dir)
+        content = (f"{drafts} טיוטות נשלחו" if drafts is not None else
+                   "כבוי (content)" if not content_on() else "לא רץ (אין פלט טרי)")
+        status = "✅" if result.saved else "⚠️"
+        problems = "".join(f"\n• {html.escape(p)}" for p in result.problems[:5])
+        return f"{status} <b>/run הסתיים</b>\nאיתור: {len(result.products)} מוצרים · תוכן: {content}{problems}"
+
     if args.bot:
-        bot = build_approval_bot(config, db_path)
+        bot = build_approval_bot(config, db_path, cycle=cycle_text)
         if not bot:
             return 1
         start_supervisor(config, db_path, True)
@@ -165,32 +176,18 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.schedule:
         options = load_ha_options()
-        content_enabled = bool(options.get("content_enabled", False))
-        log.info("מחולל התוכן: %s", "פעיל" if content_enabled else "כבוי (content_enabled)")
-        start_supervisor(config, db_path, content_enabled)
-        if content_enabled:
+        log.info("מחולל התוכן: %s", "פעיל" if content_on() else "כבוי (content_enabled)")
+        start_supervisor(config, db_path, content_on())
+        # הבוט רץ כשיש תוכן (אישורים) או שליטה מטלגרם, כדי שאפשר יהיה להדליק פיצ'רים בלי SSH
+        if content_on() or telegram_control_enabled():
             from src.delivery.approval_bot import start_in_thread
-            bot = build_approval_bot(config, db_path)
+            bot = build_approval_bot(config, db_path, cycle=cycle_text)
             if bot:
                 start_in_thread(bot)
 
-        def daily_job() -> RunResult:
-            from src.core.events import record_event
-            try:
-                result = job()
-            except Exception as exc:
-                record_event(db_path, "איתור", f"נכשל: {exc}")
-                raise
-            if not result.saved:
-                record_event(db_path, "איתור", "הפלט לא נכתב: " + "; ".join(result.problems))
-            # התוכן רץ מיד אחרי האיתור, ורק אם נכתב פלט טרי
-            if content_enabled and result.saved:
-                run_content_safely(result.products, config, db_path, output_dir)
-            return result
-
         run_daily(
             options.get("run_time", "06:00"),
-            daily_job,
+            lambda: run_cycle(job, config, db_path, output_dir)[0],
             run_on_start=bool(options.get("run_on_start", False)),
         )
         return 0
@@ -209,11 +206,12 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def build_approval_bot(config: dict, db_path: Path):
-    """בוט האישור, או None (עם שגיאה בלוג) אם חסרים פרטי טלגרם."""
+def build_approval_bot(config: dict, db_path: Path, cycle=None):
+    """בוט האישור, או None (עם שגיאה בלוג) אם חסרים פרטי טלגרם.
+
+    cycle = מחזור איתור + תוכן (ל-/run). שליטה מטלגרם רק אם telegram_control פעיל."""
     from src.delivery.approval_bot import ApprovalBot
     from src.delivery.telegram import TelegramError, TelegramSender
-    from src.publish.queue import publish_settings
 
     credentials = get_content_credentials()
     try:
@@ -222,33 +220,138 @@ def build_approval_bot(config: dict, db_path: Path):
     except TelegramError as exc:
         log.error("בוט האישור לא הופעל: %s", exc)
         return None
+    bot = ApprovalBot(sender, db_path, bot_settings(config))
+    configure_bot(bot, config, db_path)
+    if telegram_control_enabled():
+        bot.control = build_control(bot, config, db_path, cycle)
+        log.info("שליטה מטלגרם: פעילה (/help)")
+    return bot
+
+
+def configure_bot(bot, config: dict, db_path: Path) -> None:
+    """מחבר לבוט את כל מה שתלוי בהגדרות. נקרא גם אחרי /enable /disable /mode /reset,
+    כך ששינוי מטלגרם חל מיד, בלי הפעלה מחדש."""
+    from src.core.niches import niche_map
+    from src.engage.comment_links import settings as comment_settings
+    from src.finance.summary import finance_settings
     from src.publish.meta import MetaError, build_publisher
+    from src.publish.tiktok import build_tiktok
+
     settings = bot_settings(config)
     try:
         publisher = build_publisher(settings)
     except MetaError as exc:
         log.error("פרסום ב-Meta כבוי: %s", exc)
         publisher = None
-    from src.core.niches import niche_map
-    from src.finance.summary import finance_settings
-    from src.engage.comment_links import settings as comment_settings
     niches = {category: niche for (_, category), niche in niche_map(config).items()}
-    from src.publish.tiktok import build_tiktok
-    tiktok, tiktok_cfg = build_tiktok(config, sender, db_path=db_path)
+    tiktok, tiktok_cfg = build_tiktok(config, bot.sender, db_path=db_path)
     bio_updater = build_bio_updater(config, db_path)
-    bot = ApprovalBot(sender, db_path, settings, publisher=publisher, tiktok=tiktok, tiktok_cfg=tiktok_cfg,
-                      after_publish=bio_updater,
-                      daily_jobs=build_daily_jobs(config, db_path, publisher),
-                      report_context={"niches": niches, "finance": finance_settings(config),
-                                      "comment_links": comment_settings(config, load_ha_options())},
-                      interval_jobs=build_interval_jobs(config, db_path, publisher))
+    bot.settings = settings
+    bot.publisher = publisher
+    bot.tiktok, bot.tiktok_cfg = tiktok, tiktok_cfg or {}
+    bot.after_publish = bio_updater
+    bot.daily_jobs = build_daily_jobs(config, db_path, publisher)
+    bot.report_context = {"niches": niches, "finance": finance_settings(config),
+                          "comment_links": comment_settings(config, load_ha_options())}
+    bot.interval_jobs = build_interval_jobs(config, db_path, publisher)
     if bio_updater:
         # גם בלי פרסום חדש: בהפעלה ופעם ביום (הדפים המשפטיים נדרשים לפני שיש פוסטים). hash = בלי דחיפה מיותרת
         bot.interval_jobs["דף ביו"] = (24 * 60, lambda now: bio_updater())
     weekly = build_weekly_summary(config, db_path, bot._notify, niches)
     if weekly:
         bot.daily_jobs["סיכום שבועי"] = weekly
-    return bot
+
+
+def telegram_control_enabled() -> bool:
+    """telegram_control ב-add-on, או TELEGRAM_CONTROL=1 ב-.env. כבוי כברירת מחדל."""
+    import os
+    return bool(load_ha_options().get("telegram_control")) or os.environ.get("TELEGRAM_CONTROL") == "1"
+
+
+def feature_states(config: dict) -> dict:
+    """/features: שם -> (פעיל, הערך מטלגרם). הערך האפקטיבי, כולל settings.yaml."""
+    from src.avatar.fal import avatar_settings
+    from src.core.features import FEATURES
+    from src.core.settings import runtime_overrides
+    from src.engage.comment_links import settings as comment_settings
+    from src.publish import bio_page
+    from src.publish.tiktok import tiktok_settings
+    options = load_ha_options()
+    from_db = runtime_overrides()
+    values = {
+        "content": bool(options.get("content_enabled", False)),
+        "publish": bool(options.get("publish_enabled", not options)),
+        "comment_links": comment_settings(config, options)["enabled"],
+        "bio": bio_page.bio_settings(config, options)["enabled"],
+        "avatar": avatar_settings(config, options)["enabled"],
+        "tiktok": tiktok_settings(config, options)["enabled"],
+        "tiktok_manual": tiktok_settings(config, options)["manual"],
+        "product_links": bool(options.get("product_links_enabled", False)),
+        "ha_sensors": bool(options.get("ha_sensors_enabled", False)),
+    }
+    return {name: (bool(values.get(name)), option in from_db) for name, (option, _) in FEATURES.items()}
+
+
+def build_control(bot, config: dict, db_path: Path, cycle=None):
+    """הפקודות מטלגרם: /mode /features /enable /disable /reset /run /report /categories /check /supervisor."""
+    from src.delivery.control import Control
+
+    def report() -> str:
+        from src.delivery import report as daily
+        return daily.build_report(db_path, bot.now_fn(), paused=bot.paused(),
+                                  mode=str(bot.settings.get("mode", "")), context=bot.report_context)
+
+    actions = {"categories": lambda: categories_text(config),
+               "check": lambda: check_text(config),
+               "supervisor": lambda: supervisor_text(config, db_path)}
+    if cycle:
+        actions["run"] = cycle
+    return Control(db_path, bot._notify, bot.now_fn, actions=actions,
+                   feature_states=lambda: feature_states(config),
+                   reconfigure=lambda: configure_bot(bot, config, db_path), report=report)
+
+
+def categories_text(config: dict) -> str:
+    source = build_order_source(config)
+    if not source:
+        return "⚪ AliExpress לא מוגדר (app_key / app_secret / tracking_id)"
+    cats = source.list_categories()
+    lines = [f"🗂️ <b>קטגוריות AliExpress</b> ({len(cats)})"]
+    lines += [f"<code>{html.escape(str(c.get('category_id')))}</code> "
+              f"{'↳ ' if c.get('parent_category_id') else ''}{html.escape(str(c.get('category_name') or ''))}"
+              for c in cats]
+    return "\n".join(lines)
+
+
+def check_text(config: dict) -> str:
+    """/check: כל החיבורים. הסודות רק לבדיקה ולמיסוך - לא נכנסים להודעה."""
+    from src.publish.meta import build_publisher
+    from src.supervisor import health
+    creds = {**get_credentials(), **get_content_credentials()}
+    import os
+    meta_token = os.environ.get("META_ACCESS_TOKEN") or str(load_ha_options().get("meta_access_token") or "")
+    secrets = [str(v) for v in creds.values() if v] + [meta_token]
+    checks = {
+        "Meta": lambda: health.check_meta(build_publisher(bot_settings(config), ignore_switch=True)),
+        "AliExpress": lambda: health.check_aliexpress(build_order_source(config)),
+        "ElevenLabs": lambda: health.check_elevenlabs(creds.get("elevenlabs_api_key", "")),
+        "fal": lambda: health.check_fal(creds.get("fal_key", "")),
+        "Claude": lambda: health.check_claude(creds.get("anthropic_api_key", "")),
+        "Telegram": lambda: (health.OK, "ההודעה הזאת הגיעה"),
+    }
+    return health.run_checks(checks, secrets)
+
+
+def supervisor_text(config: dict, db_path: Path) -> str:
+    """/supervisor: כל הבדיקות של המפקח עכשיו, בלי השתקה של 6 שעות."""
+    from src.publish.queue import local_now
+    supervisor = build_supervisor(config, db_path, bool(load_ha_options().get("content_enabled", False)))
+    if not supervisor:
+        return "⚪ המפקח כבוי (supervisor.enabled)"
+    found = {k: v for k, v in supervisor.checks(local_now(bot_settings(config)["timezone"])).items() if v}
+    if not found:
+        return "🛡️ המפקח: ✅ אין ממצאים"
+    return "🛡️ <b>המפקח</b>\n" + "\n".join(found.values())
 
 
 def build_weekly_summary(config: dict, db_path: Path, notify, niches: dict | None = None):
@@ -293,7 +396,6 @@ def build_supervisor(config: dict, db_path: Path, content_enabled: bool = True):
     if not cfg["enabled"]:
         log.info("המפקח: כבוי")
         return None
-    cfg["check_drafts"] = bool(cfg["check_drafts"]) and content_enabled
     from src.supervisor.watchdog import drafts_deadline_for
     cfg["drafts_deadline"] = drafts_deadline_for(str(cfg["drafts_deadline"]),
                                                  str(load_ha_options().get("run_time") or ""))
@@ -321,8 +423,11 @@ def build_supervisor(config: dict, db_path: Path, content_enabled: bool = True):
         log.info("המפקח בלי בדיקת טוקן Meta: %s", exc)
         publisher = None
     # בלי מפתח ElevenLabs פשוט לא בודקים מכסה
-    return Supervisor(db_path, notify, cfg, publisher=publisher,
-                      elevenlabs_key=credentials.get("elevenlabs_api_key", ""))
+    supervisor = Supervisor(db_path, notify, cfg, publisher=publisher,
+                            elevenlabs_key=credentials.get("elevenlabs_api_key", ""))
+    # בלי מחולל תוכן אין טיוטות לצפות להן. start_supervisor מחליף בבדיקה דינמית
+    supervisor.content_on = lambda: content_enabled
+    return supervisor
 
 
 def start_supervisor(config: dict, db_path: Path, content_enabled: bool):
@@ -332,6 +437,7 @@ def start_supervisor(config: dict, db_path: Path, content_enabled: bool):
     supervisor = build_supervisor(config, db_path, content_enabled)
     if not supervisor:
         return None
+    supervisor.content_on = content_on   # /enable content מטלגרם: בדיקת "אין טיוטות" מתעדכנת
     timezone = bot_settings(config)["timezone"]
     return start_in_thread(supervisor, lambda: local_now(timezone))
 
@@ -437,16 +543,47 @@ def report_command(config: dict, db_path: Path) -> int:
     return 0
 
 
+def content_on() -> bool:
+    """content_enabled - נקרא בכל ריצה, כך ש-/enable content חל מהמחזור הבא."""
+    return bool(load_ha_options().get("content_enabled", False))
+
+
+_CYCLE_LOCK = None
+
+
+def run_cycle(job, config: dict, db_path: Path, output_dir: Path) -> tuple[RunResult, int | None]:
+    """מחזור יומי: איתור, ואז תוכן (אם פעיל ונכתב פלט טרי). אחד בכל פעם (המתזמן / /run).
+
+    מחזיר (תוצאת האיתור, מספר טיוטות או None אם התוכן לא רץ)."""
+    import threading
+    from src.core.events import record_event
+    global _CYCLE_LOCK
+    _CYCLE_LOCK = _CYCLE_LOCK or threading.Lock()
+    with _CYCLE_LOCK:
+        try:
+            result = job()
+        except Exception as exc:
+            record_event(db_path, "איתור", f"נכשל: {exc}")
+            raise
+        if not result.saved:
+            record_event(db_path, "איתור", "הפלט לא נכתב: " + "; ".join(result.problems))
+        drafts = None
+        # התוכן רץ מיד אחרי האיתור, ורק אם נכתב פלט טרי
+        if content_on() and result.saved:
+            drafts = run_content_safely(result.products, config, db_path, output_dir)
+        return result, drafts
+
+
 def run_content_safely(products: list[Product], config: dict, db_path: Path,
-                       output_dir: Path) -> None:
+                       output_dir: Path) -> int:
     """מצב add-on: כשל בתוכן לא מפיל את המתזמן, ומנסים לדווח עליו בטלגרם."""
     from src.content.runner import run_content
     from src.delivery.telegram import TelegramSender
 
     credentials = get_content_credentials()
     try:
-        run_content(products, config, db_path, output_dir, credentials, send=True,
-                    link_tagger=build_link_tagger(config))
+        return len(run_content(products, config, db_path, output_dir, credentials, send=True,
+                               link_tagger=build_link_tagger(config)) or [])
     except Exception as exc:
         log.exception("מחולל התוכן נכשל")
         from src.core.events import record_event
@@ -457,6 +594,7 @@ def run_content_safely(products: list[Product], config: dict, db_path: Path,
                 f"❌ מחולל התוכן נכשל: {html.escape(str(exc))[:3000]}")
         except Exception:
             log.exception("גם הדיווח לטלגרם נכשל")
+        return 0
 
 
 def content_command(dry_run: bool, job, config: dict, db_path: Path, output_dir: Path) -> int:

@@ -37,13 +37,13 @@ def bot_for(db, session, now, publisher=None, mode="auto"):
 
 # ---------- הגדרה ----------
 
-def test_publish_mode_default_auto_and_overrides(monkeypatch):
+def test_publish_mode_default_approve_and_overrides(monkeypatch):
     monkeypatch.delenv("PUBLISH_MODE", raising=False)
     monkeypatch.setattr("src.core.settings.load_ha_options", lambda: {})
-    assert queue.publish_settings({})["mode"] == "auto"
-    assert queue.publish_settings({"publish": {"mode": "approve"}})["mode"] == "approve"
+    assert queue.publish_settings({})["mode"] == "approve"          # ברירת מחדל בטוחה (0.12.1+)
+    assert queue.publish_settings({"publish": {"mode": "auto"}})["mode"] == "auto"
     monkeypatch.setattr("src.core.settings.load_ha_options", lambda: {"publish_mode": "approve"})
-    assert queue.publish_settings({})["mode"] == "approve"
+    assert queue.publish_settings({"publish": {"mode": "auto"}})["mode"] == "approve"
     monkeypatch.setenv("PUBLISH_MODE", "AUTO")
     assert queue.publish_settings({})["mode"] == "auto"
     monkeypatch.setenv("PUBLISH_MODE", "yolo")

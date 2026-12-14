@@ -337,7 +337,7 @@ def absolute_url(url: str) -> str:
     return url if url.startswith("http") else f"{FACEBOOK}{url if url.startswith('/') else '/' + url}"
 
 
-def build_publisher(settings: dict) -> MetaPublisher | None:
+def build_publisher(settings: dict, ignore_switch: bool = False) -> MetaPublisher | None:
     """מהגדרות publish + הטוקן (META_ACCESS_TOKEN ב-.env / meta_access_token ב-add-on).
 
     None = אין טוקן או מזהה דף/אינסטגרם: הבוט ממשיך לעבוד, אבל טיוטות שאושרו נשארות בתור.
@@ -346,7 +346,8 @@ def build_publisher(settings: dict) -> MetaPublisher | None:
     from src.core.settings import load_ha_options
 
     options = load_ha_options()
-    if options and not options.get("publish_enabled", False):
+    # ignore_switch: לבדיקת חיבור (/check) גם כשהפרסום כבוי
+    if not ignore_switch and "publish_enabled" in options and not options["publish_enabled"]:
         log.info("פרסום ב-Meta כבוי (publish_enabled ב-add-on)")
         return None
     token = os.environ.get("META_ACCESS_TOKEN") or str(options.get("meta_access_token") or "")

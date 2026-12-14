@@ -200,7 +200,7 @@ def test_build_supervisor_independent_of_bot(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(main, "get_content_credentials", lambda: {})
     sup = main.build_supervisor({}, tmp_path / "a.db", content_enabled=False)
-    assert sup is not None and sup.cfg["check_drafts"] is False
+    assert sup is not None and sup.content_on() is False      # בלי תוכן: בלי בדיקת "אין טיוטות"
     sup.notify("בדיקה")                  # בלי טלגרם: רק לוג, לא נופל
     assert main.build_supervisor({"supervisor": {"enabled": False}}, tmp_path / "a.db") is None
 
