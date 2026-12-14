@@ -31,6 +31,7 @@ FEATURES: dict[str, tuple[str, str]] = {
     "seasonal": ("seasonal_enabled", "לוח עונתי (חגים ועונות: משקל, חיפוש והקשר לנועה)"),
     "prerender": ("prerender_enabled", "רינדור מראש בלילה לטיוטות שאושרו"),
     "render_alerts": ("render_alerts_enabled", "התראה על רינדור שנכשל או איטי"),
+    "self_learning": ("self_learning_enabled", "נועה לומדת מעצמה (דוגמאות מהפוסטים הטובים)"),
 }
 
 

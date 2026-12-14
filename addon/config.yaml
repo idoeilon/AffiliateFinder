@@ -54,6 +54,7 @@ options:
   render_threads: 0
   prerender_enabled: false
   render_alerts_enabled: false
+  self_learning_enabled: false
 schema:
   app_key: str
   app_secret: password
@@ -96,3 +97,4 @@ schema:
   render_threads: int(0,8)
   prerender_enabled: bool
   render_alerts_enabled: bool
+  self_learning_enabled: bool

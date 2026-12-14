@@ -391,6 +391,7 @@ def feature_states(config: dict) -> dict:
     from src.core.settings import runtime_overrides
     from src.engage.comment_links import settings as comment_settings
     from src.publish import bio_page
+    from src.content.examples import settings as examples_settings
     from src.content.render import render_settings
     from src.content.seasonal import seasonal_settings
     from src.publish.tiktok import tiktok_settings
@@ -409,6 +410,7 @@ def feature_states(config: dict) -> dict:
         "seasonal": seasonal_settings(config, options)["enabled"],
         "prerender": render_settings(config, options)["prerender"],
         "render_alerts": render_settings(config, options)["alerts"],
+        "self_learning": examples_settings(config, options)["enabled"],
         "legal": bool((bio_page.bio_settings(config, options).get("legal") or {}).get("enabled")),
     }
     return {name: (bool(values.get(name)), option in from_db) for name, (option, _) in FEATURES.items()}

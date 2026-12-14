@@ -85,6 +85,34 @@ def season_for(config: dict, now: datetime):
         return Season()
 
 
+def self_learning_for(config: dict, db_path: Path, now: datetime) -> dict | None:
+    """ספריית הדוגמאות (נועה לומדת מעצמה): נבנית מחדש לפני הכתיבה. None = כבוי / אין מספיק נתונים."""
+    from src.content import examples
+    from src.core.settings import load_ha_options
+    cfg = examples.settings(config, load_ha_options())
+    if not cfg["enabled"]:
+        return None
+    try:
+        posts = examples.refresh_library(db_path, cfg, now)
+    except Exception as exc:
+        log.warning("ספריית דוגמאות: %s - ממשיכים בלי", exc)
+        return None
+    if not posts:
+        log.info("ספריית דוגמאות: עוד אין %s פוסטים עם נתונים - בלי דוגמאות", cfg["min_posts"])
+        return None
+    return cfg
+
+
+def with_examples(cfg: dict, examples_cfg: dict | None, db_path: Path, product: Product) -> dict:
+    """הגדרות הכתיבה למוצר: + few-shot לקופירייטר ודוגמאות כיול לעורך (אם הספרייה פעילה)."""
+    if not examples_cfg:
+        return cfg
+    from src.content import examples
+    shots = examples.writer_examples(db_path, product.category, examples_cfg)
+    extra = "\n\n".join(x for x in (cfg.get("extra_context", ""), shots) if x)
+    return {**cfg, "extra_context": extra, "editor_examples": examples.editor_examples(db_path, examples_cfg)}
+
+
 def _phrases_in(draft: Draft, phrases: list[str]) -> list[str]:
     text = " ".join([draft.facebook_post, draft.instagram_caption, draft.reel_caption,
                      draft.reel_script])
@@ -362,6 +390,7 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
         cfg = {**cfg, "hook_hint": learning["hook_hint"]}
     if season.events:
         cfg = {**cfg, "extra_context": season.context()}
+    examples_cfg = self_learning_for(config, db_path, now)
     if not chosen:
         log.warning("אין מוצרים זמינים לתוכן (כולם פורסמו ב-%s הימים האחרונים?)", cfg["cooldown_days"])
         return []
@@ -391,9 +420,10 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
     chosen, sub_ids = tag_links(chosen, now, link_tagger)
     for product, structure in zip(chosen, structures):
         try:
-            draft = write_draft(client, product, rate, system_prompt, cfg, structure, used_today)
+            product_cfg = with_examples(cfg, examples_cfg, db_path, product)
+            draft = write_draft(client, product, rate, system_prompt, product_cfg, structure, used_today)
             if editor_cfg["enabled"]:  # ציון, ומתחת לסף - שכתוב אחד ובדיקה חוזרת
-                draft = editor.edit(client, draft, rate, system_prompt, cfg, structure, used_today,
+                draft = editor.edit(client, draft, rate, system_prompt, product_cfg, structure, used_today,
                                     editor_prompt)
             draft.sub_id = sub_ids.get((product.source, product.id), "")
             drafts.append(draft)
