@@ -83,3 +83,65 @@ def test_update_pushes_product_pages_once(tmp_path):
                                  c["url"].endswith("aliexpress-a.html"))["json"]["content"]).decode()
     assert "og:title" in page
     assert bio_page.update_bio_page(db, EXTRAS, TOKEN, at(13, 11), session=gh, niches=NICHES) == "unchanged"
+
+
+class RepoFake:
+    """GitHub מדומה עם קבצים: GET (sha), PUT, DELETE."""
+
+    def __init__(self):
+        self.files: dict[str, str] = {}
+        self.deleted: list[str] = []
+
+    def request(self, method, url, headers=None, timeout=None, params=None, json=None):
+        from types import SimpleNamespace
+        path = url.split("/contents/", 1)[1]
+        if method == "GET":
+            if path in self.files:
+                return SimpleNamespace(status_code=200, json=lambda: {"sha": "sha-" + path})
+            return SimpleNamespace(status_code=404, json=lambda: {"message": "Not Found"})
+        if method == "PUT":
+            self.files[path] = json["content"]
+            return SimpleNamespace(status_code=201, json=lambda: {"commit": {"sha": "c1"}, "content": {}})
+        if method == "DELETE":
+            assert json["sha"] == "sha-" + path
+            self.files.pop(path, None)
+            self.deleted.append(path)
+            return SimpleNamespace(status_code=200, json=lambda: {})
+        raise AssertionError(method)
+
+
+def test_stale_product_pages_deleted_after_30_days(tmp_path):
+    from datetime import timedelta
+    db = tmp_path / "db.sqlite"
+    repo = RepoFake()
+    cfg = {**EXTRAS, "max_items": 2}
+    publish(db, "a", at(1, 9))
+    publish(db, "b", at(2, 9))
+    bio_page.update_bio_page(db, cfg, TOKEN, at(2, 10), session=repo, output_dir=tmp_path)
+    assert "p/aliexpress-a.html" in repo.files and "p/aliexpress-b.html" in repo.files
+    # מוצר חדש דוחק את a מהרשימה (max_items=2)
+    publish(db, "c", at(3, 9))
+    bio_page.update_bio_page(db, cfg, TOKEN, at(3, 10), session=repo, output_dir=tmp_path)
+    assert "p/aliexpress-a.html" in repo.files   # עדיין לא עברו 30 יום
+    later = at(2, 10) + timedelta(days=30)   # 30 יום מהפעם האחרונה שהיה ברשימה
+    bio_page.update_bio_page(db, cfg, TOKEN, later, session=repo, output_dir=tmp_path)
+    assert repo.deleted == []
+    bio_page.update_bio_page(db, cfg, TOKEN, later + timedelta(days=1), session=repo, output_dir=tmp_path)
+    assert repo.deleted == ["p/aliexpress-a.html"]
+    assert "p/aliexpress-b.html" in repo.files and "p/aliexpress-c.html" in repo.files
+    assert not (tmp_path / "bio" / "p" / "aliexpress-a.html").exists()
+    assert (tmp_path / "bio" / "p" / "aliexpress-b.html").exists()
+    # ריצה נוספת - אין מה למחוק
+    bio_page.update_bio_page(db, cfg, TOKEN, later + timedelta(days=2), session=repo, output_dir=tmp_path)
+    assert repo.deleted == ["p/aliexpress-a.html"]
+
+
+def test_no_cleanup_when_extras_off(tmp_path):
+    from datetime import timedelta
+    db = tmp_path / "db.sqlite"
+    repo = RepoFake()
+    publish(db, "a", at(1, 9))
+    bio_page.update_bio_page(db, {**CFG, "max_items": 1}, TOKEN, at(1, 10), session=repo)
+    publish(db, "b", at(2, 9))
+    bio_page.update_bio_page(db, {**CFG, "max_items": 1}, TOKEN, at(2, 10) + timedelta(days=60), session=repo)
+    assert repo.deleted == [] and not any(p.startswith("p/") for p in repo.files)
