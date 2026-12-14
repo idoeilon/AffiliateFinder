@@ -48,7 +48,9 @@ ANTHROPIC_KEY = "sk-ant-SECRET0004"
 TT_KEY, TT_SECRET = "ttkeySECRET0005", "ttsecretSECRET0006"
 TT_REFRESH, TT_ACCESS = "rftSECRET0007", "actSECRET0008"
 GH_TOKEN = "github_pat_SECRET0009"
-SECRETS = (META_TOKEN, PAGE_TOKEN, TG_TOKEN, ANTHROPIC_KEY, TT_SECRET, TT_REFRESH, TT_ACCESS, GH_TOKEN)
+AE_KEY, AE_SECRET, AE_TRACKING = "aekey0010", "aesecretSECRET0011", "noa_sim"
+SECRETS = (META_TOKEN, PAGE_TOKEN, TG_TOKEN, ANTHROPIC_KEY, TT_SECRET, TT_REFRESH, TT_ACCESS, GH_TOKEN,
+           AE_SECRET)
 
 OPTIONS = {
     "run_time": "06:00", "content_enabled": True, "publish_enabled": True, "publish_mode": "auto",
@@ -60,6 +62,8 @@ OPTIONS = {
     "tiktok_refresh_token": TT_REFRESH,
     "prerender_enabled": True, "render_alerts_enabled": True,
     "bio_enabled": True, "bio_repo": "noa/bio", "bio_github_token": GH_TOKEN, "bio_extras_enabled": True,
+    # AliExpress: לינק עם sub ID לכל טיוטה (link.generate) ומשיכת הזמנות יומית (order.list)
+    "app_key": AE_KEY, "app_secret": AE_SECRET, "tracking_id": AE_TRACKING,
 }
 
 
@@ -68,7 +72,11 @@ class Crash(BaseException):
 
 
 def resp(payload, status=200):
-    return SimpleNamespace(status_code=status, json=lambda: payload, text=json.dumps(payload))
+    def raise_for_status():
+        if status >= 400:
+            raise requests.HTTPError(f"HTTP {status}")
+    return SimpleNamespace(status_code=status, json=lambda: payload, text=json.dumps(payload),
+                           raise_for_status=raise_for_status)
 
 
 # ---------------------------------------------------------------- שירותים מדומים
@@ -80,6 +88,7 @@ class World:
         self.clock = clock
         self.meta_down = False
         self.crash_after_facebook = False
+        self.crash_tiktok_upload = False
         self.n = 0
         self.reels: list[dict] = []        # פרסומים בפייסבוק: {video_id, description, at}
         self.ig_posts: list[dict] = []     # פרסומים באינסטגרם
@@ -95,6 +104,11 @@ class World:
         self.fb_replies: list[str] = []
         self.ig_dms: list[str] = []
         self.requests: list[str] = []       # כל הכתובות (לבדיקת סודות ב-URL)
+        # AliExpress
+        self.ae_links: dict[str, tuple[str, str]] = {}   # לינק -> (product id, sub id)
+        self.ae_orders: list[dict] = []    # ההזמנות "בחשבון" (order.list מחזיר לפי סטטוס וזמן)
+        self.ae_calls: list[dict] = []     # הפרמטרים של כל קריאה (בלי החתימה)
+        self.ae_page_size = 3              # קטן מ-PAGE_SIZE, כדי שיהיו כמה עמודים
 
     def _id(self, prefix):
         self.n += 1
@@ -111,6 +125,8 @@ class World:
             return self.tiktok(method, url, kw)
         if url.startswith("https://api.github.com/"):
             return self.gh(method, url, kw)
+        if url.startswith("https://api-sg.aliexpress.com/"):
+            return self.aliexpress(method, url, kw)
         raise AssertionError(f"רשת אמיתית בסימולציה: {method} {url.split('?')[0]}")
 
     def post(self, url, **kw):
@@ -237,20 +253,62 @@ class World:
                                   ("views", "reach", "likes", "comments", "shares", "saved")]})
         raise AssertionError(f"Graph לא מוכר: {method} {path}")
 
+    # ----- AliExpress Affiliate API -----
+    def aliexpress(self, method, url, kw):
+        from src.sources.aliexpress import sign_params
+        from src.finance.orders import TIME_FORMAT
+        data = dict(kw.get("data") or {})
+        assert method == "POST" and "?" not in url, "AliExpress: הפרמטרים בגוף הבקשה"
+        sign = data.pop("sign")
+        assert sign == sign_params(data, AE_SECRET, data["sign_method"]), "חתימה שגויה"
+        assert AE_SECRET not in json.dumps(data), "הסוד נשלח בבקשה"
+        assert data["app_key"] == AE_KEY
+        self.ae_calls.append(data)
+        name = data["method"]
+        key = name.replace(".", "_") + "_response"
+        if name == "aliexpress.affiliate.link.generate":
+            assert data["tracking_id"] == AE_TRACKING
+            product_id = re.search(r"/item/(\w+)\.html", data["source_values"]).group(1)
+            sub_id = json.loads(data["custom_parameters"])["sub_id"]
+            link = f"https://s.click.aliexpress.com/e/_sim{self._id('L')}"
+            self.ae_links[link] = (product_id, sub_id)
+            result = {"promotion_links": {"promotion_link": [{"promotion_link": link,
+                                                              "source_value": data["source_values"]}]}}
+            return resp({key: {"resp_result": {"resp_code": 200, "resp_msg": "ok", "result": result}}})
+        if name == "aliexpress.affiliate.order.list":
+            start = datetime.strptime(data["start_time"], TIME_FORMAT)
+            end = datetime.strptime(data["end_time"], TIME_FORMAT)
+            found = [o for o in self.ae_orders if o["order_status"] == data["status"]
+                     and start <= datetime.strptime(o["paid_time"], TIME_FORMAT) <= end]
+            if not found:   # כמו ה-API: "אין תוצאות" הוא קוד 405, לא רשימה ריקה
+                return resp({key: {"resp_result": {"resp_code": 405, "resp_msg": "no result"}}})
+            size = self.ae_page_size
+            pages = (len(found) + size - 1) // size
+            page = int(data["page_no"])
+            chunk = found[(page - 1) * size: page * size]
+            result = {"current_page_no": page, "total_page_no": pages, "total_record_count": len(found),
+                      "orders": {"order": chunk}}
+            return resp({key: {"resp_result": {"resp_code": 200, "resp_msg": "ok", "result": result}}})
+        raise AssertionError(f"AliExpress לא מוכר: {name}")
+
     # ----- TikTok -----
     def tiktok(self, method, url, kw):
         if method == "PUT":
+            if self.crash_tiktok_upload:
+                raise Crash()
             return resp({}, 201)
         path = url.replace("https://open.tiktokapis.com", "")
         if path == "/v2/oauth/token/":
             return resp({"access_token": TT_ACCESS, "expires_in": 86400, "refresh_token": TT_REFRESH})
         if path.endswith("creator_info/query/"):
-            return resp({"data": {"privacy_level_options": ["SELF_ONLY"], "creator_nickname": "noa",
+            return resp({"data": {"privacy_level_options": ["PUBLIC_TO_EVERYONE", "SELF_ONLY"],
+                                  "creator_nickname": "noa",
                                   "max_video_post_duration_sec": 600}, "error": {"code": "ok"}})
         if path.endswith("video/init/"):
             pid = self._id("PUB")
-            self.tiktok_posts.append({"publish_id": pid, "at": self.clock.now,
-                                      "title": kw["json"]["post_info"]["title"]})
+            info = kw["json"]["post_info"]
+            self.tiktok_posts.append({"publish_id": pid, "at": self.clock.now, "title": info["title"],
+                                      "privacy": info["privacy_level"]})
             return resp({"data": {"publish_id": pid, "upload_url": "https://upload.tiktok.example/u"},
                          "error": {"code": "ok"}})
         if path.endswith("status/fetch/"):
@@ -398,6 +456,13 @@ class Simulation:
         self.skipped: set[int] = set()
         self.manual: list[datetime] = []    # רגעים שבהם נלחץ "פרסם עכשיו" / 🔁 (מותר מחוץ לסלוט)
         self.crashed_id = None
+        # הזמנות: sub_order_id -> (הטיוטה הצפויה, איך אמורה להיות מקושרת)
+        self.expected_orders: dict[str, tuple[int | None, str | None]] = {}
+        # TikTok interactive: מה נעשה בכל הודעת הגדרות (לפי הסדר), ומה כבר טופל
+        self.tt_plan = ["go_after_refusal", "skip", "crash", "go_private"]
+        self.tt_actions: dict[int, str] = {}
+        self.tt_crash_pending = False
+        self.tt_crashed_id = None
 
     # ----- הפעלה / הפעלה מחדש -----
     def start_bot(self):
@@ -475,6 +540,7 @@ class Simulation:
             self.at(3, "12:00"): self.meta_outage,
             self.at(3, "13:00"): self.meta_back,
             self.at(3, "14:00"): self.retry_failed,
+            self.at(3, "15:00"): lambda: self.world.command("/enable tiktok_interactive"),
             self.at(4, "05:50"): self.claude_down,
             self.at(4, "07:00"): self.claude_back,
             self.at(5, "05:00"): lambda: self.world.command("/mode approve"),
@@ -488,10 +554,15 @@ class Simulation:
             action = script.get(self.clock.now)
             if action:
                 action()
+            if (self.clock.now.hour, self.clock.now.minute) == (20, 40):
+                self.make_orders()
             if self.clock.now in (self.at(2, "12:30"),):
                 self.tick_with_crash()
+            elif self.tt_crash_pending:
+                self.tick_with_tiktok_crash()
             else:
                 self.tick()
+            self.answer_tiktok()
             self.clock.now += TICK
 
     def pause(self):
@@ -563,6 +634,73 @@ class Simulation:
         self.skipped.add(pending[-1]["id"])
         self.world.click("skip", pending[-1]["id"])
 
+    # ----- הזמנות (AliExpress order.list) -----
+    def make_orders(self):
+        """ב-20:40: הזמנה לכל פוסט שפורסם היום דרך הלינק עם ה-sub ID, ועוד שתיים בלי sub ID:
+        אחת של מוצר שפורסם (קישור לפי זמן) ואחת של מוצר שלא פורסם (בלי קישור)."""
+        from src.finance.orders import TIME_FORMAT
+        today = [d for d in self.drafts() if d["status"] == "published" and d["published_at"]
+                 and datetime.fromisoformat(d["published_at"]).date() == self.clock.now.date()]
+        paid = self.clock.now.strftime(TIME_FORMAT)
+
+        def order(product_id, custom, expected, how):
+            n = len(self.world.ae_orders) + 1
+            self.world.ae_orders.append({
+                "order_id": f"9000{n}", "sub_order_id": f"9000{n}01", "product_id": product_id,
+                "paid_time": paid, "order_status": "Payment Completed", "paid_amount": "25.00",
+                "estimated_paid_commission": "1.50", "settled_currency": "USD",
+                "custom_parameters": custom})
+            self.expected_orders[f"9000{n}01"] = (expected, how)
+
+        for d in today:
+            assert d["sub_id"], f"לטיוטה {d['id']} אין sub ID"
+            order(d["product_id"], json.dumps({"sub_id": d["sub_id"]}), d["id"], "sub_id")
+        if today:
+            # בלי sub ID (למשל לינק ישן מהביו): הטיוטה האחרונה של המוצר שפורסמה לפני התשלום
+            latest = max((x for x in self.drafts() if x["product_id"] == today[0]["product_id"]
+                          and x["status"] == "published"), key=lambda x: x["published_at"])
+            order(today[0]["product_id"], "", latest["id"], "time")
+        order("999999999", "", None, None)
+
+    # ----- TikTok interactive -----
+    def answer_tiktok(self):
+        """הודעת הגדרות TikTok חדשה -> הפעולה הבאה בתוכנית (ואחריה: פרסום בפרטיות "רק אני")."""
+        for d in self.drafts():
+            if d["tt_status"] != "awaiting" or d["id"] in self.tt_actions:
+                continue
+            plan = self.tt_plan.pop(0) if len(self.tt_plan) > 1 else self.tt_plan[0]
+            self.tt_actions[d["id"]] = plan
+            click = lambda action: self.world.click(action, d["id"])
+            if plan == "go_after_refusal":
+                click("ttgo")       # בלי פרטיות: נדחה
+                click("ttc")        # תגובות: מותר
+                click("ttp0")       # כולם
+                click("ttgo")
+                click("ttgo")       # לחיצה כפולה: "כבר טופל"
+            elif plan == "skip":
+                click("ttno")
+            elif plan == "crash":
+                click("ttp0")
+                click("ttgo")
+                self.tt_crash_pending = True
+            else:
+                click("ttp1")       # רק אני
+                click("ttgo")
+
+    def tick_with_tiktok_crash(self):
+        """התהליך נעצר באמצע ההעלאה ל-TikTok (אחרי init, ב-PUT) ועולה מחדש."""
+        self.tt_crash_pending = False
+        self.world.crash_tiktok_upload = True
+        with pytest.raises(Crash):
+            self.bot.tick()
+        self.world.crash_tiktok_upload = False
+        self.join_background()
+        self.tt_crashed_id = next(i for i, plan in self.tt_actions.items() if plan == "crash")
+        self.restart()
+        self.supervisor.run(self.clock.now)
+        # המשתמש לוחץ שוב "פרסם ב-TikTok" על ההודעה הישנה
+        self.world.click("ttgo", self.tt_crashed_id)
+
     def publish_now_one(self):
         queued = self.find("queued")
         assert queued
@@ -602,7 +740,7 @@ def test_week_simulation(simulation):
     assert world.fb_replies and world.ig_dms, "תגובה->לינק לא רץ"
     assert world.tiktok_posts, "TikTok לא רץ"
     assert any(p.startswith("p/") for p in world.github), "דף הביו לא נדחף"
-    assert sim.restarts == 1
+    assert sim.restarts == 2          # קריסה באמצע Meta (רביעי) ובאמצע TikTok
     backups = sorted((sim.out / "backups").glob("*.db"))
     assert len(backups) >= 7, f"גיבוי יומי: {len(backups)}"
 
@@ -625,8 +763,11 @@ def test_week_simulation(simulation):
     assert len(world.reels) == len(fb_ids), "ריל בפייסבוק שלא נרשם ב-DB (או פורסם פעמיים)"
     crashed = by_id[sim.crashed_id]
     assert crashed["fb_video_id"] and crashed["ig_media_id"], "אחרי הקריסה: פייסבוק נשמר, ו-🔁 השלים רק אינסטגרם"
-    tiktok_drafts = [d for d in drafts if d["tt_status"]]
-    assert len(world.tiktok_posts) == len(tiktok_drafts)
+    # TikTok: כל העלאה שהתחילה שייכת לטיוטה אחת. "awaiting" / "skipped" = לא הועלה
+    uploaded = [d for d in drafts if d["tt_status"] in ("published", "processing", "interrupted")]
+    assert len(world.tiktok_posts) == len(uploaded), (len(world.tiktok_posts), [d["tt_status"] for d in drafts])
+    tt_ids = [d["tt_publish_id"] for d in uploaded if d["tt_publish_id"]]
+    assert len(tt_ids) == len(set(tt_ids)) and set(tt_ids) <= {p["publish_id"] for p in world.tiktok_posts}
 
     # ---- אין פרסום ב-pause ----
     events = [r["at"] for r in world.reels] + [p["at"] for p in world.ig_posts] + \
@@ -696,6 +837,38 @@ def test_week_simulation(simulation):
     assert len(sim.renders) == len({pid for _, pid in sim.renders}), sim.renders
     for d in published:
         assert d["video_path"]
+
+    # ---- TikTok interactive: פרטיות, דילוג, קריסה באמצע ----
+    plans = {plan: draft_id for draft_id, plan in sim.tt_actions.items()}
+    assert {"go_after_refusal", "skip", "crash", "go_private"} <= set(plans), sim.tt_actions
+    answers_text = [d.get("text", "") for m, d in world.tg_calls if m == "answerCallbackQuery"]
+    assert "קודם לבחור רמת פרטיות" in answers_text, "ttgo בלי פרטיות לא נדחה"
+    assert answers_text.count("כבר טופל") >= 2, "לחיצה כפולה / אחרי קריסה לא נחסמה"
+    privacy = [p["privacy"] for p in world.tiktok_posts]
+    assert "PUBLIC_TO_EVERYONE" in privacy and "SELF_ONLY" in privacy
+    assert by_id[plans["go_after_refusal"]]["tt_status"] in ("published", "processing")
+    assert by_id[plans["skip"]]["tt_status"] == "skipped"
+    crashed_tt = by_id[sim.tt_crashed_id]
+    assert crashed_tt["tt_status"] == "interrupted", crashed_tt["tt_status"]
+    assert any("TikTok" in t and "נקטע" in t for t in sent), "אין הודעה על TikTok שנקטע"
+    # לפני ההפעלה של interactive: פרסום ישיר כרגיל (פרטי)
+    before = [p for p in world.tiktok_posts if p["at"] < sim.at(3, "15:00")]
+    assert before and all(p["privacy"] == "SELF_ONLY" for p in before)
+
+    # ---- הזמנות: לינק עם sub ID לכל טיוטה, ו-order.list מקשר לפוסט (לפי sub ID או לפי זמן) ----
+    assert world.ae_links, "link.generate לא נקרא"
+    for d in drafts:
+        assert d["sub_id"], f"טיוטה {d['id']} בלי sub ID"
+        link = json.loads(d["data"] or "{}").get("affiliate_url") or d.get("affiliate_url") or ""
+        assert world.ae_links[link] == (d["product_id"], d["sub_id"]), d["id"]
+    with sqlite3.connect(sim.db) as conn:
+        rows = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT sub_order_id, draft_id, matched_by FROM orders")}
+    assert rows == sim.expected_orders
+    hows = Counter(how for _, how in rows.values())
+    assert hows["sub_id"] >= 5 and hows["time"] >= 3 and hows[None] >= 3, hows
+    pages = [c for c in world.ae_calls if c["method"] == "aliexpress.affiliate.order.list"]
+    assert any(c["page_no"] == "2" for c in pages), "order.list עם כמה עמודים"
+    assert any("קושרו לפוסט לפי sub ID" in t for t in reports), "הדוח לא מציג את הקישור לפי sub ID"
 
     # ---- ההתנהגויות של התסריט ----
     texts = "\n".join(sent)

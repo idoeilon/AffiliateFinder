@@ -81,3 +81,41 @@ def test_tiktok_interrupted_upload_not_repeated(tmp_path):
     row = queue.get_draft(db, draft_id)
     assert row["tt_status"] == "uploading"
     assert bot.publish_tiktok(row, {}) == "" and len(calls) == 1
+
+
+def test_tiktok_interactive_crash_mid_upload_reported_after_restart(tmp_path):
+    """ttgo -> קריסה באמצע ההעלאה: אחרי הפעלה מחדש interrupted + הודעה, ו-ttgo שוב לא מעלה."""
+    from src.publish import tiktok_flow
+    db = tmp_path / "db.sqlite"
+    draft_id = due_draft(db)
+    calls = []
+
+    class TT:
+        def creator_info(self):
+            return {"privacy_level_options": ["SELF_ONLY"], "creator_nickname": "noa"}
+
+        def publish(self, video, caption, choice=None):
+            calls.append(choice["privacy"])
+            raise Crash()
+    session = FakeBotSession()
+    bot = ApprovalBot(TelegramSender("T", "123", session=session), db, SETTINGS,
+                      now_fn=lambda: at(12, 13), publisher=FakeBothPublisher(), tiktok=TT(),
+                      tiktok_cfg={"interactive": True})
+    queue.set_tiktok(db, draft_id, at(12, 13), "awaiting")
+    tiktok_flow.save(db, draft_id, {**tiktok_flow.new_choice(TT().creator_info(), 0), "privacy": "SELF_ONLY"})
+    try:
+        bot.handle_tiktok("ttgo", draft_id)
+    except Crash:
+        pass
+    assert queue.get_draft(db, draft_id)["tt_status"] == "uploading"
+    bot = ApprovalBot(TelegramSender("T", "123", session=session), db, SETTINGS,
+                      now_fn=lambda: at(12, 14), publisher=FakeBothPublisher(), tiktok=TT(),
+                      tiktok_cfg={"interactive": True})
+    bot.startup()
+    row = queue.get_draft(db, draft_id)
+    assert row["tt_status"] == "interrupted" and row["tt_error"]
+    assert any("TikTok נקטע" in m.get("text", "") for m in session.of("sendMessage"))
+    assert bot.handle_tiktok("ttgo", draft_id) == "כבר טופל"
+    assert bot.publish_tiktok(row, {}) == "" and calls == ["SELF_ONLY"]
+    bot.startup()   # עלייה נוספת: לא מודיעים שוב
+    assert sum("TikTok נקטע" in m.get("text", "") for m in session.of("sendMessage")) == 1
