@@ -17,7 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from src.content.writer import (
-    DEFAULT_MODEL, FALLBACK_BETA, ContentError, Draft, _create, product_payload, write_draft,
+    DEFAULT_MODEL, FALLBACK_BETA, HOOK_TYPES, ContentError, Draft, _create, choose_hook,
+    product_payload, write_draft,
 )
 
 log = logging.getLogger(__name__)
@@ -41,8 +42,10 @@ EDITOR_SCHEMA = {
         "score": {"type": "integer"},
         "reason": {"type": "string"},
         "suggestions": {"type": "array", "items": {"type": "string"}},
+        "hook_choice": {"type": "string", "enum": ["A", "B"]},   # איזה hook לריל
     },
-    "required": ["hook", "clarity", "scroll_stop", "noa_rules", "score", "reason", "suggestions"],
+    "required": ["hook", "clarity", "scroll_stop", "noa_rules", "score", "reason", "suggestions",
+                 "hook_choice"],
     "additionalProperties": False,
 }
 
@@ -53,6 +56,7 @@ class Review:
     reason: str
     scores: dict[str, int] = field(default_factory=dict)
     suggestions: list[str] = field(default_factory=list)
+    hook_choice: str = ""
 
 
 def _clamp(value) -> int:
@@ -80,6 +84,8 @@ def review_message(draft: Draft) -> str:
         "reel_screen_texts": draft.reel_script,
         "reel_caption": draft.reel_caption,
         "voiceover": draft.voiceover,
+        "hooks": {label: {"text": option["text"], "type": HOOK_TYPES.get(option["type"], option["type"])}
+                  for label, option in zip("AB", draft.hook_options)},
         "rule_check": draft.warnings or "עברה את כל בדיקות הכללים בקוד",
     }
     return ("טיוטה לבדיקה. שורת הגילוי, ההפניה ללינק וההאשטגים נוספו בקוד ותקינים.\n"
@@ -114,7 +120,9 @@ def review(client, draft: Draft, prompt: str, cfg: dict, editor_cfg: dict,
         score = min(score, 4)
     reason = " ".join(str(data.get("reason") or "").split())[:300]
     suggestions = [" ".join(str(s).split())[:200] for s in data.get("suggestions") or []][:4]
-    return Review(score=score, reason=reason, scores=scores, suggestions=suggestions)
+    choice = str(data.get("hook_choice") or "").upper()
+    return Review(score=score, reason=reason, scores=scores, suggestions=suggestions,
+                  hook_choice=choice if choice in ("A", "B") else "")
 
 
 def apply_review(draft: Draft, result: Review, rewritten: bool = False) -> Draft:
@@ -122,7 +130,7 @@ def apply_review(draft: Draft, result: Review, rewritten: bool = False) -> Draft
     draft.editor_reason = result.reason
     draft.editor_scores = dict(result.scores)
     draft.editor_rewritten = rewritten
-    return draft
+    return choose_hook(draft, result.hook_choice)
 
 
 def feedback_for(result: Review, min_score: int) -> list[str]:

@@ -105,6 +105,13 @@ BRANDS = {
 # מבני פוסט (התיאור המלא ב-prompts/noa.md). כל מוצר ביום מקבל מבנה אחר.
 POST_STRUCTURES = ["question", "story", "three_reasons", "price_compare", "surprising_fact"]
 
+# סוגי hook (פתיחת הריל). הקופירייטר כותב 2 מסוגים שונים, העורך בוחר אחד,
+# והסוג נשמר בטיוטה ללולאת הלמידה (אילו סוגים מביאים יותר צפיות)
+HOOK_TYPES = {
+    "question": "שאלה", "problem": "בעיה מוכרת", "price": "מחיר",
+    "curiosity": "סקרנות", "pov": "POV / סיטואציה", "number": "מספר / עובדה",
+}
+
 # ביטויים שמותרים לכל היותר פעם אחת בכל הטיוטות של יום אחד
 LIMITED_PHRASES = ["נתקלתי", "מה תפס אותי", "שווה הצצה"]
 
@@ -132,9 +139,18 @@ OUTPUT_SCHEMA = {
                 "additionalProperties": False,
             },
         },
+        # hook א' = הטקסט של הסצנה הראשונה, וזה הסוג שלו. hook ב' = חלופה מסוג אחר
+        "hook_type": {"type": "string", "enum": list(HOOK_TYPES)},
+        "alt_hook": {
+            "type": "object",
+            "properties": {"text": {"type": "string"},
+                           "type": {"type": "string", "enum": list(HOOK_TYPES)}},
+            "required": ["text", "type"],
+            "additionalProperties": False,
+        },
     },
     "required": ["short_name", "facebook_post", "instagram_caption", "instagram_hashtags",
-                 "reel_caption", "voiceover", "reel_scenes"],
+                 "reel_caption", "voiceover", "reel_scenes", "hook_type", "alt_hook"],
     "additionalProperties": False,
 }
 
@@ -182,6 +198,9 @@ class Draft:
     editor_reason: str = ""               # נימוק קצר של העורך
     editor_scores: dict = field(default_factory=dict)  # hook / clarity / scroll_stop / noa_rules
     editor_rewritten: bool = False        # האם זו הגרסה המשוכתבת אחרי ציון נמוך
+    hook_options: list[dict] = field(default_factory=list)  # [{text, type}] - א' (בריל) ו-ב' (חלופה)
+    hook_type: str = ""                   # סוג ה-hook שבריל (ללולאת הלמידה)
+    hook_choice: str = ""                 # "A" / "B" לפי העורך ("" = העורך לא בחר)
 
     def to_dict(self) -> dict:
         p = self.product
@@ -207,6 +226,9 @@ class Draft:
             "editor_reason": self.editor_reason,
             "editor_scores": self.editor_scores,
             "editor_rewritten": self.editor_rewritten,
+            "hook_options": self.hook_options,
+            "hook_type": self.hook_type,
+            "hook_choice": self.hook_choice,
         }
 
 
@@ -290,11 +312,15 @@ def product_payload(product: Product, price_ils: int) -> dict:
 
 
 def user_message(product: Product, price_ils: int, problems: list[str] | None = None,
-                 structure: str = "", avoid_phrases: list[str] | None = None) -> str:
+                 structure: str = "", avoid_phrases: list[str] | None = None,
+                 hook_hint: str = "") -> str:
     text = ("נתוני המוצר (רק אלה מותרים לשימוש):\n"
             + json.dumps(product_payload(product, price_ils), ensure_ascii=False, indent=2))
     if structure:
         text += f"\n\nמבנה הפוסט לפייסבוק: {structure} (לפי הפירוט בהנחיות)."
+    if hook_hint in HOOK_TYPES:
+        text += (f"\n\nלפי הנתונים, פתיחות מסוג {hook_hint} ({HOOK_TYPES[hook_hint]}) עובדות אצלנו טוב"
+                 " לאחרונה. כדאי שאחד משני ה-hooks יהיה מהסוג הזה.")
     if avoid_phrases:
         text += ("\n\nהביטויים האלה כבר הופיעו היום בטיוטות אחרות, אל תשתמשי בהם: "
                  + ", ".join(f'"{p}"' for p in avoid_phrases))
@@ -382,6 +408,7 @@ def validate(data: dict, price_ils: int, cfg: dict, media: list[str] | None = No
             problems.append(f'"{phrase}" מופיע {count} פעמים, מותר פעם אחת ביום')
 
     problems += _validate_reel(scenes, cfg)
+    problems += _validate_hooks(data)
     if media is not None:
         bad_media = sorted({s.get("media") for s in scenes} - set(media))
         if bad_media:
@@ -503,6 +530,51 @@ def _validate_reel(scenes: list[dict], cfg: dict) -> list[str]:
     return problems
 
 
+def _validate_hooks(data: dict) -> list[str]:
+    """2 hooks מסוגים שונים, שניהם עד HOOK_MAX_WORDS מילים."""
+    alt = data.get("alt_hook") or {}
+    if not data.get("hook_type") or not alt.get("text"):
+        return ["hooks: חסרים hook_type ו-alt_hook (2 פתיחות מסוגים שונים)"]
+    problems = []
+    if data["hook_type"] not in HOOK_TYPES or alt.get("type") not in HOOK_TYPES:
+        problems.append(f"hooks: סוג לא מוכר, מותר: {list(HOOK_TYPES)}")
+    elif data["hook_type"] == alt["type"]:
+        problems.append("hooks: שני ה-hooks מאותו סוג, צריך סוגים שונים")
+    words = len(clean_screen_text(alt["text"]).split())
+    if words > HOOK_MAX_WORDS:
+        problems.append(f"alt_hook: {words} מילים, מותר עד {HOOK_MAX_WORDS}")
+    first = (data.get("reel_scenes") or [{}])[0].get("on_screen_text", "")
+    if " ".join(alt["text"].split()) == " ".join(first.split()):
+        problems.append("alt_hook: זהה ל-hook של הסצנה הראשונה")
+    return problems
+
+
+def hook_options(data: dict, scenes: list[dict]) -> list[dict]:
+    options = []
+    if scenes:
+        options.append({"text": scenes[0].get("on_screen_text", ""), "type": data.get("hook_type", "")})
+    alt = data.get("alt_hook") or {}
+    if alt.get("text"):
+        options.append({"text": alt["text"], "type": alt.get("type", "")})
+    return options
+
+
+def choose_hook(draft: "Draft", choice: str) -> "Draft":
+    """העורך בחר: B = הטקסט של הסצנה הראשונה מתחלף בחלופה. הסוג נשמר."""
+    choice = (choice or "").upper()
+    if choice not in ("A", "B"):
+        return draft
+    if choice == "B" and len(draft.hook_options) > 1 and draft.scenes:
+        alt = draft.hook_options[1]
+        draft.scenes = [dict(draft.scenes[0], on_screen_text=alt["text"]), *draft.scenes[1:]]
+        draft.reel_script = format_reel(draft.scenes)
+        draft.hook_type = alt.get("type", "")
+    elif draft.hook_options:
+        draft.hook_type = draft.hook_options[0].get("type", "")
+    draft.hook_choice = choice
+    return draft
+
+
 # ---------- הרכבה ----------
 
 def _media_label(media: str) -> str:
@@ -539,6 +611,8 @@ def assemble(data: dict, product: Product, price_ils: int, warnings: list[str],
         voiceover=" ".join(str(data.get("voiceover", "")).split()),
         structure=structure,
         warnings=warnings,
+        hook_options=hook_options(data, data["reel_scenes"]),
+        hook_type=str(data.get("hook_type") or ""),
     )
 
 
@@ -607,13 +681,14 @@ def write_draft(client, product: Product, usd_to_ils: float, system_prompt: str,
     media = available_media(product)
     avoid = list(used_today or [])
     data = _call(client, system_prompt,
-                 user_message(product, price_ils, feedback, structure, avoid), cfg)
+                 user_message(product, price_ils, feedback, structure, avoid,
+                              cfg.get("hook_hint", "")), cfg)
     problems = validate(data, price_ils, cfg, media, avoid, product.orders, product.title)
     if problems:
         log.warning("טיוטה ל-%s לא עמדה בכללים, כותבים מחדש: %s", product.id, "; ".join(problems))
         data = _call(client, system_prompt,
                      user_message(product, price_ils, problems + list(feedback or []), structure,
-                                  avoid), cfg)
+                                  avoid, cfg.get("hook_hint", "")), cfg)
         problems = validate(data, price_ils, cfg, media, avoid, product.orders, product.title)
         if problems:
             log.warning("גם הטיוטה החוזרת ל-%s לא עמדה בכללים: %s", product.id, "; ".join(problems))

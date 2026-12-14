@@ -57,6 +57,8 @@ def good_data(price: int = 25, orders: str = "15,000+ הזמנות בחודש") 
             {"start_sec": 7, "end_sec": 12, "on_screen_text": orders, "media": "image_1"},
             {"start_sec": 12, "end_sec": 17, "on_screen_text": "הלינק בביו", "media": "image_1"},
         ],
+        "hook_type": "question",
+        "alt_hook": {"text": "ספוג רטוב בכיור?", "type": "problem"},
     }
 
 

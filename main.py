@@ -214,7 +214,23 @@ def build_approval_bot(config: dict, db_path: Path):
                                   credentials.get("elevenlabs_api_key", ""))
     if supervisor:
         bot.interval_jobs["מפקח"] = (float(supervisor.cfg["interval_minutes"]), supervisor.run)
+    weekly = build_weekly_summary(config, db_path, bot._notify, niches)
+    if weekly:
+        bot.daily_jobs["סיכום שבועי"] = weekly
     return bot
+
+
+def build_weekly_summary(config: dict, db_path: Path, notify, niches: dict | None = None):
+    """לולאת הלמידה: סיכום "מה עובד ומה לא" בטלגרם ביום ראשון (לפני הדוח היומי)."""
+    from src.analytics.learning import learning_settings, weekly_due, weekly_summary
+    cfg = learning_settings(config)
+    if not cfg["enabled"]:
+        return None
+
+    def job(now):
+        if weekly_due(now, cfg):
+            notify(weekly_summary(db_path, cfg, niches))
+    return job
 
 
 def build_supervisor(config: dict, db_path: Path, publisher, notify, elevenlabs_key: str = ""):

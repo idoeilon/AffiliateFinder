@@ -113,6 +113,17 @@ avatar:
   max_seconds: 3
   crossfade: 0.4
 
+# לולאת למידה: נתוני האנליסט נותנים משקל לבחירת המוצרים (×0.7 עד ×1.5 לקטגוריה,
+# רק אחרי min_posts פוסטים), explore = חלק הבחירות שנשארות אקראיות.
+# הקופירייטר כותב 2 hooks, העורך בוחר, והסוג נשמר. סיכום שבועי בטלגרם ביום ראשון (weekly_day 6)
+learning:
+  enabled: true
+  min_posts: 5
+  min_weight: 0.7
+  max_weight: 1.5
+  explore: 0.2
+  weekly_day: 6           # 0=שני ... 6=ראשון
+
 # מפקח: התראות בטלגרם על תקלות (אותה התראה פעם ב-repeat_hours) וגיבוי יומי של ה-DB.
 # רץ בתוך בוט האישור (content_enabled). ההתראות: אין טיוטות עד drafts_deadline,
 # כישלונות פרסום רצופים, טוקן Meta לא תקין, שגיאה מ-AliExpress, מכסה נמוכה ב-ElevenLabs
