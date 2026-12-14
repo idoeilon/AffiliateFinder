@@ -204,12 +204,28 @@ def build_approval_bot(config: dict, db_path: Path):
     from src.finance.summary import finance_settings
     from src.engage.comment_links import settings as comment_settings
     niches = {category: niche for (_, category), niche in niche_map(config).items()}
-    return ApprovalBot(sender, db_path, settings, publisher=publisher,
-                       after_publish=build_bio_updater(config, db_path),
-                       daily_jobs=build_daily_jobs(config, db_path, publisher),
-                       report_context={"niches": niches, "finance": finance_settings(config),
-                                       "comment_links": comment_settings(config)},
-                       interval_jobs=build_interval_jobs(config, db_path, publisher))
+    bot = ApprovalBot(sender, db_path, settings, publisher=publisher,
+                      after_publish=build_bio_updater(config, db_path),
+                      daily_jobs=build_daily_jobs(config, db_path, publisher),
+                      report_context={"niches": niches, "finance": finance_settings(config),
+                                      "comment_links": comment_settings(config)},
+                      interval_jobs=build_interval_jobs(config, db_path, publisher))
+    supervisor = build_supervisor(config, db_path, publisher, bot._notify,
+                                  credentials.get("elevenlabs_api_key", ""))
+    if supervisor:
+        bot.interval_jobs["מפקח"] = (float(supervisor.cfg["interval_minutes"]), supervisor.run)
+    return bot
+
+
+def build_supervisor(config: dict, db_path: Path, publisher, notify, elevenlabs_key: str = ""):
+    """המפקח: התראות בטלגרם וגיבוי יומי. None = כבוי (supervisor.enabled)."""
+    from src.supervisor.watchdog import Supervisor, settings as supervisor_settings
+    cfg = supervisor_settings(config)
+    if not cfg["enabled"]:
+        log.info("המפקח: כבוי")
+        return None
+    # בלי מפתח ElevenLabs פשוט לא בודקים מכסה
+    return Supervisor(db_path, notify, cfg, publisher=publisher, elevenlabs_key=elevenlabs_key)
 
 
 def build_daily_jobs(config: dict, db_path: Path, publisher, order_source=None) -> dict:

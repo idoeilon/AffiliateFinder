@@ -13,6 +13,8 @@ venv/
 *.egg-info/
 
 # פלט ריצות
+vps-data/
+vps-share/
 output/
 *.db
 *.sqlite

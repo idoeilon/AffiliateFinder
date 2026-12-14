@@ -113,6 +113,21 @@ avatar:
   max_seconds: 3
   crossfade: 0.4
 
+# מפקח: התראות בטלגרם על תקלות (אותה התראה פעם ב-repeat_hours) וגיבוי יומי של ה-DB.
+# רץ בתוך בוט האישור (content_enabled). ההתראות: אין טיוטות עד drafts_deadline,
+# כישלונות פרסום רצופים, טוקן Meta לא תקין, שגיאה מ-AliExpress, מכסה נמוכה ב-ElevenLabs
+supervisor:
+  enabled: true
+  interval_minutes: 10
+  repeat_hours: 6
+  drafts_deadline: "10:00"
+  publish_failures: 2
+  elevenlabs_min_ratio: 0.2
+  token_check_hours: 6
+  quota_check_hours: 6
+  backup_dir: ""          # ריק = <תיקיית הפלט>/backups, ב-add-on: /share/affiliate-finder/backups
+  backup_keep: 14
+
 comment_links:
   # תגובה -> לינק: מי שמגיב עם מילת מפתח מקבל את הלינק הקצר. פייסבוק: תשובה בתגובה.
   # אינסטגרם: הלינק בהודעה פרטית (private reply) + תגובה ציבורית "שלחתי לך בפרטי 💌".

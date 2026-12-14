@@ -44,7 +44,7 @@ REQUIRED_PERMISSIONS = {
 }
 PERMISSION_CODES = {10, 200, 190, 3, 230}  # קודי Graph של הרשאה / טוקן
 MISSING_KEY = "comment_links_missing"
-SCOPES_KEY = "meta_scopes"  # נשמר ע"י המפקח (debug_token)
+SCOPES_KEY = "meta_scopes"  # נשמר ע"י המפקח (בדיקת הטוקן, /me/permissions)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS comment_replies (

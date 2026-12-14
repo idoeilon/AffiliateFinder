@@ -1,0 +1,16 @@
+# הרצה מחוץ ל-Home Assistant (למשל VPS). אותו Dockerfile של ה-add-on, על בסיס python רגיל.
+# לפני build: python scripts/build_addon.py (מעדכן את addon/app/).
+# מפתחות: רק ב-.env המקומי (לא ב-git). שאר ההגדרות: vps-data/options.json (כמו options של ה-add-on).
+services:
+  affiliate-finder:
+    build:
+      context: ./addon
+      args:
+        BUILD_FROM: python:3.12-alpine3.20
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TZ: Asia/Jerusalem
+    volumes:
+      - ./vps-data:/data                          # options.json (בלי סודות)
+      - ./vps-share:/share/affiliate-finder       # DB, ריל, גיבויים (backups/)

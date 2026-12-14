@@ -425,6 +425,32 @@ metric שלא קיים או שאין עליו הרשאה – מדלגים עלי
 (בית/מטבח), לפי סלוט שעה ולפי מוזיקה. ההרשאות הדרושות: `read_insights`,
 `pages_read_engagement`, `instagram_manage_insights`.
 
+## מפקח וגיבוי
+
+המפקח רץ בתוך בוט האישור (כל 10 דקות) ושולח לטלגרם התראה כש:
+- לא נוצרה אף טיוטה היום עד 10:00 (`drafts_deadline`)
+- יש 2 כישלונות פרסום רצופים
+- הטוקן של Meta לא תקין. הבדיקה היא `GET /me/permissions` עם הטוקן ב-header, כל 6 שעות.
+  ההרשאות שניתנו נשמרות, והדוח היומי מציג לפיהן אילו הרשאות חסרות לתגובה → לינק.
+- יש שגיאה חדשה מ-AliExpress ביומן (איתור או הזמנות)
+- נשארו פחות מ-20% תווים במנוי ElevenLabs (`/v1/user/subscription`, כל 6 שעות)
+
+כדי לא להציף, אותה התראה נשלחת פעם אחת ב-6 שעות לכל היותר (`repeat_hours`).
+המצב נשמר ב-DB, כך שגם הפעלה מחדש לא שולחת אותה שוב.
+
+גיבוי: פעם ביום נוצר עותק עקבי של ה-DB (sqlite backup API) ב-`/share/affiliate-finder/backups`,
+וב-HA נשמרים 14 הגיבויים האחרונים. כל ההגדרות נמצאות תחת `supervisor:` ב-settings.yaml.
+
+### הרצה מחוץ ל-HA (VPS)
+
+`docker-compose.yml` בונה את אותו Dockerfile של ה-add-on על בסיס `python:3.12-alpine`:
+1. `python scripts/build_addon.py`
+2. מפתחות ב-`.env` (לפי `.env.example`). שאר ה-options (למשל `content_enabled`, `run_time`)
+   הולכים ל-`vps-data/options.json`, בלי סודות.
+3. `docker compose up -d --build`
+
+ה-DB, הריל והגיבויים נשמרים ב-`vps-share/` (שתי התיקיות ב-.gitignore).
+
 ## תגובה → לינק
 
 מי שמגיב בפוסט עם מילת מפתח (ברירת מחדל: "לינק", "קישור", "איפה קונים") מקבל את הלינק הקצר
