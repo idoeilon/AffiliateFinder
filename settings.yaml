@@ -154,7 +154,7 @@ learning:
   weekly_day: 6           # 0=שני ... 6=ראשון
 
 # מפקח: התראות בטלגרם על תקלות (אותה התראה פעם ב-repeat_hours) וגיבוי יומי של ה-DB.
-# רץ בתוך בוט האישור (content_enabled). ההתראות: אין טיוטות עד drafts_deadline,
+# רץ ב-thread נפרד, גם כש-content_enabled כבוי (אז בלי בדיקת הטיוטות). ההתראות: אין טיוטות עד drafts_deadline,
 # כישלונות פרסום רצופים, טוקן Meta לא תקין, שגיאה מ-AliExpress, מכסה נמוכה ב-ElevenLabs
 supervisor:
   enabled: true

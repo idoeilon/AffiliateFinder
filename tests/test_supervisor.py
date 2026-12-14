@@ -165,3 +165,58 @@ def test_supervisor_run_makes_backup_and_default_dir(tmp_path):
     assert sup.backup_dir == tmp_path / "backups"
     assert sup.run(at(14, 9))["backup"].endswith("affiliate_finder-2026-12-14.db")
     assert sup.run(at(14, 9, 10))["backup"] == ""
+
+
+# ---------- עצמאי מבוט האישור ----------
+
+def test_no_drafts_check_skipped_when_content_off(tmp_path):
+    db = tmp_path / "a.db"
+    sent = []
+    sup = watchdog.Supervisor(db, sent.append, {**watchdog.DEFAULTS, "check_drafts": False,
+                                                 "backup_dir": str(tmp_path / "bk")})
+    assert sup.run(at(14, 11))["sent"] == []
+
+
+def test_runs_in_own_thread(tmp_path):
+    import threading
+    db = tmp_path / "a.db"
+    sent = []
+    sup = supervisor(db, sent)
+    stop = threading.Event()
+    calls = []
+
+    def now():
+        calls.append(1)
+        stop.set()                       # סבב אחד ויציאה
+        return at(14, 11)
+    thread = watchdog.start_in_thread(sup, now, stop)
+    thread.join(timeout=5)
+    assert not thread.is_alive() and calls == [1] and sent and thread.name == "supervisor"
+
+
+def test_build_supervisor_independent_of_bot(tmp_path, monkeypatch):
+    import main
+    for name in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID", "META_ACCESS_TOKEN", "ELEVENLABS_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(main, "get_content_credentials", lambda: {})
+    sup = main.build_supervisor({}, tmp_path / "a.db", content_enabled=False)
+    assert sup is not None and sup.cfg["check_drafts"] is False
+    sup.notify("בדיקה")                  # בלי טלגרם: רק לוג, לא נופל
+    assert main.build_supervisor({"supervisor": {"enabled": False}}, tmp_path / "a.db") is None
+
+
+def test_bot_no_longer_runs_supervisor(tmp_path, monkeypatch):
+    import main
+    monkeypatch.setattr(main, "get_content_credentials",
+                        lambda: {"telegram_bot_token": "T", "telegram_chat_id": "1"})
+    monkeypatch.setattr(main, "build_order_source", lambda config: None)
+    bot = main.build_approval_bot({}, tmp_path / "a.db")
+    assert "מפקח" not in bot.interval_jobs
+
+
+def test_cli_supervisor_once(tmp_path, monkeypatch, capsys):
+    import main
+    monkeypatch.setattr(main, "get_content_credentials", lambda: {})
+    monkeypatch.setattr(main, "load_dotenv", lambda: None)
+    assert main.main(["--supervisor", "--once", "--output", str(tmp_path)]) == 0
+    assert "backup" in capsys.readouterr().out

@@ -17,6 +17,7 @@ from __future__ import annotations
 import html
 import logging
 import sqlite3
+import threading
 from datetime import datetime, time, timedelta
 from pathlib import Path
 from typing import Callable
@@ -37,6 +38,7 @@ DEFAULTS = {
     "quota_check_hours": 6,       # וכל כמה זמן את המכסה ב-ElevenLabs
     "backup_dir": "",             # ריק = <תיקיית ה-DB>/backups (ב-add-on: /share/affiliate-finder/backups)
     "backup_keep": 14,
+    "check_drafts": True,         # כבוי אוטומטית כשמחולל התוכן כבוי (אין טיוטות לצפות להן)
 }
 
 ELEVENLABS_API = "https://api.elevenlabs.io"
@@ -169,10 +171,11 @@ class Supervisor:
 
     def checks(self, now: datetime) -> dict[str, str | None]:
         found = {
-            "no_drafts": check_no_drafts(self.db_path, now, str(self.cfg["drafts_deadline"])),
             "publish_failures": check_publish_failures(self.db_path, int(self.cfg["publish_failures"])),
             "aliexpress": check_aliexpress(self.db_path),
         }
+        if self.cfg["check_drafts"]:
+            found["no_drafts"] = check_no_drafts(self.db_path, now, str(self.cfg["drafts_deadline"]))
         if self.publisher and self._every("meta_token", float(self.cfg["token_check_hours"]), now):
             found["meta_token"] = check_meta_token(self.publisher, self.db_path)
         if self.elevenlabs_key and self._every("elevenlabs", float(self.cfg["quota_check_hours"]), now):
@@ -210,3 +213,27 @@ class Supervisor:
             if self.alert("backup", f"💾 הגיבוי היומי של ה-DB נכשל: {html.escape(str(exc))[:200]}", now):
                 sent.append("backup")
         return {"sent": sent, "backup": str(backup) if backup else ""}
+
+
+# ---------- הרצה עצמאית (thread נפרד מבוט האישור) ----------
+
+def run_forever(supervisor: Supervisor, now_fn: Callable[[], datetime],
+                stop: threading.Event | None = None) -> None:
+    """כל interval_minutes: בדיקות + גיבוי. כשל לא עוצר את הלולאה."""
+    stop = stop or threading.Event()
+    seconds = max(float(supervisor.cfg["interval_minutes"]) * 60, 1.0)
+    log.info("המפקח פעיל (כל %g דקות)", seconds / 60)
+    while not stop.is_set():
+        try:
+            supervisor.run(now_fn())
+        except Exception:
+            log.exception("סבב המפקח נכשל")
+        stop.wait(seconds)
+
+
+def start_in_thread(supervisor: Supervisor, now_fn: Callable[[], datetime],
+                    stop: threading.Event | None = None) -> threading.Thread:
+    thread = threading.Thread(target=run_forever, args=(supervisor, now_fn, stop),
+                              name="supervisor", daemon=True)
+    thread.start()
+    return thread
