@@ -41,6 +41,7 @@ options:
   tiktok_client_secret: ""
   tiktok_refresh_token: ""
   telegram_control: false
+  product_links_enabled: false
 schema:
   app_key: str
   app_secret: password
@@ -72,3 +73,4 @@ schema:
   tiktok_client_secret: password
   tiktok_refresh_token: password
   telegram_control: bool
+  product_links_enabled: bool

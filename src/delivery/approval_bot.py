@@ -196,6 +196,8 @@ class ApprovalBot:
         self._warned_no_publisher = False
         # שליטה מטלגרם (src/delivery/control.py). None = רק /pause /resume /status
         self.control = None
+        # הודעה שאינה פקודה (לינק של מוצר) -> פונקציה(טקסט). None = מתעלמים
+        self.on_link: Callable[[str], None] | None = None
         self.now_fn = now_fn or (lambda: queue.local_now(settings["timezone"]))
         self.offset: int | None = None
 
@@ -353,6 +355,9 @@ class ApprovalBot:
             self._notify(self.status_text(now))
         elif self.control and command.startswith("/") and self.control.handle(command, args):
             return
+        elif self.on_link and not command.startswith("/"):
+            # לינק של AliExpress -> טיוטה לפי בקשה (src/content/on_demand.py)
+            self.on_link(message.get("text") or "")
         elif command.startswith("/"):
             self._notify("פקודות: /pause /resume /status" + (" · /help" if self.control else ""))
 

@@ -260,6 +260,55 @@ def configure_bot(bot, config: dict, db_path: Path) -> None:
     weekly = build_weekly_summary(config, db_path, bot._notify, niches)
     if weekly:
         bot.daily_jobs["סיכום שבועי"] = weekly
+    bot.on_link = build_link_handler(config, db_path, bot._notify)
+
+
+_LINK_LOCK = None
+
+
+def build_link_handler(config: dict, db_path: Path, notify):
+    """מוצר לפי בקשה: לינק של AliExpress בהודעה -> טיוטה + ריל לאישור (ברקע).
+
+    product_links_enabled נבדק בכל הודעה, כך ש-/enable product_links חל מיד."""
+    import threading
+    from src.sources.aliexpress import find_aliexpress_link
+    global _LINK_LOCK
+    _LINK_LOCK = _LINK_LOCK or threading.Lock()
+
+    def handle(text: str) -> None:
+        if not find_aliexpress_link(text):
+            return
+        if not load_ha_options().get("product_links_enabled", False):
+            notify("🔗 מוצר לפי לינק כבוי. להדלקה: /enable product_links (או product_links_enabled ב-add-on)")
+            return
+        if not _LINK_LOCK.acquire(blocking=False):
+            notify("⏳ כבר יוצרת טיוטה ללינק קודם. לשלוח שוב כשתסתיים")
+            return
+        notify("🔗 קיבלתי! מושכת את המוצר ויוצרת טיוטה + ריל...")
+        threading.Thread(target=_link_work, args=(text, config, db_path, notify),
+                         name="product-link", daemon=True).start()
+    return handle
+
+
+def _link_work(text: str, config: dict, db_path: Path, notify) -> None:
+    from src.content.on_demand import OnDemandError, draft_from_link
+    from src.core.events import record_event
+    try:
+        source = build_order_source(config)
+        if not source:
+            raise OnDemandError("AliExpress לא מוגדר (app_key / app_secret / tracking_id)")
+        # now=None כמו בריצה הרגילה של התוכן (run_content_safely)
+        notify(draft_from_link(text, source, config, db_path, db_path.parent,
+                               get_content_credentials(), link_tagger=build_link_tagger(config)))
+        record_event(db_path, "לפי בקשה", "טיוטה נוצרה מלינק", level="info")
+    except OnDemandError as exc:
+        notify(f"❌ {html.escape(str(exc))}")
+    except Exception as exc:
+        log.exception("טיוטה מלינק נכשלה")
+        record_event(db_path, "לפי בקשה", f"נכשל: {type(exc).__name__}")
+        notify(f"❌ יצירת הטיוטה נכשלה: {type(exc).__name__}")
+    finally:
+        _LINK_LOCK.release()
 
 
 def telegram_control_enabled() -> bool:
