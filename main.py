@@ -202,11 +202,14 @@ def build_approval_bot(config: dict, db_path: Path):
         publisher = None
     from src.core.niches import niche_map
     from src.finance.summary import finance_settings
+    from src.engage.comment_links import settings as comment_settings
     niches = {category: niche for (_, category), niche in niche_map(config).items()}
     return ApprovalBot(sender, db_path, settings, publisher=publisher,
                        after_publish=build_bio_updater(config, db_path),
                        daily_jobs=build_daily_jobs(config, db_path, publisher),
-                       report_context={"niches": niches, "finance": finance_settings(config)})
+                       report_context={"niches": niches, "finance": finance_settings(config),
+                                       "comment_links": comment_settings(config)},
+                       interval_jobs=build_interval_jobs(config, db_path, publisher))
 
 
 def build_daily_jobs(config: dict, db_path: Path, publisher, order_source=None) -> dict:
@@ -225,6 +228,22 @@ def build_daily_jobs(config: dict, db_path: Path, publisher, order_source=None) 
             from src.finance.orders import sync_orders
             jobs["הזמנות"] = lambda now: sync_orders(source, db_path, now, finance["order_lookback_days"],
                                                      finance["order_statuses"])
+    return jobs
+
+
+def build_interval_jobs(config: dict, db_path: Path, publisher) -> dict:
+    """עבודות מחזוריות בבוט: תגובה->לינק (כל 15 דקות, אם הופעל)."""
+    from src.engage.comment_links import CommentResponder, settings as comment_settings
+    jobs = {}
+    cfg = comment_settings(config)
+    options = load_ha_options()
+    if "comment_links_enabled" in options:
+        cfg["enabled"] = bool(options["comment_links_enabled"])
+    if cfg["enabled"] and publisher:
+        responder = CommentResponder(publisher, db_path, cfg)
+        jobs["תגובה->לינק"] = (float(cfg["interval_minutes"]), responder.run)
+    elif cfg["enabled"]:
+        log.error("תגובה->לינק מופעל, אבל אין חיבור ל-Meta - כבוי")
     return jobs
 
 

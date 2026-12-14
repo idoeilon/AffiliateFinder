@@ -34,6 +34,7 @@ options:
   avatar_enabled: false
   avatar_image_path: ""
   fal_key: ""
+  comment_links_enabled: false
 schema:
   app_key: str
   app_secret: password
@@ -58,3 +59,4 @@ schema:
   avatar_enabled: bool
   avatar_image_path: str
   fal_key: password
+  comment_links_enabled: bool

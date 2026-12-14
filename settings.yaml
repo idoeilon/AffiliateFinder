@@ -113,6 +113,20 @@ avatar:
   max_seconds: 3
   crossfade: 0.4
 
+comment_links:
+  # תגובה -> לינק: מי שמגיב עם מילת מפתח מקבל את הלינק הקצר. פייסבוק: תשובה בתגובה.
+  # אינסטגרם: הלינק בהודעה פרטית (private reply) + תגובה ציבורית "שלחתי לך בפרטי 💌".
+  # פעם אחת לכל משתמש בכל פוסט, בלי לענות לדף עצמו. comment_links_enabled ב-add-on דורס.
+  # הרשאות: pages_read_engagement, pages_read_user_content, pages_manage_engagement,
+  # instagram_manage_comments, instagram_manage_messages, pages_messaging
+  enabled: false
+  keywords: [לינק, קישור, איפה קונים]
+  lookback_days: 7
+  interval_minutes: 15
+  max_per_run: 10          # מגבלת קצב: תשובות בסבב
+  max_per_hour: 30         # ובשעה
+  pause_seconds: 3         # המתנה בין תשובות
+
 finance:
   # כספים לדוח היומי: הכנסה (עמלות מ-aliexpress.affiliate.order.list), עלות ורווח,
   # להיום ומתחילת החודש. העלויות הן הערכה לפי שימוש בפועל ובמחירים שכאן (דולרים).

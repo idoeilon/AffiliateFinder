@@ -172,7 +172,8 @@ class ApprovalBot:
                  now_fn: Callable[[], datetime] | None = None, publisher=None,
                  after_publish: Callable[[], object] | None = None,
                  daily_jobs: dict[str, Callable[[datetime], object]] | None = None,
-                 report_context: dict | None = None):
+                 report_context: dict | None = None,
+                 interval_jobs: dict[str, tuple[float, Callable[[datetime], object]]] | None = None):
         self.sender = sender
         self.db_path = db_path
         self.settings = settings
@@ -182,6 +183,9 @@ class ApprovalBot:
         # איסוף יומי לפני הדוח (אנליסט, הזמנות): שם -> פונקציה(now). כשל באחת לא עוצר את הדוח.
         self.daily_jobs = daily_jobs or {}
         self.report_context = report_context or {}
+        # עבודות מחזוריות: שם -> (דקות, פונקציה(now)). למשל תגובה->לינק כל 15 דקות, המפקח
+        self.interval_jobs = interval_jobs or {}
+        self._last_run: dict[str, datetime] = {}
         self._warned_no_publisher = False
         self.now_fn = now_fn or (lambda: queue.local_now(settings["timezone"]))
         self.offset: int | None = None
@@ -512,6 +516,21 @@ class ApprovalBot:
                 from src.core.events import record_event
                 record_event(self.db_path, name, str(exc)[:500], at=now)
 
+    def run_interval_jobs(self) -> None:
+        """כל עבודה מחזורית רצה כשעבר הזמן שלה. כשל נרשם ל-events ולא עוצר את הבוט."""
+        now = self.now_fn()
+        for name, (minutes, job) in self.interval_jobs.items():
+            last = self._last_run.get(name)
+            if last and (now - last).total_seconds() < float(minutes) * 60:
+                continue
+            self._last_run[name] = now
+            try:
+                job(now)
+            except Exception as exc:
+                log.exception("העבודה המחזורית %s נכשלה", name)
+                from src.core.events import record_event
+                record_event(self.db_path, name, str(exc)[:500], at=now)
+
     def _notify(self, text: str) -> None:
         try:
             self.sender.send_text(text)
@@ -559,6 +578,7 @@ class ApprovalBot:
                 self.maybe_send_report()
                 self.send_reminders()
                 self.publish_due()
+                self.run_interval_jobs()
                 self.poll_once()
                 self.publish_due()  # "פרסם עכשיו" שנלחץ הרגע - בלי לחכות לסבב הבא
             except Exception:
