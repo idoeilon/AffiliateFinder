@@ -265,6 +265,9 @@ def prepare_accounts(config: dict, db_path: Path) -> None:
     from src.core.accounts import AccountError, check_personas, load_accounts
     from src.core.migrations import migrate
     migrate(db_path, db_path.parent / "backups")
+    # טוקנים שנשמרו ב-DB ב-0.12.1 עוברים לקובץ הפרטי (/data, הרשאות 600)
+    from src.core.secrets_store import migrate_db_secrets
+    migrate_db_secrets(db_path)
     try:
         accounts = load_accounts(config)
     except AccountError as exc:

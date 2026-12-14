@@ -144,7 +144,7 @@ python main.py --report --output C:\temp\af-test
 - [ ] **ישיר, רק אחרי אישור האפליקציה ב-TikTok:**
   1. `tiktok_manual: false` ומילוי `tiktok_client_key`, `tiktok_client_secret` ו-`tiktok_refresh_token`.
   2. הפרסום הראשון הולך ל-SELF_ONLY.
-  3. בדיקה: אחרי רענון, ה-refresh token החדש נשמר ב-DB, והפעלה מחדש לא מחייבת להדביק טוקן חדש.
+  3. בדיקה: אחרי רענון, ה-refresh token החדש נשמר ב-`/data/runtime_secrets.json` (לא ב-DB), והפעלה מחדש לא מחייבת להדביק טוקן חדש.
 
 ### 5.12 מצב auto: אחרון, ורק אחרי כמה ימים תקינים
 - [ ] `publish_mode: auto`, רק אחרי כמה ימים בלי שגיאות בדוח ובלי התראות מהמפקח.
@@ -186,4 +186,3 @@ python main.py --report --output C:\temp\af-test
   - הפרמטר `custom_parameters` לא מופיע ב-SDK הרשמיים.
   - אם ה-API דוחה אותו, יוצא לינק רגיל, הטיוטה לא מסומנת, וההזמנות מקושרות לפי זמן כמו קודם.
   - לבדוק אחרי כמה ימים אם בדוח "X מתוך Y הזמנות קושרו לפי sub ID" ה-X גדול מ-0.
-- **ה-refresh token של TikTok** נשמר ב-DB בטקסט רגיל, בתוך `/share`. מי שיש לו גישה ל-share יכול לקרוא אותו.

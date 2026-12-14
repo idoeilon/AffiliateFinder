@@ -5,6 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from src.core.secrets_store import SecretStore
+
 from src.publish import queue, tiktok
 from tests.test_approval import at
 from tests.test_meta import FakePublisher, setup_bot
@@ -215,19 +217,18 @@ def rotating_publisher(db, session, options_token="OPT"):
 
 
 def test_new_refresh_token_saved_and_used_after_restart(tmp_path):
-    from src.core.events import get_state
-    db = tmp_path / "a.db"
+    db = SecretStore(tmp_path / "data")
     session = RotatingTokens()
     rotating_publisher(db, session).access_token()
-    assert session.sent == ["OPT"] and get_state(db, tiktok.STATE_TOKEN) == "R1"
-    # הפעלה מחדש: קודם מה-DB
+    assert session.sent == ["OPT"] and db.get(tiktok.STATE_TOKEN) == "R1"
+    # הפעלה מחדש: קודם מהקובץ הפרטי
     session2 = RotatingTokens()
     rotating_publisher(db, session2).access_token()
-    assert session2.sent == ["R1"] and get_state(db, tiktok.STATE_TOKEN) == "R1"
+    assert session2.sent == ["R1"] and db.get(tiktok.STATE_TOKEN) == "R1"
 
 
 def test_options_token_replaced_manually_wins(tmp_path):
-    db = tmp_path / "a.db"
+    db = SecretStore(tmp_path / "data")
     rotating_publisher(db, RotatingTokens()).access_token()        # שמור: R1 (מ-OPT)
     session = RotatingTokens()
     rotating_publisher(db, session, options_token="NEW-OPT").access_token()
@@ -235,7 +236,7 @@ def test_options_token_replaced_manually_wins(tmp_path):
 
 
 def test_saved_token_without_options(tmp_path):
-    db = tmp_path / "a.db"
+    db = SecretStore(tmp_path / "data")
     rotating_publisher(db, RotatingTokens()).access_token()
     session = RotatingTokens()
     store = tiktok.TokenStore(db, "")
@@ -244,17 +245,16 @@ def test_saved_token_without_options(tmp_path):
 
 
 def test_rejected_saved_token_falls_back_to_options(tmp_path):
-    from src.core.events import set_state
-    db = tmp_path / "a.db"
-    set_state(db, tiktok.STATE_TOKEN, "STALE")
-    set_state(db, tiktok.STATE_ORIGIN, tiktok._fingerprint("OPT"))
+    db = SecretStore(tmp_path / "data")
+    db.set(tiktok.STATE_TOKEN, "STALE")
+    db.set(tiktok.STATE_ORIGIN, tiktok._fingerprint("OPT"))
     session = RotatingTokens(rejected={"STALE"})
     rotating_publisher(db, session).access_token()
     assert session.sent == ["STALE", "OPT"]
 
 
 def test_refresh_error_never_contains_tokens(tmp_path):
-    db = tmp_path / "a.db"
+    db = SecretStore(tmp_path / "data")
     session = RotatingTokens(rejected={"OPT"})
     with pytest.raises(tiktok.TikTokError) as exc:
         rotating_publisher(db, session).access_token()
@@ -274,3 +274,33 @@ def test_network_error_hides_upload_token(tmp_path):
     with pytest.raises(tiktok.TikTokError) as err:
         publisher(Broken()).publish(video, "כיתוב")
     assert "SECRETUP" not in str(err.value) and "ConnectionError" in str(err.value)
+
+
+def test_token_file_is_private_and_db_token_migrated(tmp_path):
+    """הטוקן בקובץ עם הרשאות 600, והטוקן הישן מה-DB (0.12.1) עובר לקובץ ונמחק מה-DB ומהגיבויים."""
+    import os
+    import sqlite3
+    import stat
+    from src.core.events import get_state, set_state
+    from src.core.secrets_store import migrate_db_secrets
+    db = tmp_path / "share" / "affiliate_finder.db"
+    set_state(db, tiktok.STATE_TOKEN, "OLD-DB")
+    set_state(db, tiktok.STATE_ORIGIN, tiktok._fingerprint("OPT"))
+    set_state(db, "publishing_paused", "0")
+    (db.parent / "backups").mkdir()
+    backup = db.parent / "backups" / "affiliate_finder-2026-12-13.db"
+    backup.write_bytes(db.read_bytes())
+    store = SecretStore(tmp_path / "data")
+    assert migrate_db_secrets(db, store) == [tiktok.STATE_ORIGIN, tiktok.STATE_TOKEN]
+    assert store.get(tiktok.STATE_TOKEN) == "OLD-DB"
+    assert get_state(db, tiktok.STATE_TOKEN) == "" and get_state(db, "publishing_paused") == "0"
+    assert get_state(backup, tiktok.STATE_TOKEN) == ""
+    assert b"OLD-DB" not in db.read_bytes() and b"OLD-DB" not in backup.read_bytes()
+    assert stat.S_IMODE(os.stat(store.path).st_mode) == 0o600
+    # הטוקן שהועבר ממשיך לעבוד: OPT לא הוחלף, אז משתמשים בשמור
+    session = RotatingTokens()
+    rotating_publisher(store, session).access_token()
+    assert session.sent == ["OLD-DB"] and store.get(tiktok.STATE_TOKEN) == "R1"
+    assert stat.S_IMODE(os.stat(store.path).st_mode) == 0o600
+    # ריצה שנייה: אין מה להעביר, ולא דורסים את הקובץ
+    assert migrate_db_secrets(db, store) == [] and store.get(tiktok.STATE_TOKEN) == "R1"
