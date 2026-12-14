@@ -177,6 +177,7 @@ comment_links:
   enabled: false
   keywords: [לינק, קישור, איפה קונים]
   lookback_days: 7
+  retention_days: 90       # רשומות התשובות (מזהה משתמש, מזהה תגובה) נמחקות אחרי N ימים
   interval_minutes: 15
   max_per_run: 10          # מגבלת קצב: תשובות בסבב
   max_per_hour: 30         # ובשעה
@@ -214,6 +215,15 @@ bio:
   title: נועה מהמטבח
   subtitle: Shopping time · המציאות האחרונות לבית ולמטבח
   logo_url: ""             # ריק = לוגו טקסט
+  legal:
+    # מדיניות פרטיות ותנאי שימוש (עברית + אנגלית), נדחפים יחד עם דף הביו:
+    # privacy.html, privacy-en.html, terms.html, terms-en.html. Meta ו-TikTok דורשות את הכתובות האלה.
+    # כבוי כברירת מחדל. שלושת השדות הבאים חובה לפני שמגישים לאישור.
+    enabled: false
+    operator_name: ""      # שם המפעיל / העסק
+    contact_email: ""      # לפניות ולבקשות מחיקה
+    effective_date: ""     # למשל 15.12.2026
+    deletion_days: 30      # תוך כמה ימים מטפלים בבקשת מחיקה
 
 sources:
   # מקור דמה - לבדיקות. --dry-run מריץ אותו גם כשהוא כבוי כאן.

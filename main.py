@@ -235,12 +235,16 @@ def build_approval_bot(config: dict, db_path: Path):
     niches = {category: niche for (_, category), niche in niche_map(config).items()}
     from src.publish.tiktok import build_tiktok
     tiktok, tiktok_cfg = build_tiktok(config, sender, db_path=db_path)
+    bio_updater = build_bio_updater(config, db_path)
     bot = ApprovalBot(sender, db_path, settings, publisher=publisher, tiktok=tiktok, tiktok_cfg=tiktok_cfg,
-                      after_publish=build_bio_updater(config, db_path),
+                      after_publish=bio_updater,
                       daily_jobs=build_daily_jobs(config, db_path, publisher),
                       report_context={"niches": niches, "finance": finance_settings(config),
                                       "comment_links": comment_settings(config, load_ha_options())},
                       interval_jobs=build_interval_jobs(config, db_path, publisher))
+    if bio_updater:
+        # גם בלי פרסום חדש: בהפעלה ופעם ביום (הדפים המשפטיים נדרשים לפני שיש פוסטים). hash = בלי דחיפה מיותרת
+        bot.interval_jobs["דף ביו"] = (24 * 60, lambda now: bio_updater())
     weekly = build_weekly_summary(config, db_path, bot._notify, niches)
     if weekly:
         bot.daily_jobs["סיכום שבועי"] = weekly
@@ -399,9 +403,13 @@ def build_bio_updater(config: dict, db_path: Path):
     if not token or not cfg["repo"]:
         log.error("דף הלינק בביו: חסרים bio_repo / bio_github_token - לא יעודכן")
         return None
+    from src.engage.comment_links import settings as comment_settings
+    from src.publish.legal_pages import legal_settings
     timezone = publish_settings(config)["timezone"]
+    retention = int(comment_settings(config)["retention_days"])
+    log.info("דף הלינק בביו: פעיל%s", " + דפים משפטיים" if legal_settings(cfg)["enabled"] else "")
     return lambda: bio_page.update_bio_page(db_path, cfg, token, local_now(timezone),
-                                            output_dir=db_path.parent)
+                                            output_dir=db_path.parent, retention_days=retention)
 
 
 def bot_settings(config: dict) -> dict:

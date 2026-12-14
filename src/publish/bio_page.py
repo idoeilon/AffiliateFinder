@@ -41,6 +41,7 @@ BIO_DEFAULTS = {
     "commit_message": "עדכון דף הלינק בביו",
 }
 LAST_HASH_KEY = "bio_page_hash"
+LEGAL_HASH_PREFIX = "bio_legal_hash:"
 _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 
@@ -127,6 +128,11 @@ def _store_names(items: list[dict]) -> str:
     return ", ".join(names)
 
 
+def footer_links(cfg: dict) -> str:
+    from src.publish.legal_pages import footer_links as links
+    return links(cfg)
+
+
 def build_html(items: list[dict], cfg: dict, now: datetime | None = None) -> str:
     """הדף המלא. כל טקסט עובר escape; לינקים עם rel="sponsored nofollow"."""
     esc = html.escape
@@ -157,7 +163,7 @@ def build_html(items: list[dict], cfg: dict, now: datetime | None = None) -> str
         f'<style>{CSS}</style>\n</head>\n<body>\n<div class="wrap">\n'
         f'<header><div class="logo">{logo}</div><h1>{title}</h1>'
         f'<p class="sub">{subtitle}</p></header>\n{body}\n'
-        f'<footer>{disclosure}{updated}</footer>\n</div>\n</body>\n</html>\n')
+        f'<footer>{disclosure}{updated}{footer_links(cfg)}</footer>\n</div>\n</body>\n</html>\n')
 
 
 # ---------- GitHub ----------
@@ -222,29 +228,41 @@ def get_token(options: dict | None = None) -> str:
 
 
 def update_bio_page(db_path: Path, cfg: dict, token: str, now: datetime | None = None,
-                    session=None, output_dir: Path | None = None) -> str:
-    """בונה את הדף מהטיוטות שפורסמו ודוחף אותו. מחזיר "pushed" / "unchanged" / "disabled".
+                    session=None, output_dir: Path | None = None, retention_days: int = 90) -> str:
+    """בונה את הדף מהטיוטות שפורסמו ודוחף אותו, ואיתו את הדפים המשפטיים (אם פעילים).
+    מחזיר "pushed" / "unchanged" / "disabled".
 
-    עותק מקומי נשמר ב-output_dir/bio/index.html (לבדיקה). זורק BioPageError בכישלון.
+    עותק מקומי נשמר ב-output_dir/bio/ (לבדיקה). זורק BioPageError בכישלון.
+    כל קובץ נדחף רק כשהתוכן שלו השתנה (hash ב-state).
     """
     if not cfg.get("enabled"):
         return "disabled"
     from src.core.events import get_state, set_state
+    from src.publish.legal_pages import build_pages
 
-    page = build_html(published_items(db_path, int(cfg.get("max_items") or 30)), cfg, now)
+    items = published_items(db_path, int(cfg.get("max_items") or 30))
+    index_path = str(cfg.get("path") or "index.html")
+    folder = index_path.rsplit("/", 1)[0] + "/" if "/" in index_path else ""
+    # ה-hash של הדף הראשי בלי שורת "עודכן" - אחרת הדף "משתנה" כל יום בלי מוצר חדש
+    files = [(index_path, build_html(items, cfg, now), build_html(items, cfg), LAST_HASH_KEY)]
+    for name, page in build_pages(cfg, retention_days).items():
+        files.append((folder + name, page, page, f"{LEGAL_HASH_PREFIX}{name}"))
     if output_dir:
-        local = output_dir / "bio" / "index.html"
-        local.parent.mkdir(parents=True, exist_ok=True)
-        local.write_text(page, encoding="utf-8")
-    # ה-hash בלי שורת "עודכן" - אחרת הדף "משתנה" כל יום בלי מוצר חדש
-    digest = hashlib.sha256(build_html(published_items(db_path, int(cfg.get("max_items") or 30)),
-                                       cfg).encode("utf-8")).hexdigest()
-    if get_state(db_path, LAST_HASH_KEY) == digest:
-        return "unchanged"
-    publisher = GitHubPublisher(token, str(cfg.get("repo") or ""), str(cfg.get("branch") or "main"),
-                                session=session)
-    result = publisher.put_file(str(cfg.get("path") or "index.html"), page,
-                                str(cfg.get("commit_message") or BIO_DEFAULTS["commit_message"]))
-    set_state(db_path, LAST_HASH_KEY, digest)
-    log.info("דף הלינק בביו עודכן (%s)", result.get("commit", "")[:7])
-    return "pushed"
+        for path, page, _, _ in files:
+            local = output_dir / "bio" / path.rsplit("/", 1)[-1]
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.write_text(page, encoding="utf-8")
+    publisher = None
+    pushed = 0
+    for path, page, stable, key in files:
+        digest = hashlib.sha256(stable.encode("utf-8")).hexdigest()
+        if get_state(db_path, key) == digest:
+            continue
+        publisher = publisher or GitHubPublisher(token, str(cfg.get("repo") or ""),
+                                                 str(cfg.get("branch") or "main"), session=session)
+        message = str(cfg.get("commit_message") or BIO_DEFAULTS["commit_message"])
+        result = publisher.put_file(path, page, message if key == LAST_HASH_KEY else f"עדכון {path}")
+        set_state(db_path, key, digest)
+        pushed += 1
+        log.info("דף הביו: %s עודכן (%s)", path, result.get("commit", "")[:7])
+    return "pushed" if pushed else "unchanged"
