@@ -176,7 +176,7 @@ RENDER_LEAD_MINUTES = 90     # כמה זמן לפני הסלוט מתחילים 
 MAX_RENDER_POSTPONES = 3     # אחרי כמה דחיות טיוטה בלי ריל מסומנת כנכשלה
 POSTPONE_KEY = "render_postponed:"
 OFFSET_KEY = "telegram_offset"   # update אחרון שטופל: אחרי הפעלה מחדש לא מטפלים בו שוב
-TIKTOK_DONE = ("published", "processing", "manual_sent", "awaiting", "uploading")
+TIKTOK_DONE = ("published", "processing", "manual_sent", "awaiting", "uploading", "interrupted")
 DAILY_JOBS_KEY = "daily_jobs_last_run"
 DAILY_JOBS_TIME = "21:00"   # שעת העבודות היומיות כשהדוח כבוי (report_time ריק)
 
@@ -677,6 +677,8 @@ class ApprovalBot:
             from src.publish.tiktok import tiktok_caption
             edit(f"⏳ מפרסם ב-TikTok · {_head(row)}\nזה עשוי לקחת כמה דקות")
             tiktok_flow.save(self.db_path, draft_id, None)
+            # כמו בפרסום הישיר: אם התהליך נעצר באמצע, העלייה הבאה תדווח (ולא תפרסם שוב לבד)
+            queue.set_tiktok(self.db_path, draft_id, self.now_fn(), "uploading")
             data = json.loads(row.get("data") or "{}")
             try:
                 result = self.tiktok.publish(row.get("video_path") or "", tiktok_caption(data, self.tiktok_cfg),
@@ -831,6 +833,10 @@ class ApprovalBot:
         for row in queue.recover_interrupted(self.db_path, self.now_fn()):
             log.warning("טיוטה %d נקטעה באמצע פרסום - סומנה כנכשלה", row["id"])
             self._edit(row, *failed_message(row, "הפרסום נקטע באמצע. לבדוק בדף לפני ניסיון חוזר."))
+        for row in queue.recover_tiktok(self.db_path, self.now_fn()):
+            log.warning("TikTok לטיוטה %d נקטע באמצע ההעלאה", row["id"])
+            self._notify(f"⚠️ <b>TikTok נקטע באמצע ההעלאה</b> · {_head(row)}\n"
+                         "הבוט הופעל מחדש. לבדוק באפליקציה של TikTok אם הסרטון עלה. לא נשלח שוב אוטומטית.")
 
     def tick(self) -> None:
         """סבב אחד של הלולאה (גם לסימולציה בבדיקות)."""

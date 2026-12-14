@@ -61,7 +61,8 @@ CREATE TABLE IF NOT EXISTS drafts (
     reminder_message_id INTEGER,
     tt_publish_id TEXT,
     tt_status TEXT,          -- published / processing / manual_sent / failed / awaiting / skipped
-                             -- uploading = התהליך נעצר באמצע ההעלאה: לא מנסים שוב לבד
+                             -- uploading = באמצע העלאה. אם התהליך נעצר: interrupted בעלייה
+                             -- הבאה (עם הודעה), ולא מנסים שוב לבד
     tt_post_id TEXT,
     tt_error TEXT,
     tt_at TEXT,
@@ -401,6 +402,17 @@ def set_tiktok(db_path: Path, draft_id: int, now: datetime, status: str, publish
         conn.execute("UPDATE drafts SET tt_status = ?, tt_publish_id = ?, tt_post_id = ?, tt_error = ?,"
                      " tt_at = ? WHERE id = ?",
                      (status, publish_id or None, post_id or None, error[:1000] or None, stamp(now), draft_id))
+
+
+def recover_tiktok(db_path: Path, now: datetime) -> list[dict]:
+    """בעליית הבוט: העלאה ל-TikTok שנקטעה (uploading) -> interrupted. מחזיר אותן להודעה.
+    לא מעלים שוב לבד: ייתכן שהסרטון כבר עלה."""
+    with _connect(db_path) as conn:
+        rows = [dict(r) for r in conn.execute("SELECT * FROM drafts WHERE tt_status = 'uploading'")]
+    for row in rows:
+        set_tiktok(db_path, row["id"], now, "interrupted", row.get("tt_publish_id") or "",
+                   error="ההעלאה נקטעה באמצע (הבוט הופעל מחדש)")
+    return rows
 
 
 def retry_missing(db_path: Path, draft_id: int, now: datetime) -> bool:
