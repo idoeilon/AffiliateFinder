@@ -210,6 +210,9 @@ class ApprovalBot:
         # TikTok: TikTokPublisher (direct post) או ManualTikTok (טלגרם). None = כבוי
         self.tiktok = tiktok
         self.tiktok_cfg = tiktok_cfg or {}
+        # ערוץ הטלגרם / העתקה לוואטסאפ (src/publish/channel.py): הגדרות, ושולח לערוץ (או None)
+        self.channel_cfg: dict = {}
+        self.channel_sender = None
         self._warned_no_publisher = False
         # שליטה מטלגרם (src/delivery/control.py). None = רק /pause /resume /status
         self.control = None
@@ -567,7 +570,7 @@ class ApprovalBot:
         if "facebook" in platforms and not row.get("fb_video_id"):
             try:
                 fb = self.publisher.publish_facebook(video, data.get("facebook_post", ""),
-                                                     data.get("facebook_first_comment", ""))
+                                                     self._first_comment(data))
                 queue.save_platform(self.db_path, row["id"], self.now_fn(), fb=fb)
                 log.info("טיוטה %d (%s) פורסמה בפייסבוק: %s", row["id"], row["product_id"], fb.get("url"))
             except Exception as exc:
@@ -576,7 +579,8 @@ class ApprovalBot:
         if "instagram" in platforms and not row.get("ig_media_id"):
             from src.content.writer import instagram_reel_caption
             try:
-                ig = self.publisher.publish_instagram(video, instagram_reel_caption(data))
+                ig = self.publisher.publish_instagram(
+                    video, instagram_reel_caption(data, self.channel_cfg.get("url", "")))
                 queue.save_platform(self.db_path, row["id"], self.now_fn(), ig=ig)
                 log.info("טיוטה %d (%s) פורסמה באינסטגרם: %s", row["id"], row["product_id"], ig.get("url"))
             except Exception as exc:
@@ -595,6 +599,10 @@ class ApprovalBot:
         self._edit(row, *published_message(updated, fb or {}, now, platforms))
         self._notify(links_message(row, fb or {}, ig, ig_error, fb_error))
         self.publish_tiktok(updated, data)
+        if fb or ig:
+            from src.publish.channel import share_after_publish
+            share_after_publish(updated, data, self.channel_cfg, self.db_path, self._notify,
+                                self.channel_sender, self.sender, now)
         if (fb or ig) and self.after_publish:
             try:
                 self.after_publish()
@@ -602,6 +610,11 @@ class ApprovalBot:
                 log.error("העדכון שאחרי הפרסום נכשל: %s", exc)
                 from src.core.events import record_event
                 record_event(self.db_path, "דף ביו", str(exc), at=now)
+
+    def _first_comment(self, data: dict) -> str:
+        """התגובה הראשונה בפייסבוק, עם שורת ערוץ הטלגרם אחרי לינק המוצר (אם מוגדר)."""
+        from src.publish.channel import facebook_comment
+        return facebook_comment(data.get("facebook_first_comment", ""), self.channel_cfg.get("url", ""))
 
     def publish_tiktok(self, row: dict, data: dict) -> str:
         """אחרי פרסום ב-Meta: TikTok (אוטומטי או ידני), פעם אחת לכל טיוטה. כשל לא משפיע על Meta.
@@ -713,7 +726,7 @@ class ApprovalBot:
         try:
             comment = self.publisher.first_comment(
                 {"video_id": row["fb_video_id"], "post_id": row.get("fb_post_id") or ""},
-                data.get("facebook_first_comment", ""))
+                self._first_comment(data))
         except Exception as exc:
             return f"התגובה נכשלה שוב: {str(exc)[:150]}"
         queue.set_comment(self.db_path, row["id"], self.now_fn(), comment["comment_id"], comment["url"])
