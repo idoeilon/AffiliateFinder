@@ -227,7 +227,8 @@ def video_bonus(products: list[Product], cfg: dict, db_path: Path, output_dir: P
 
 
 def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetime, avatar=None,
-                  rcfg: dict | None = None, db_path: Path | None = None, alert=None) -> None:
+                  rcfg: dict | None = None, db_path: Path | None = None, alert=None,
+                  client=None) -> None:
     """מרנדר ריל לכל טיוטה. כשל ברינדור לא מפיל את התוכן: הטיוטה נשלחת בלי סרטון.
 
     avatar = FalAvatar (פתיחה עם נועה) או None. rcfg = הגדרות הרינדור (src/content/render.py):
@@ -245,15 +246,16 @@ def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetim
         log.info("אין שירים ב-%s - הריל ייצא בלי אודיו", cfg.get("music_dir"))
     for i, draft in enumerate(drafts):
         render_one(draft, cfg, output_dir, now, avatar, tracks[i] if tracks else None,
-                   float(((now.toordinal() + i) * 7) % 20), rcfg, db_path, alert)
+                   float(((now.toordinal() + i) * 7) % 20), rcfg, db_path, alert, client=client)
 
 
 def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=None, track=None,
                offset: float = 0.0, rcfg: dict | None = None, db_path: Path | None = None,
-               alert=None) -> str:
-    """ריל לטיוטה אחת, עם מדידת זמנים. מחזיר את הנתיב ("" בכשל).
+               alert=None, client=None) -> str:
+    """ריל לטיוטה אחת, עם מדידת זמנים ובדיקה ויזואלית. מחזיר את הנתיב ("" בכשל).
 
-    offset = מאיזו שנייה בשיר (כל ריל מתחיל מנקודה אחרת בקטע של 45 שניות)."""
+    offset = מאיזו שנייה בשיר (כל ריל מתחיל מנקודה אחרת בקטע של 45 שניות).
+    client = לקוח Claude לבדיקת ה-vision (None = נבנה מהמפתח, אם יש)."""
     import time
 
     from src.content.render import RENDER_DEFAULTS, check_render, record_timings
@@ -273,12 +275,14 @@ def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=
             intro = intro_for(draft, avatar, words, voice, output_dir / "content" / "avatar")
             if avatar and voice:
                 timings["avatar"] = round(time.monotonic() - started, 1)
+        kwargs = dict(preset=rcfg["preset"], threads=int(rcfg["threads"]),
+                      music=track, music_offset=offset, voice=voice,
+                      voice_seconds=draft.voice_seconds, words=words,
+                      captions=bool(cfg.get("word_captions", True)), **video, **intro)
+        manifest: dict = {}
         draft.video_path = str(render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"],
-                                           preset=rcfg["preset"], threads=int(rcfg["threads"]),
-                                           music=track, music_offset=offset, voice=voice,
-                                           voice_seconds=draft.voice_seconds, words=words,
-                                           captions=bool(cfg.get("word_captions", True)),
-                                           timings=timings, **video, **intro))
+                                           timings=timings, manifest=manifest, **kwargs))
+        visual_qa(draft, out, manifest, kwargs, cfg, output_dir, client)
         draft.music_track = track.name if track else ""
         if track:
             log.info("ריל %s: מוזיקה %s מ-%gs", draft.product.id, track.name, offset)
@@ -288,6 +292,53 @@ def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=
         log.warning("רינדור הריל נכשל ל-%s: %s", draft.product.id, exc)
     check_render(timings, error, draft.product.id, rcfg, alert, db_path, now)
     return draft.video_path if not error else ""
+
+
+def visual_qa(draft: Draft, out: Path, manifest: dict, kwargs: dict, cfg: dict, output_dir: Path,
+              client=None) -> None:
+    """בדיקה ויזואלית (src/content/reel_qa.py): אוטומטית, רינדור חוזר אחד עם תיקון פריסה,
+    ואז Claude vision. התוצאה ב-draft.visual_qa (ומשם להודעה בטלגרם). כשל בבדיקה לא מפיל."""
+    from src.content import reel_qa
+    from src.content.video import find_tool, render_reel
+    qcfg = reel_qa.qa_settings(cfg)
+    if not qcfg["enabled"]:
+        return
+    ffmpeg = find_tool(cfg["ffmpeg"])
+    workdir = output_dir / "content" / "qa" / out.stem
+    retried = False
+    try:
+        result = reel_qa.check(out, manifest, qcfg, workdir, ffmpeg)
+        if not result.ok and qcfg["retry"]:
+            layout = reel_qa.layout_fix(result.issues, manifest, result.faces)
+            log.warning("בדיקה ויזואלית נכשלה ל-%s (%s) - רינדור מחדש עם %s", draft.product.id,
+                        "; ".join(i.text for i in result.issues[:3]), layout)
+            manifest = {}
+            render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"], layout=layout,
+                        manifest=manifest, **kwargs)
+            retried = True
+            result = reel_qa.check(out, manifest, qcfg, workdir, ffmpeg)
+        vision_ran = False
+        if result.ok and qcfg["vision"]:
+            vision_ran = True
+            result.vision = reel_qa.vision_check(client or _qa_client(), result.frames, qcfg, draft.voiceover)
+        draft.visual_qa = reel_qa.summary(result, retried, vision_ran)
+    except Exception as exc:
+        log.warning("הבדיקה הוויזואלית לא רצה ל-%s: %s", draft.product.id, str(exc)[:200])
+        draft.visual_qa = {"ok": False, "reasons": [f"הבדיקה לא רצה: {str(exc)[:120]}"],
+                           "retried": retried, "vision": "skipped"}
+    log.info("בדיקה ויזואלית %s: %s", draft.product.id, reel_qa.qa_line(draft.visual_qa))
+
+
+def _qa_client():
+    """לקוח Claude לבדיקת ה-vision מהמפתח של התוכן (None = בלי vision)."""
+    from src.core.settings import get_content_credentials
+    key = get_content_credentials().get("anthropic_api_key", "")
+    if not key:
+        return None
+    try:
+        return make_client(key)
+    except Exception:
+        return None
 
 
 def _build_voice(config: dict, credentials: dict, profile: str):
@@ -575,7 +626,7 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
             from src.avatar.fal import build_avatar
             avatar = build_avatar(config, credentials, output_dir / "content" / "avatar", load_ha_options())
             render_videos(drafts, cfg, output_dir, now, avatar, rcfg, db_path,
-                          sender.send_text if send else None)
+                          sender.send_text if send else None, client=client)
 
     if drafts:
         path = save_drafts(drafts, output_dir, now, rate, rate_source)

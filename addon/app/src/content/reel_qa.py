@@ -1,0 +1,292 @@
+"""בדיקה ויזואלית (QA) לכל ריל, אחרי הרינדור ולפני השליחה לאישור.
+
+א. אוטומטית: פריים כל 0.5 שניות (ffmpeg). לכל רגע נבדקות שכבות הטקסט שהרינדור הציג
+   (manifest של render_reel: סוג, זמנים ומלבן מדויק מה-PNG) מול הפנים בפריים:
+   - טקסט שחופף לפנים (פני נועה מה-YAML של קליפ התגובה; ועם OpenCV גם זיהוי YuNet בכל פריים)
+   - יותר משכבת טקסט אחת באותו רגע
+   - טקסט מחוץ ל-safe zone, כולל אזור הכפתורים בצד ימין ותחתית המסך של Reels
+   - טקסט חתוך (נוגע בקצה הפריים)
+ב. Claude vision (מודל זול): 6 פריימים מייצגים וצ'קליסט - קריאוּת, טקסט על פנים, עומס,
+   התאמה בין הטקסט לתמונה. מחזיר pass/fail וסיבות.
+
+כשל באוטומטי -> רינדור מחדש אחד עם תיקון פריסה (layout_fix); אם עדיין נכשל - הטיוטה
+מגיעה לאישור עם ⚠️ והסיבה. התוצאה נשמרת בטיוטה (visual_qa) ומוצגת בהודעה בטלגרם.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from src.content import faces as face_mod
+from src.content.video import H, SAFE_BOTTOM, SAFE_TOP, SAFE_X, W
+
+log = logging.getLogger(__name__)
+
+QA_DEFAULTS = {
+    "enabled": True,
+    "interval": 0.5,                  # פריים כל חצי שנייה
+    "retry": True,                    # רינדור מחדש אחד עם תיקון פריסה
+    "vision": True,                   # בדיקת Claude vision
+    "vision_model": "claude-haiku-5-5",
+    "vision_frames": 6,
+    "vision_effort": "low",
+}
+
+SAFE_ZONE = (SAFE_X, SAFE_TOP, W - SAFE_X, SAFE_BOTTOM)
+# אזורים שהממשק של Reels מכסה (מעבר ל-safe zone הכללי)
+REELS_BUTTONS = (round(W * 0.86), round(H * 0.45), W, round(H * 0.92))   # לייק / תגובה / שיתוף
+REELS_BOTTOM = (0, round(H * 0.80), W, H)                                # שם, כיתוב, מוזיקה
+EDGE = 2            # טקסט במרחק כזה מקצה הפריים = חתוך
+FRAME_SCALE = 2     # הפריימים נשלפים ב-540x960 (חצי), המלבנים בפיקסלים של 1080x1920
+
+KIND_NAMES = {"caption": "כתוביות", "price": "כרטיס המחיר", "hook": "hook", "text": "טקסט"}
+
+
+@dataclass
+class Issue:
+    kind: str           # face / layers / safe_zone / cut
+    time: float
+    text: str
+
+
+@dataclass
+class QAResult:
+    ok: bool
+    issues: list[Issue] = field(default_factory=list)
+    frames: list[tuple[float, Path]] = field(default_factory=list)
+    faces: dict = field(default_factory=dict)       # זמן -> מלבני פנים שזוהו בפריים
+    vision: dict = field(default_factory=dict)      # {"pass": bool, "reasons": [...]}
+
+    def reasons(self) -> list[str]:
+        out = [i.text for i in self.issues]
+        if self.vision and not self.vision.get("pass", True):
+            out += [f"Claude: {r}" for r in self.vision.get("reasons") or []] or ["Claude: נכשל"]
+        return out
+
+
+def qa_settings(content_cfg: dict) -> dict:
+    return {**QA_DEFAULTS, **((content_cfg or {}).get("visual_qa") or {})}
+
+
+# ---------- פריימים ופנים ----------
+
+def sample_frames(video: Path, folder: Path, interval: float = 0.5, ffmpeg: str = "ffmpeg") -> list[tuple[float, Path]]:
+    """פריים כל interval שניות (חצי רזולוציה). מחזיר (זמן, קובץ)."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.glob("qa_*.jpg"):
+        old.unlink()
+    result = subprocess.run([ffmpeg, "-y", "-v", "error", "-i", str(video),
+                             "-vf", f"fps=1/{interval:g},scale={W // FRAME_SCALE}:{H // FRAME_SCALE}",
+                             "-q:v", "4", str(folder / "qa_%04d.jpg")], capture_output=True, timeout=300)
+    if result.returncode != 0:
+        raise RuntimeError(result.stderr.decode("utf-8", "replace")[-300:])
+    return [(round(i * interval, 3), path) for i, path in enumerate(sorted(folder.glob("qa_*.jpg")))]
+
+
+def detect_faces(frames: list[tuple[float, Path]]) -> dict[float, list]:
+    """פנים בכל פריים (OpenCV YuNet), בפיקסלים של 1080x1920. בלי OpenCV - מילון ריק."""
+    if not face_mod.available():
+        return {}
+    found = {}
+    for t, path in frames:
+        boxes = [tuple(v * FRAME_SCALE for v in box) for box in face_mod.detect(path)]
+        if boxes:
+            found[t] = boxes
+    return found
+
+
+def faces_at(manifest: dict, t: float, detected: dict | None = None) -> list:
+    boxes = []
+    intro = manifest.get("intro")
+    if intro and intro[0] <= t < intro[1]:
+        boxes += [tuple(b) for b in manifest.get("intro_faces") or []]
+    if detected:
+        boxes += list(detected.get(t) or [])
+    return boxes
+
+
+# ---------- בדיקה אוטומטית ----------
+
+def _inside(box, zone) -> bool:
+    return box[0] >= zone[0] and box[1] >= zone[1] and box[2] <= zone[2] and box[3] <= zone[3]
+
+
+def layer_issues(layer: dict, t: float, face_boxes: list) -> list[Issue]:
+    box = tuple(layer["box"])
+    name = KIND_NAMES.get(layer["kind"], layer["kind"])
+    issues = []
+    if any(face_mod.overlap(box, f) > 0 for f in face_boxes):
+        issues.append(Issue("face", t, f"{name} על הפנים ({t:.1f}s)"))
+    if box[0] <= EDGE or box[1] <= EDGE or box[2] >= W - EDGE or box[3] >= H - EDGE:
+        issues.append(Issue("cut", t, f"{name} חתוך בקצה המסך ({t:.1f}s)"))
+    elif not _inside(box, SAFE_ZONE):
+        if face_mod.overlap(box, REELS_BUTTONS):
+            where = "באזור הכפתורים של Reels"
+        elif face_mod.overlap(box, REELS_BOTTOM):
+            where = "בתחתית המסך של Reels"
+        else:
+            where = "מחוץ ל-safe zone"
+        issues.append(Issue("safe_zone", t, f"{name} {where} ({t:.1f}s)"))
+    return issues
+
+
+def auto_check(manifest: dict, detected: dict | None = None, interval: float = 0.5) -> list[Issue]:
+    """בודקת כל interval שניות את שכבות הטקסט מול הפנים וה-safe zone. בעיה מכל סוג - פעם אחת."""
+    duration = float(manifest.get("duration") or 0)
+    layers = manifest.get("layers") or []
+    issues: list[Issue] = []
+    seen: set[tuple[str, str]] = set()
+    steps = int(duration / interval) + 1 if duration > 0 else 0
+    for k in range(steps):
+        t = round(k * interval, 3)
+        active = [layer for layer in layers if layer["start"] <= t < layer["end"]]
+        found = []
+        if len(active) > 1:
+            names = " + ".join(KIND_NAMES.get(a["kind"], a["kind"]) for a in active)
+            found.append(Issue("layers", t, f"שתי שכבות טקסט במקביל: {names} ({t:.1f}s)"))
+        face_boxes = faces_at(manifest, t, detected)
+        for layer in active:
+            found += layer_issues(layer, t, face_boxes)
+        for issue in found:
+            key = (issue.kind, issue.text.split(" (")[0])
+            if key not in seen:
+                seen.add(key)
+                issues.append(issue)
+    return issues
+
+
+def check(video: Path, manifest: dict, cfg: dict, workdir: Path, ffmpeg: str = "ffmpeg") -> QAResult:
+    """הבדיקה האוטומטית לריל מרונדר."""
+    interval = float(cfg.get("interval") or 0.5)
+    frames = sample_frames(video, workdir, interval, ffmpeg)
+    detected = detect_faces(frames)
+    issues = auto_check(manifest, detected, interval)
+    return QAResult(ok=not issues, issues=issues, frames=frames, faces=detected)
+
+
+def layout_fix(issues: list[Issue], manifest: dict, detected: dict | None = None) -> dict:
+    """פריסה מתוקנת לרינדור החוזר, לפי סוגי הבעיות."""
+    from src.content.captions import CAPTION_BAND
+    kinds = {i.kind for i in issues}
+    layout = dict(manifest.get("layout") or {})
+    if "layers" in kinds:
+        layout["drop_text"] = True
+    if kinds & {"safe_zone", "cut"}:
+        layout["caption_scale"] = round(float(layout.get("caption_scale") or 1.0) * 0.8, 2)
+    if "face" in kinds:
+        all_faces = [tuple(b) for b in manifest.get("intro_faces") or []]
+        for boxes in (detected or {}).values():
+            all_faces += list(boxes)
+        bands = {"bottom": (0, SAFE_BOTTOM - CAPTION_BAND, W, SAFE_BOTTOM),
+                 "top": (0, SAFE_TOP, W, SAFE_TOP + CAPTION_BAND)}
+        free = [name for name, band in bands.items()
+                if not any(face_mod.overlap(band, f) for f in all_faces)]
+        if free:
+            layout["caption_position"] = free[0]
+        else:
+            layout["drop_text"] = True     # אין מקום בלי פנים: בלי טקסט בכלל עדיף על טקסט על פנים
+    return layout
+
+
+# ---------- Claude vision ----------
+
+VISION_SYSTEM = (
+    "אתה בודק QA ויזואלי של ריל אנכי (Reels) לפני פרסום. תקבל פריימים מייצגים ואת טקסט הקריינות.\n"
+    "צ'קליסט:\n"
+    "1. קריאוּת: הטקסט על המסך קריא (גודל, ניגודיות, לא חתוך)\n"
+    "2. טקסט על פנים: שום טקסט לא מכסה פנים של אדם\n"
+    "3. עומס: לכל היותר שכבת טקסט אחת בכל פריים, המסך לא עמוס\n"
+    "4. התאמה: הטקסט מתאים למה שרואים בתמונה (אותו מוצר, לא סותר)\n"
+    "לכל סעיף תשובת כן/לא. problems = רק בעיות אמיתיות וברורות שצופה היה שם לב אליהן, בעברית,\n"
+    "קצרות, עם מספר הפריים. בלי בעיות - רשימה ריקה. פריים בלי טקסט הוא תקין.\n"
+    "סימן השקל ₪ ליד המחיר הוא חלק מהעיצוב."
+)
+
+CHECKLIST = {   # שדה -> הערך התקין
+    "readable": True,          # הטקסט קריא
+    "text_on_face": False,     # טקסט מכסה פנים
+    "cluttered": False,        # עומס / יותר משכבת טקסט אחת
+    "text_matches_image": True,
+}
+CHECK_NAMES = {"readable": "טקסט לא קריא", "text_on_face": "טקסט על פנים", "cluttered": "עומס טקסט",
+               "text_matches_image": "הטקסט לא מתאים לתמונה"}
+
+VISION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        **{name: {"type": "boolean"} for name in CHECKLIST},
+        "problems": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": [*CHECKLIST, "problems"],
+    "additionalProperties": False,
+}
+
+
+def pick_frames(frames: list[tuple[float, Path]], count: int = 6) -> list[tuple[float, Path]]:
+    """count פריימים במרווחים שווים, כולל הראשון (הפתיחה) והאחרון (כרטיס המחיר)."""
+    if len(frames) <= count:
+        return list(frames)
+    step = (len(frames) - 1) / (count - 1)
+    return [frames[round(i * step)] for i in range(count)]
+
+
+def vision_check(client, frames: list[tuple[float, Path]], cfg: dict, voiceover: str = "") -> dict:
+    """{"pass": bool, "reasons": [...]} מ-Claude. כשל בקריאה = {} (לא ידוע, לא חוסם)."""
+    from src.content.writer import _create
+    chosen = pick_frames(frames, int(cfg.get("vision_frames") or 6))
+    if not client or not chosen:
+        return {}
+    content: list[dict] = []
+    for n, (t, path) in enumerate(chosen, start=1):
+        content.append({"type": "text", "text": f"פריים {n} ({t:.1f}s):"})
+        content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                    "data": base64.b64encode(path.read_bytes()).decode()}})
+    content.append({"type": "text", "text": f"טקסט הקריינות: {voiceover[:600]}\nבדוק לפי הצ'קליסט."})
+    try:
+        response = _create(client, model=cfg["vision_model"], max_tokens=2000, system=VISION_SYSTEM,
+                           messages=[{"role": "user", "content": content}],
+                           output_config={"effort": cfg.get("vision_effort", "low"),
+                                          "format": {"type": "json_schema", "schema": VISION_SCHEMA}})
+        if response.stop_reason in ("refusal", "max_tokens"):
+            raise ValueError(response.stop_reason)
+        text = next((b.text for b in response.content if b.type == "text"), "")
+        data = json.loads(text)
+        return vision_verdict(data)
+    except Exception as exc:
+        log.warning("בדיקת Claude vision נכשלה: %s", str(exc)[:200])
+        return {}
+
+
+def vision_verdict(data: dict) -> dict:
+    """pass נגזר מסעיפי הצ'קליסט (ולא מהמודל עצמו, שעלול לסתור את הנימוקים שלו)."""
+    failed = [name for name, good in CHECKLIST.items() if bool(data.get(name, good)) != good]
+    problems = [str(p) for p in data.get("problems") or [] if str(p).strip()]
+    reasons = (problems or [CHECK_NAMES[name] for name in failed])[:5] if failed else []
+    return {"pass": not failed, "reasons": reasons}
+
+
+# ---------- הצגה ----------
+
+def summary(result: QAResult | None, retried: bool = False, vision_ran: bool = False) -> dict:
+    """מה שנשמר בטיוטה (visual_qa) ומוצג בטלגרם."""
+    if result is None:
+        return {}
+    reasons = result.reasons()
+    return {"ok": not reasons, "reasons": reasons[:5], "retried": retried,
+            "vision": ("pass" if result.vision.get("pass") else "fail") if result.vision
+            else ("error" if vision_ran else "skipped")}
+
+
+def qa_line(visual_qa: dict | None) -> str:
+    """"🎞️ בדיקה ויזואלית: ✅" או "🎞️ בדיקה ויזואלית: ⚠️ <סיבה>" (ריק אם לא נבדק)."""
+    if not visual_qa:
+        return ""
+    if visual_qa.get("ok"):
+        return "🎞️ בדיקה ויזואלית: ✅"
+    reasons = visual_qa.get("reasons") or ["נכשלה"]
+    return "🎞️ בדיקה ויזואלית: ⚠️ " + "; ".join(reasons[:3])

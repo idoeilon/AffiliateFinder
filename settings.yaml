@@ -67,6 +67,16 @@ content:
     enabled: true
     clip: assets/avatar/reactions/wait.yaml
     crossfade: 0.3
+  # בדיקה ויזואלית לכל ריל לפני השליחה לאישור (src/content/reel_qa.py): פריים כל interval שניות,
+  # טקסט על פנים / שתי שכבות טקסט / מחוץ ל-safe zone / חתוך -> רינדור חוזר אחד עם תיקון פריסה.
+  # ואז Claude vision (מודל זול) על 6 פריימים. התוצאה בהודעת הטיוטה: "🎞️ בדיקה ויזואלית".
+  visual_qa:
+    enabled: true
+    interval: 0.5
+    retry: true
+    vision: true
+    vision_model: claude-haiku-5-5
+    vision_frames: 6
   # קריינות: איזה פרופיל קול מ-voice.profiles משמש את החשבון הזה
   voice_profile: noa_he
   # ביצועי רינדור על ה-Pi: זמן כל שלב נכתב ללוג ומוצג ב-/status.

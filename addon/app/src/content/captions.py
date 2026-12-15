@@ -105,11 +105,15 @@ def layout(texts: list[str], font) -> list[tuple[int, str, float]]:
     return placed
 
 
-def render_caption(chunk: Chunk, active: int | None, font_path: Path, out: Path) -> Path:
-    """PNG שקוף בגודל המסך: הקטע בפס הכתוביות, המילה ה-active בצהוב (None = בלי הדגשה)."""
+def render_caption(chunk: Chunk, active: int | None, font_path: Path, out: Path,
+                   bottom: int = SAFE_BOTTOM, scale: float = 1.0) -> Path:
+    """PNG שקוף בגודל המסך: הקטע בפס הכתוביות, המילה ה-active בצהוב (None = בלי הדגשה).
+
+    bottom = תחתית הקופסה (ברירת מחדל: תחתית ה-safe zone, מתחת לסנטר של נועה בפתיחה).
+    scale = הקטנת הפונט (תיקון פריסה אחרי בדיקה ויזואלית שנכשלה)."""
     from PIL import Image, ImageDraw
     texts = [w.text for w in chunk.words]
-    size = CAPTION_SIZE
+    size = max(CAPTION_MIN_SIZE, round(CAPTION_SIZE * scale))
     while True:
         font = _font(font_path, size, "Black")
         placed = layout(texts, font)
@@ -119,7 +123,7 @@ def render_caption(chunk: Chunk, active: int | None, font_path: Path, out: Path)
         size -= 4
     ascent, descent = font.getmetrics()
     box_w, box_h = int(width) + 2 * PAD_X, ascent + descent + 2 * PAD_Y
-    left, bottom = (W - box_w) // 2, SAFE_BOTTOM
+    left = (W - box_w) // 2
     top = bottom - box_h
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
@@ -154,9 +158,19 @@ def caption_timeline(chunks: list[Chunk], total: float) -> list[tuple[int | None
     return entries
 
 
+def caption_box_height(font_path: Path, scale: float = 1.0) -> int:
+    """גובה קופסת כתובית (לחישוב מיקום שלא נכנס לפנים)."""
+    ascent, descent = _font(font_path, max(CAPTION_MIN_SIZE, round(CAPTION_SIZE * scale)), "Black").getmetrics()
+    return ascent + descent + 2 * PAD_Y
+
+
 def build_captions(words: list[Word], font_path: Path, folder: Path, total: float,
-                   offset: float = 0.0) -> Path | None:
-    """יוצר את תמונות הכתוביות ורשימת ffconcat. offset = שניות לפני תחילת הקול (פתיחה)."""
+                   offset: float = 0.0, until: float | None = None, bottom: int = SAFE_BOTTOM,
+                   scale: float = 1.0, entries_out: list | None = None) -> Path | None:
+    """יוצר את תמונות הכתוביות ורשימת ffconcat. offset = שניות לפני תחילת הקול (פתיחה).
+
+    until = מכאן ועד total בלי כתוביות (כרטיס המחיר: שכבת טקסט אחת בכל רגע).
+    entries_out = מתמלא ב-(התחלה, סוף, תמונה) לכל כתובית, לבדיקה הוויזואלית."""
     words = [w for w in words if w.text.strip()]
     if not words or total <= 0:
         return None
@@ -169,15 +183,21 @@ def build_captions(words: list[Word], font_path: Path, folder: Path, total: floa
     last = blank
     if offset > 0:
         lines += [f"file '{blank.as_posix()}'", f"duration {offset:.3f}"]
-    for c, w, start, end in caption_timeline(chunks, total - offset):
+    shown_until = min(total, until) if until is not None else total
+    for c, w, start, end in caption_timeline(chunks, max(0.0, shown_until - offset)):
         if c is None:
             path = blank
         else:
             path = folder / f"cap_{c}_{w}.png"
             if not path.exists():
-                render_caption(chunks[c], w, font_path, path)
+                render_caption(chunks[c], w, font_path, path, bottom, scale)
+            if entries_out is not None:
+                entries_out.append((start + offset, end + offset, path))
         lines += [f"file '{path.as_posix()}'", f"duration {end - start:.3f}"]
         last = path
+    if shown_until < total:   # אחרי until: ריק עד הסוף (ולא חזרה על הכתובית האחרונה)
+        lines += [f"file '{blank.as_posix()}'", f"duration {total - shown_until:.3f}"]
+        last = blank
     lines.append(f"file '{last.as_posix()}'")  # ffconcat: הקובץ האחרון בלי duration נדרש פעמיים
     listing = folder / "captions.txt"
     listing.write_text("\n".join(lines) + "\n", encoding="utf-8")

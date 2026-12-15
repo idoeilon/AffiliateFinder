@@ -12,6 +12,9 @@
   בפס בתחתית ה-safe zone, והחיתוכים בין הסצנות נופלים בהפסקות של הקריינות.
 - תמונות: zoom עדין + pan איטי לצד (כיוון מתחלף בין סצנות).
 - פתיחה עם נועה (אופציונלי, src/avatar): קליפ talking-head בתחילת הריל, crossfade לסצנות.
+- שכבת טקסט אחת בכל רגע: עם כתוביות אין קופסאות טקסט בסצנות (גם לא hook על הפתיחה - הוא כיסה
+  את הפנים של נועה), והכתוביות נעצרות כשכרטיס המחיר עולה. הכתוביות בפס התחתון, מתחת לסנטר
+  (מיקום הפנים מה-YAML של קליפ התגובה). manifest = מה הוצג, איפה ומתי (לבדיקה הוויזואלית).
 """
 
 from __future__ import annotations
@@ -378,6 +381,13 @@ def scene_durations(scenes: list[dict], voice_seconds: float = 0.0) -> list[int]
     return durations
 
 
+def alpha_box(path: Path) -> tuple[int, int, int, int] | None:
+    """המלבן של החלק הלא-שקוף ב-PNG (x0, y0, x1, y1), או None לתמונה ריקה."""
+    from PIL import Image
+    with Image.open(path) as img:
+        return img.getchannel("A").getbbox() if img.mode == "RGBA" else img.getbbox()
+
+
 def final_video_graph(captions_input: int | None, intro_input: int | None = None,
                       hook_input: int | None = None, intro_seconds: float = 0.0,
                       crossfade: float = 0.4) -> str:
@@ -494,7 +504,9 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
                 captions: bool = True, intro: Path | None = None, intro_seconds: float = 0.0,
                 crossfade: float = 0.4, threads: int = 0, timings: dict | None = None,
                 voice_offset: float = 0.0, video_ranges: list | None = None,
-                video_file: Path | None = None, use_video: bool = True) -> Path:
+                video_file: Path | None = None, use_video: bool = True,
+                intro_faces: list | None = None, layout: dict | None = None,
+                manifest: dict | None = None) -> Path:
     """מרנדר את הריל של טיוטה אחת. זורק VideoError אם אין ffmpeg או שהרינדור נכשל.
 
     music = קובץ שיר לרקע (או None); music_offset = מאיזו שנייה בשיר להתחיל.
@@ -508,7 +520,13 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
     video_ranges = הקטעים השמישים בסרטון המוכר (בדיקת הווידאו) = תבנית "וידאו קודם":
     כל הסצנות מהסרטון (בקצב הקריינות, בלי טקסט על המסך - הכתוביות מספרות), וכרטיס מחיר
     בסוף (עד CARD_MAX שניות). video_file = הסרטון כבר הורד; use_video=False = רק תמונות.
+    intro_faces = מלבני הפנים של נועה בפתיחה (x0, y0, x1, y1 בפיקסלים של 1080x1920).
+    layout = תיקון פריסה אחרי בדיקה ויזואלית שנכשלה: caption_position ("bottom" / "top"),
+    caption_scale (הקטנה), drop_text (בלי טקסט בסצנות, גם בלי כתוביות).
+    manifest = מתמלא בשכבות הטקסט (סוג, זמנים, מלבן), הפנים ואורך הריל - לבדיקה הוויזואלית.
     """
+    layout = dict(layout or {})
+    manifest = manifest if manifest is not None else {}
     timings = timings if timings is not None else {}
     encode = ["-threads", str(int(threads))] if int(threads or 0) > 0 else []
     ffmpeg_bin = find_tool(ffmpeg)
@@ -547,15 +565,26 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
             fill = bool(vw and vh and vw / vh <= 0.8)   # סרטון אנכי ממלא את המסך
         from src.content.captions import CAPTION_BAND, build_captions
         band = CAPTION_BAND if words and captions else 0
+        # שכבת טקסט אחת: עם כתוביות אין קופסאות טקסט בסצנות (רק כרטיס המחיר בסוף)
+        single_layer = bool(band) or bool(layout.get("drop_text"))
+        layers: list[dict] = []
+        starts = [sum(durations[:i]) for i in range(len(durations))]
 
         for i, (scene, key, duration) in enumerate(zip(scenes, chosen, durations)):
             last = i == len(scenes) - 1
             # "וידאו קודם": hook אחד (בסצנה הראשונה) וכרטיס המחיר; באמצע רק הכתוביות
             text = scene.get("on_screen_text", "") if not video_first or i == 0 or last else ""
+            if single_layer and not (last and len(scenes) == 1):
+                text = ""
             overlay = render_overlay(text, font_path,
                                      folder / f"text_{i}.png",
                                      price=f"₪{draft.price_ils}" if last else None,
                                      hook=i == 0, caption_band=band)
+            box = alpha_box(overlay)
+            if box:
+                layers.append({"kind": "price" if last else ("hook" if i == 0 else "text"),
+                               "start": round(starts[i], 3), "end": round(starts[i] + duration, 3),
+                               "box": list(box)})
             source = media[key]
             pad = False
             if video_first and key == "video" and not last:
@@ -594,9 +623,31 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
             # קלט 1 = מוזיקה (או שקט, כדי שהקול יישאר קלט 2); קלט 3 = כתוביות (אם יש)
             music_input = (["-i", str(music)] if music
                            else ["-f", "lavfi", "-t", "1", "-i", "anullsrc=r=44100:cl=stereo"])
-            listing_caps = (build_captions(words, font_path, folder / "captions", total, offset_voice)
-                            if band else None)
             use_intro = bool(intro and Path(intro).exists() and intro_seconds > crossfade)
+            listing_caps = None
+            if band and not layout.get("drop_text"):
+                from src.content.captions import caption_box_height
+                scale = float(layout.get("caption_scale") or 1.0)
+                cap_bottom = SAFE_BOTTOM
+                if layout.get("caption_position") == "top":
+                    cap_bottom = SAFE_TOP + caption_box_height(font_path, scale)
+                if use_intro and intro_faces:
+                    chin = max(int(f[3]) for f in intro_faces)
+                    if cap_bottom - caption_box_height(font_path, scale) < chin:
+                        log.warning("הכתוביות עלולות לגעת בפנים של נועה בפתיחה (סנטר ב-%d)", chin)
+                entries: list = []
+                # הכתוביות נעצרות כשכרטיס המחיר עולה (שכבת טקסט אחת)
+                until = starts[-1] if len(scenes) > 1 else None
+                listing_caps = build_captions(words, font_path, folder / "captions", total, offset_voice,
+                                              until=until, bottom=cap_bottom, scale=scale,
+                                              entries_out=entries)
+                boxes: dict = {}
+                for start, end, png in entries:
+                    if png not in boxes:
+                        boxes[png] = alpha_box(png)
+                    if boxes[png]:
+                        layers.append({"kind": "caption", "start": round(start, 3), "end": round(end, 3),
+                                       "box": list(boxes[png])})
             if listing_caps or use_intro:
                 video_in, next_input = [], 3
                 caps_idx = intro_idx = hook_idx = None
@@ -604,9 +655,9 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
                     video_in += ["-f", "concat", "-safe", "0", "-i", str(listing_caps)]
                     caps_idx, next_input = next_input, next_input + 1
                 if use_intro:
-                    video_in += ["-i", str(intro), "-loop", "1", "-framerate", str(FPS),
-                                 "-t", f"{intro_seconds:.3f}", "-i", str(folder / "text_0.png")]
-                    intro_idx, hook_idx = next_input, next_input + 1
+                    # בלי קופסת hook על הפתיחה: היא כיסתה את הפנים, והכתוביות כבר מספרות את ה-hook
+                    video_in += ["-i", str(intro)]
+                    intro_idx = next_input
                 video_map = ["-map", "[v]", "-c:v", "libx264", "-preset", preset, *encode, "-crf", "22",
                              "-pix_fmt", "yuv420p", *COLOR_FLAGS]
                 graph = (voice_mix_filter(music_offset, total, bool(music), offset_voice) + ";"
@@ -614,6 +665,9 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
             else:
                 video_in, video_map = [], ["-map", "0:v", "-c:v", "copy"]
                 graph = voice_mix_filter(music_offset, total, bool(music), offset_voice)
+            if use_intro:
+                manifest["intro"] = [0.0, round(intro_seconds, 3)]
+                manifest["intro_faces"] = [list(f) for f in (intro_faces or [])]
             _run([*concat, *music_input, "-i", str(voice), *video_in,
                   "-filter_complex", graph,
                   *video_map, "-map", "[a]",
@@ -627,6 +681,10 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
                   "-t", f"{total:.3f}", "-movflags", "+faststart", str(out_path)])
         else:
             _run([*concat, "-c", "copy", "-movflags", "+faststart", str(out_path)])
+
+        manifest["layers"] = sorted(layers, key=lambda layer: layer["start"])
+        manifest["duration"] = round(float(sum(durations)), 3)
+        manifest["layout"] = layout
 
     timings["final"] = round(time.monotonic() - final_started, 1)
     timings["total"] = round(time.monotonic() - started, 1)

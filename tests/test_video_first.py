@@ -242,7 +242,10 @@ def test_build_clip_is_shorter_by_trim(tmp_path):
 def test_opening_params_for_render(tmp_path):
     cfg = reaction.reaction_settings({"reaction": {"clip": str(ROOT / "assets/avatar/reactions/wait.yaml")}})
     params = reaction.opening(words(("רגע", 0.0, 0.4), ("לפני", 0.6, 0.9)), cfg, tmp_path)
-    assert set(params) == {"intro", "intro_seconds", "crossfade", "voice_offset"}
+    assert set(params) == {"intro", "intro_seconds", "crossfade", "voice_offset", "intro_faces"}
+    # הפנים של נועה מה-YAML: מעל פס הכתוביות (הסנטר מעל ראש הכתובית)
+    (x0, y0, x1, y1), = params["intro_faces"]
+    assert 300 < y0 < y1 < 1100 and x0 < 540 < x1
     assert Path(params["intro"]).exists() and params["voice_offset"] > 0
     assert reaction.opening([], cfg, tmp_path) == {}
 

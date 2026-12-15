@@ -3,7 +3,9 @@
 הקליפ מגיע עם YAML של זמני המחוות (הרמת אצבע, הצבעה). הקריינות מיושרת אליהם:
 - הקול מוזז (voice_offset) כך שהמילה הראשונה של ה-hook נופלת על הרמת האצבע;
 - ההחזקה מתקצרת (חיתוך באמצע + dissolve) כך שההצבעה מגיעה עם המילה השנייה.
-התוצאה: פרמטרי פתיחה ל-render_reel (intro, intro_seconds, crossfade, voice_offset).
+התוצאה: פרמטרי פתיחה ל-render_reel (intro, intro_seconds, crossfade, voice_offset, intro_faces).
+מיקום הפנים בקליפ (faces ב-YAML, scripts/annotate_faces.py): הכתוביות בפתיחה לא נכנסות אליו,
+והבדיקה הוויזואלית בודקת מולו (גם ב-Pi, בלי OpenCV).
 """
 
 from __future__ import annotations
@@ -44,7 +46,18 @@ def load_reaction(path: str | Path) -> dict:
     data.setdefault("max_trim", 1.0)
     data.setdefault("dissolve", 0.12)
     data.setdefault("min_seconds", 2.0)
+    data["face_boxes"] = [tuple(int(v) for v in row[2:6])
+                          for row in ((data.get("faces") or {}).get("boxes") or []) if len(row) >= 6]
     return data
+
+
+def face_union(reaction: dict) -> list[tuple[int, int, int, int]]:
+    """מלבן אחד שמכסה את הפנים בכל הקליפ (שמרני: גם אחרי קיצור ההחזקה)."""
+    boxes = reaction.get("face_boxes") or []
+    if not boxes:
+        return []
+    return [(min(b[0] for b in boxes), min(b[1] for b in boxes),
+             max(b[2] for b in boxes), max(b[3] for b in boxes))]
 
 
 def align(words: list, reaction: dict) -> dict:
@@ -117,4 +130,4 @@ def opening(words: list, cfg: dict, workdir: Path, ffmpeg: str = "ffmpeg", root:
     log.info("פתיחת נועה: קול +%.2fs, החזקה -%.2fs, פתיחה %.2fs", timing["voice_offset"], timing["trim"],
              timing["seconds"])
     return {"intro": clip, "intro_seconds": timing["seconds"], "crossfade": float(cfg["crossfade"]),
-            "voice_offset": timing["voice_offset"]}
+            "voice_offset": timing["voice_offset"], "intro_faces": face_union(reaction)}

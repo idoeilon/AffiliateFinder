@@ -147,11 +147,14 @@ def add_draft(db_path: Path, draft, created_at: datetime) -> int:
         return int(cur.lastrowid)
 
 
-def set_video(db_path: Path, draft_id: int, video_path: str, music_track: str = "") -> None:
-    """ריל שרונדר אחרי השליחה (רינדור מראש): בעמודה ובנתוני הטיוטה."""
+def set_video(db_path: Path, draft_id: int, video_path: str, music_track: str = "",
+              visual_qa: dict | None = None) -> None:
+    """ריל שרונדר אחרי השליחה (רינדור מראש): בעמודה ובנתוני הטיוטה (כולל הבדיקה הוויזואלית)."""
     row = get_draft(db_path, draft_id) or {}
     data = json.loads(row.get("data") or "{}")
     data["video_path"] = video_path
+    if visual_qa:
+        data["visual_qa"] = visual_qa
     if music_track:
         data["music_track"] = music_track
     with _connect(db_path) as conn:
