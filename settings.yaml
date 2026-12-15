@@ -259,6 +259,17 @@ comment_links:
   max_per_hour: 30         # ובשעה
   pause_seconds: 3         # המתנה בין תשובות
 
+telegram_channel:
+  # ערוץ הטלגרם (src/publish/channel.py). options של ה-add-on גוברים; שדה ריק = לא מוסיפים כלום.
+  # url: בתגובה הראשונה בפייסבוק אחרי לינק המוצר, ושורה "📢 ערוץ טלגרם – הלינק בביו" באינסטגרם.
+  # id: לאן הבוט מפרסם (הבוט צריך להיות מנהל בערוץ).
+  # enabled (פיצ'ר telegram_channel): כל פוסט שפורסם ב-Meta נשלח גם לערוץ - וידאו, כיתוב קצר,
+  #   לינק וגילוי נאות. whatsapp_copy (פיצ'ר whatsapp_copy): הודעה מוכנה להעתקה לערוץ הוואטסאפ.
+  url: https://t.me/shoppingtime_il
+  id: "@shoppingtime_il"
+  enabled: false
+  whatsapp_copy: false
+
 finance:
   # כספים לדוח היומי: הכנסה (עמלות מ-aliexpress.affiliate.order.list), עלות ורווח,
   # להיום ומתחילת החודש. העלויות הן הערכה לפי שימוש בפועל ובמחירים שכאן (דולרים).

@@ -1,5 +1,5 @@
 name: Affiliate Finder
-version: "0.16.0"
+version: "0.17.0"
 slug: affiliate_finder
 description: איתור מוצרים נמכרים מאתרי אפיליאייט ויצירת לינקי שותפים
 arch:
@@ -59,6 +59,10 @@ options:
   bio_extras_enabled: false
   bio_site_url: ""
   bio_join_url: ""
+  telegram_channel_url: "https://t.me/shoppingtime_il"
+  telegram_channel_id: "@shoppingtime_il"
+  telegram_channel_enabled: false
+  whatsapp_copy_enabled: false
 schema:
   app_key: str
   app_secret: password
@@ -106,3 +110,7 @@ schema:
   bio_extras_enabled: bool
   bio_site_url: str
   bio_join_url: str
+  telegram_channel_url: str?
+  telegram_channel_id: str?
+  telegram_channel_enabled: bool
+  whatsapp_copy_enabled: bool

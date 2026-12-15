@@ -268,7 +268,24 @@ def configure_bot(bot, config: dict, db_path: Path) -> None:
     if weekly:
         bot.daily_jobs["סיכום שבועי"] = weekly
     bot.on_link = build_link_handler(config, db_path, bot._notify)
+    configure_channel(bot, config)
     configure_render(bot, config, db_path)
+
+
+def configure_channel(bot, config: dict) -> None:
+    """ערוץ הטלגרם והעתקה לוואטסאפ (src/publish/channel.py). הבוט מפרסם לערוץ רק כשהפיצ'ר
+    telegram_channel דלוק ויש telegram_channel_id."""
+    from src.delivery.telegram import TelegramSender
+    from src.publish.channel import channel_settings
+    cfg = channel_settings(config, load_ha_options())
+    bot.channel_cfg = cfg
+    bot.channel_sender = None
+    if cfg["enabled"] and cfg["id"]:
+        token = get_content_credentials().get("telegram_bot_token", "")
+        if token:
+            bot.channel_sender = TelegramSender(token, cfg["id"])
+        else:
+            log.error("ערוץ הטלגרם: אין telegram_bot_token")
 
 
 _PRERENDER_RUNNING = None

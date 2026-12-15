@@ -34,6 +34,8 @@ FEATURES: dict[str, tuple[str, str]] = {
     "prerender": ("prerender_enabled", "רינדור מראש בלילה לטיוטות שאושרו (רק ב-/mode auto; ב-approve מרונדר לפני האישור)"),
     "render_alerts": ("render_alerts_enabled", "התראה על רינדור שנכשל או איטי"),
     "self_learning": ("self_learning_enabled", "נועה לומדת מעצמה (דוגמאות מהפוסטים הטובים)"),
+    "telegram_channel": ("telegram_channel_enabled", "פרסום כל פוסט גם בערוץ הטלגרם"),
+    "whatsapp_copy": ("whatsapp_copy_enabled", "הודעה מוכנה להעתקה לערוץ הוואטסאפ אחרי כל פרסום"),
 }
 
 
