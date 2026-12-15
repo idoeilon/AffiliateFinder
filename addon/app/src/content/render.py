@@ -169,7 +169,7 @@ def render_row(row: dict, render: Callable, db_path: Path) -> dict:
         draft = draft_from_data(json.loads(fresh.get("data") or "{}"))
         path = render(draft)
         if path:
-            queue.set_video(db_path, fresh["id"], path, draft.music_track)
+            queue.set_video(db_path, fresh["id"], path, draft.music_track, draft.visual_qa)
         return queue.get_draft(db_path, fresh["id"]) or fresh
 
 

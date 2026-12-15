@@ -146,8 +146,13 @@ class TelegramSender:
                    f"₪{draft.price_ils} · {orders_text(p.orders)} · "
                    f"{p.positive_rate if p.positive_rate is not None else '-'}% פידבק חיובי\n"
                    f"קטגוריה: {html.escape(p.category)}\n{html.escape(link)}")
+        from src.content.reel_qa import qa_line
+        qa = html.escape(qa_line(getattr(draft, "visual_qa", None)))
+        if qa:
+            caption += f"\n{qa}"
         if len(caption) > CAPTION_LIMIT:  # לא חותכים HTML באמצע: כיתוב מינימלי
-            caption = f"<b>{index}/{total}</b> ₪{draft.price_ils}\n{html.escape(link[:900])}"
+            caption = (f"<b>{index}/{total}</b> ₪{draft.price_ils}\n{html.escape(link[:700])}"
+                       + (f"\n{qa[:200]}" if qa else ""))
         try:
             if not p.image_url:
                 raise TelegramError("אין תמונה")

@@ -72,6 +72,13 @@ def score_line(row: dict) -> str:
     return f"\n{head}" + (f" · {html.escape(reason[:200])}" if reason else "")
 
 
+def qa_text(row: dict) -> str:
+    """שורת הבדיקה הוויזואלית מנתוני הטיוטה (ריק אם הריל עוד לא נבדק)."""
+    from src.content.reel_qa import qa_line
+    line = qa_line(json.loads(row.get("data") or "{}").get("visual_qa"))
+    return f"\n{html.escape(line)}" if line else ""
+
+
 PAUSED_KEY = "publishing_paused"
 
 
@@ -80,7 +87,7 @@ def pending_message(row: dict, index: int | None = None, total: int | None = Non
     label = f"טיוטה {index}/{total}" if index else "טיוטה"
     music = f"\n🎵 {html.escape(track_title(row['music_track']))}" if row.get("music_track") else ""
     why = f"\n✋ לא תתפרסם לבד: {html.escape(not_auto)}" if not_auto else ""
-    text = f"🗳️ <b>{label}</b> · {_head(row)}{score_line(row)}{music}{why}\nלפרסם כ-Reel?"
+    text = f"🗳️ <b>{label}</b> · {_head(row)}{score_line(row)}{qa_text(row)}{music}{why}\nלפרסם כ-Reel?"
     return text, [[("✅ פרסם", f"pub:{row['id']}"), ("❌ דלג", f"skip:{row['id']}")]]
 
 

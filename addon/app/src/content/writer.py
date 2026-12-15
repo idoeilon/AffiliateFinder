@@ -207,6 +207,7 @@ class Draft:
     slot_type: str = ""                   # core / wildcard ("מציאה חמה") - להשוואה בלולאת הלמידה
     template: str = ""                    # תבנית הריל: video_first / images
     render_timings: dict = field(default_factory=dict)  # זמני רינדור לפי שלב (לא נשמר בטיוטה)
+    visual_qa: dict = field(default_factory=dict)       # הבדיקה הוויזואלית של הריל (src/content/reel_qa.py)
 
     def to_dict(self) -> dict:
         p = self.product
@@ -240,6 +241,7 @@ class Draft:
             "sub_id": self.sub_id,
             "slot_type": self.slot_type,
             "template": self.template,
+            "visual_qa": self.visual_qa,
         }
 
 
@@ -386,6 +388,7 @@ def validate(data: dict, price_ils: int, cfg: dict, media: list[str] | None = No
     problems += _validate_voiceover(data.get("voiceover", ""), price_ils, orders, cfg)
     problems += _validate_orders(texts, orders)
     problems += _validate_terms(texts, data.get("instagram_hashtags") or [], title)
+    problems += _validate_timing(texts)
     for name, text in texts.items():
         if _ENGLISH_IN_PARENS.search(text):
             problems.append(f"{name}: מונח באנגלית בסוגריים {_ENGLISH_IN_PARENS.search(text).group()}"
@@ -440,6 +443,38 @@ def find_brands(text: str, title: str = "") -> list[str]:
         if any(_brand_pattern(s).search(text) for s in spellings):
             found.append(brand)
     return found
+
+
+# יום או זמן ספציפי: זמן הפרסום לא ידוע בזמן הכתיבה (הכלל ב-prompts/noa.md).
+# מותרות אותיות שימוש לפני (ו/ה/ב/ל/מ/ש/כ). "כל בוקר" / "בבוקר" כהרגל כללי - מותר.
+_TIME_WORDS = ["יום ראשון", "יום שני", "יום שלישי", "יום רביעי", "יום חמישי", "יום שישי",
+               "שישי", "שבת", "מוצ\"ש", "מוצאי שבת", "סופ\"ש", "סוף השבוע", "סוף שבוע",
+               "הבוקר", "הערב", "הלילה", "הצהריים", "מחר", "מחרתיים", "אתמול", "השבוע",
+               "היום"]
+_TIME_PATTERN = re.compile(
+    r"(?<![א-ת])[ובהלמשכ]{0,2}(" + "|".join(re.escape(w) for w in sorted(_TIME_WORDS, key=len, reverse=True))
+    + r")(?![א-ת])")
+_CLOCK = re.compile(r"(?<!\d)([01]?\d|2[0-3]):[0-5]\d(?!\d)|בשעה\s*\d|(?<![א-ת])ב-?\d{1,2}\s*(בבוקר|בערב|בלילה)")
+_TIME_OK = re.compile(r"עד\s+היום")   # "עד היום" = לא זמן פרסום
+
+
+def find_time_mentions(text: str) -> list[str]:
+    """אזכורי יום / שעה ספציפיים בטקסט ("שישי בבוקר", "הערב", "20:00")."""
+    cleaned = _TIME_OK.sub(" ", text)
+    # "לשבת" / "ולשבת" = לשבת (פועל), לא היום
+    found = [m.group(0).strip() for m in _TIME_PATTERN.finditer(cleaned)
+             if not re.fullmatch(r"ו?לשבת", m.group(0).strip())]
+    found += [m.group(0).strip() for m in _CLOCK.finditer(cleaned)]
+    return list(dict.fromkeys(found))
+
+
+def _validate_timing(texts: dict[str, str]) -> list[str]:
+    problems = []
+    for name, text in texts.items():
+        found = find_time_mentions(text)
+        if found:
+            problems.append(f"{name}: אזכור יום/שעה {found} - זמן הפרסום לא ידוע, לכתוב בלי זמן ספציפי")
+    return problems
 
 
 def _validate_terms(texts: dict[str, str], hashtags: list[str], title: str) -> list[str]:
