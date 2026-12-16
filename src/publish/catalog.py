@@ -393,6 +393,19 @@ def _logo(cfg: dict, up: str = "") -> str:
     return f'<a class="logo" href="{up}index.html">{inner}</a>'
 
 
+def join_buttons(cfg: dict) -> str:
+    """הצטרפות: ערוץ הטלגרם (ברירת מחדל t.me/shoppingtime_il) וערוץ הוואטסאפ (מההגדרות, מוסתר כשריק).
+    רק לינקים https. בלי ניוזלטר ובלי טפסים."""
+    cat = _cat(cfg)
+    links = []
+    for key, css in (("telegram", "tg"), ("whatsapp", "wa")):
+        url = str(cat.get(f"{key}_url") or "").strip()
+        if _HTTPS.match(url):
+            links.append(f'<a class="{css}" href="{_esc(url)}" target="_blank" rel="noopener">'
+                         f'{_esc(cat.get(f"{key}_label") or CATALOG_DEFAULTS[f"{key}_label"])}</a>')
+    return f'<nav class="join" aria-label="הצטרפות">{"".join(links)}</nav>' if links else ""
+
+
 def _cat(cfg: dict) -> dict:
     return {**CATALOG_DEFAULTS, **(cfg.get("catalog") or {})}
 
@@ -426,7 +439,7 @@ def build_home(items: list[dict], cfg: dict, now: datetime | None = None) -> str
         '<p class="empty">המציאות הראשונות בדרך 🙂</p>'
     updated = f" · עודכן {now.strftime('%d.%m.%Y')}" if now else ""
     header = (f'<header>{_logo(cfg)}<h1>{_esc(cat["title"])}</h1><p class="sub">{_esc(cat["subtitle"])}</p>'
-              '<nav class="top"><a href="favorites.html">❤️ המועדפים שלי</a></nav></header>')
+              f'{join_buttons(cfg)}<nav class="top"><a href="favorites.html">❤️ המועדפים שלי</a></nav></header>')
     footer = _footer(items, cfg).replace("</footer>", f"{updated}</footer>", 1)
     return _page(f'{cat["title"]} · {cat["subtitle"]}', f"{header}\n{main}\n{footer}", "home")
 
@@ -464,7 +477,7 @@ def build_product(item: dict, cfg: dict) -> str:
         + (f'<div class="price">{_esc(price)}</div>' if price else "")
         + f'{_warn(item)}{why}{_buy_button(item)}{reel}</div></article>\n'
         f'<a class="back" href="../index.html">← לכל המציאות של {_esc(cat["title"])}</a>\n'
-        f'{_footer([item], cfg, depth=1)}')
+        f'{join_buttons(cfg)}{_footer([item], cfg, depth=1)}')
     return _page(f'{item["name"]} · {cat["title"]}', body, "product", depth=1)
 
 
@@ -476,7 +489,7 @@ def build_favorites(items: list[dict], cfg: dict) -> str:
                     for item in items)
     body = (f'<header>{_logo(cfg)}<h1>❤️ המועדפים שלי</h1>'
             '<p class="sub">המוצרים שסימנת נשמרים רק בדפדפן הזה</p>'
-            f'<nav class="top"><a href="index.html">← לכל המציאות של {_esc(cat["title"])}</a></nav></header>\n'
+            f'{join_buttons(cfg)}<nav class="top"><a href="index.html">← לכל המציאות של {_esc(cat["title"])}</a></nav></header>\n'
             f'<main class="grid">{cards}</main>\n'
             '<p class="empty" id="none">עוד לא סימנת מוצרים. לוחצים על 🤍 ליד מוצר כדי לשמור אותו כאן.</p>\n'
             '<noscript><p class="empty">כדי לראות מועדפים צריך להפעיל JavaScript בדפדפן.</p></noscript>\n'

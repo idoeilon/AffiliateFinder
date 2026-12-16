@@ -166,3 +166,19 @@ def test_favorites_page_hidden_cards_noindex_and_empty_message():
     assert 'href="index.html">← לכל המציאות של Shopping time' in page
     assert "#פרסומת" in page.split("<footer>")[1]
     assert 'if (page === "favorites")' in catalog.JS
+
+
+# ---------- הצטרפות ----------
+
+def test_join_buttons_telegram_default_whatsapp_hidden_when_empty():
+    page = catalog.build_home(two_items(), SITE)
+    assert ('<a class="tg" href="https://t.me/shoppingtime_il" target="_blank" rel="noopener">'
+            "✈️ לערוץ הטלגרם</a>") in page
+    assert 'class="wa"' not in page and "newsletter" not in page.lower() and "<form" not in page
+    with_wa = {**SITE, "catalog": cat_cfg(whatsapp_url="https://whatsapp.com/channel/abc")}
+    for page in (catalog.build_home(two_items(), with_wa), catalog.build_product(an_item(), with_wa),
+                 catalog.build_favorites(two_items(), with_wa)):
+        assert 'class="tg"' in page
+        assert '<a class="wa" href="https://whatsapp.com/channel/abc"' in page and "💬 לערוץ הוואטסאפ" in page
+    nothing = {**SITE, "catalog": cat_cfg(telegram_url="", whatsapp_url="javascript:x")}
+    assert 'class="join"' not in catalog.build_home(two_items(), nothing)
