@@ -29,6 +29,9 @@ src/content/selector.py  בחירת 3 מוצרים ביום לתוכן (גיוו
 src/content/writer.py    כתיבת טיוטות עם Claude API + בדיקת כללי האמת
 src/content/fx.py        שער דולר-שקל מבנק ישראל (עם גיבוי מ-settings)
 src/content/video.py     ריל אוטומטי עם ffmpeg (1080x1920, טקסט עברי על המסך)
+src/content/image_template.py  תבנית התמונות: shot כל 1-1.5 שניות, parallax / zoom חכם, תקריבים, בעיה←פתרון
+src/content/image_prep.py      הפרדת מוצר מרקע (Pillow), OCR לטקסט (tesseract), אזור נקי ודירוג תמונות
+scripts/demo_image_template.py  demo: 3 ריל (תבנית לכל אחד) מ-tests/fixtures/image_template
 src/content/runner.py    תזמור מחולל התוכן
 src/delivery/telegram.py שליחת הטיוטות לטלגרם
 prompts/noa.md           פרומפט הפרסונה "נועה מהמטבח" (לעריכה חופשית)
