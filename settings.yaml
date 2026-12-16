@@ -310,6 +310,18 @@ bio:
   # כפתור "הצטרפו לערוץ" (placeholder לערוץ טלגרם / וואטסאפ עתידי). ריק = מוסתר. bio_join_url דורס
   join_url: ""
   join_label: "📣 הצטרפו לערוץ"
+  catalog:
+    # אתר הקטלוג "Shopping time" (src/publish/catalog.py): דף בית עם סינון וחיפוש, דף לכל מוצר,
+    # מועדפים (localStorage), כפתורי הצטרפות, Open Graph ו-sitemap. מחליף את הדף הבודד כשהוא פעיל.
+    # כבוי כברירת מחדל (catalog_enabled ב-add-on). מתעדכן אחרי כל פרסום, כמו דף הביו.
+    enabled: false
+    max_items: 60
+    title: Shopping time
+    subtitle: המציאות של נועה לבית ולמטבח
+    persona: נועה
+    # ערוץ הטלגרם: telegram_channel.url / telegram_channel_url ב-add-on (ברירת מחדל: t.me/shoppingtime_il)
+    whatsapp_url: ""        # ערוץ הוואטסאפ. ריק = הכפתור מוסתר. catalog_whatsapp_url ב-add-on דורס
+    price_change_pct: 20    # המחיר הנוכחי רחוק מהמחיר בפרסום ביותר מזה = "ייתכן שהמחיר השתנה"
   legal:
     # מדיניות פרטיות ותנאי שימוש (עברית + אנגלית), נדחפים יחד עם דף הביו:
     # privacy.html, privacy-en.html, terms.html, terms-en.html. Meta ו-TikTok דורשות את הכתובות האלה.

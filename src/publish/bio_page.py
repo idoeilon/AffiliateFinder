@@ -80,13 +80,16 @@ def bio_settings(config: dict, options: dict | None = None) -> dict:
             legal[key] = str(options[f"legal_{key}"]).strip()
     if legal:
         result["legal"] = legal
+    from src.publish.catalog import catalog_settings
+    result["catalog"] = catalog_settings(result, config, options)
     return result
 
 
 # ---------- הנתונים ----------
 
-def published_items(db_path: Path, limit: int = 30) -> list[dict]:
-    """מוצרים שפורסמו (בפייסבוק או באינסטגרם), החדשים קודם, בלי כפילויות של אותו מוצר."""
+def published_items(db_path: Path, limit: int = 30, raw: bool = False) -> list[dict]:
+    """מוצרים שפורסמו (בפייסבוק או באינסטגרם), החדשים קודם, בלי כפילויות של אותו מוצר.
+    raw=True מוסיף _data (נתוני הטיוטה) ו-_row (השורה) - לאתר הקטלוג."""
     if not db_path.exists():
         return []
     with sqlite3.connect(db_path) as conn:
@@ -111,6 +114,8 @@ def published_items(db_path: Path, limit: int = 30) -> list[dict]:
                       "image": data.get("image_url") or "", "link": link,
                       "source": row["source"], "published_at": row.get("published_at") or "",
                       "product_id": row["product_id"], "category": data.get("category", "")})
+        if raw:
+            items[-1].update({"_data": data, "_row": row})
         if len(items) >= limit:
             break
     return items
