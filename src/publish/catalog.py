@@ -417,6 +417,23 @@ def _footer(items: list[dict], cfg: dict, depth: int = 0) -> str:
             f'{footer_links({**cfg, "_depth": depth})}</footer>')
 
 
+def og_head(cfg: dict, title: str, description: str, image: str, path: str = "") -> str:
+    """Open Graph + description + canonical לכל דף. og:url ו-canonical רק כשיש site_url (https)."""
+    from src.publish.bio_page import _og_tags, _page_url
+    url = _page_url(cfg, path)
+    image = image or str(cfg.get("logo_url") or "")
+    head = f'<meta name="description" content="{_esc(description)}">\n' if description else ""
+    head += _og_tags(title, description, image if image.startswith("https://") else "", url)
+    if url:
+        head += f'<link rel="canonical" href="{_esc(url)}">\n'
+    return head
+
+
+def _short(text: str, limit: int = 150) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[:limit - 1].rsplit(" ", 1)[0] + "…"
+
+
 def _page(title: str, body: str, page: str, depth: int = 0, head: str = "", robots: str = "") -> str:
     up = "../" * depth
     return (
@@ -441,7 +458,8 @@ def build_home(items: list[dict], cfg: dict, now: datetime | None = None) -> str
     header = (f'<header>{_logo(cfg)}<h1>{_esc(cat["title"])}</h1><p class="sub">{_esc(cat["subtitle"])}</p>'
               f'{join_buttons(cfg)}<nav class="top"><a href="favorites.html">❤️ המועדפים שלי</a></nav></header>')
     footer = _footer(items, cfg).replace("</footer>", f"{updated}</footer>", 1)
-    return _page(f'{cat["title"]} · {cat["subtitle"]}', f"{header}\n{main}\n{footer}", "home")
+    head = og_head(cfg, cat["title"], cat["subtitle"], items[0].get("image", "") if items else "")
+    return _page(f'{cat["title"]} · {cat["subtitle"]}', f"{header}\n{main}\n{footer}", "home", head=head)
 
 
 def build_product(item: dict, cfg: dict) -> str:
@@ -478,7 +496,9 @@ def build_product(item: dict, cfg: dict) -> str:
         + f'{_warn(item)}{why}{_buy_button(item)}{reel}</div></article>\n'
         f'<a class="back" href="../index.html">← לכל המציאות של {_esc(cat["title"])}</a>\n'
         f'{join_buttons(cfg)}{_footer([item], cfg, depth=1)}')
-    return _page(f'{item["name"]} · {cat["title"]}', body, "product", depth=1)
+    description = _short(" · ".join(x for x in (price, item.get("why") or cat["title"]) if x))
+    head = og_head(cfg, item["name"], description, item.get("image", ""), product_path(item))
+    return _page(f'{item["name"]} · {cat["title"]}', body, "product", depth=1, head=head)
 
 
 def build_favorites(items: list[dict], cfg: dict) -> str:
@@ -494,4 +514,26 @@ def build_favorites(items: list[dict], cfg: dict) -> str:
             '<p class="empty" id="none">עוד לא סימנת מוצרים. לוחצים על 🤍 ליד מוצר כדי לשמור אותו כאן.</p>\n'
             '<noscript><p class="empty">כדי לראות מועדפים צריך להפעיל JavaScript בדפדפן.</p></noscript>\n'
             f'{_footer(items, cfg)}')
-    return _page(f'המועדפים שלי · {cat["title"]}', body, "favorites", robots="noindex")
+    head = og_head(cfg, f'המועדפים שלי · {cat["title"]}', cat["subtitle"], "", "favorites.html")
+    return _page(f'המועדפים שלי · {cat["title"]}', body, "favorites", head=head, robots="noindex")
+
+
+# ---------- sitemap ----------
+
+def build_sitemap(items: list[dict], cfg: dict, legal_pages: list[str] | None = None) -> str:
+    """sitemap.xml עם כתובות מלאות: דף הבית, דפי המוצרים והדפים המשפטיים. ריק בלי site_url.
+    lastmod = יום הפרסום (יציב: לא משתנה בלי מוצר חדש). המועדפים לא נכנסים (דף אישי, noindex)."""
+    from src.publish.bio_page import _page_url
+    if not _page_url(cfg):
+        return ""
+    newest = max((str(i.get("published_at") or "")[:10] for i in items), default="")
+    entries = [(_page_url(cfg), newest)]
+    entries += [(_page_url(cfg, product_path(i)), str(i.get("published_at") or "")[:10]) for i in items]
+    entries += [(_page_url(cfg, name), "") for name in legal_pages or []]
+    rows = "".join(f"<url><loc>{_esc(loc)}</loc>" + (f"<lastmod>{day}</lastmod>" if _DAY.match(day) else "")
+                   + "</url>\n" for loc, day in entries)
+    return ('<?xml version="1.0" encoding="UTF-8"?>\n'
+            f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n{rows}</urlset>\n')
+
+
+_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")

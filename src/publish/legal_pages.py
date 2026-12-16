@@ -45,6 +45,33 @@ line-height:1.7;font-size:15px}
 """.strip()
 
 
+# אתר הקטלוג (bio.catalog): מה שהאתר באמת עושה בדפדפן - מועדפים ב-localStorage, חיפוש מקומי, בלי עוגיות מעקב
+CATALOG_HE = [
+    "אתר הקטלוג (Shopping time) והדפים המשפטיים הם דפים סטטיים: בלי עוגיות מעקב, בלי כלי מדידה ובלי טפסים.",
+    ("list", ["מועדפים: כשמסמנים מוצר ב-❤️, רשימת המוצרים שסימנת נשמרת ב-localStorage בדפדפן שלך בלבד. "
+              "היא לא נשלחת אלינו ולא לאף אחד אחר, ואפשר למחוק אותה בכל רגע: מבטלים את הסימון, "
+              "או מוחקים את נתוני האתר בהגדרות הדפדפן.",
+              "חיפוש וסינון: רצים בדפדפן שלך. מה שמקלידים בחיפוש לא נשלח לשום שרת ולא נשמר.",
+              "תמונות וסרטונים של מוצרים נטענים משרתי החנות (למשל AliExpress), שעשויה לרשום את כתובת ה-IP "
+              "לפי מדיניות הפרטיות שלה. הכפתורים לערוצי הטלגרם והוואטסאפ מעבירים לאפליקציות האלה."]),
+    "האתר מתארח ב-GitHub Pages, שעשוי לרשום כתובות IP לפי מדיניות הפרטיות של GitHub. "
+    "לחיצה על \"לקנייה\" מעבירה לאתר החנות, שחלה עליו מדיניות הפרטיות שלו.",
+]
+CATALOG_EN = [
+    "The catalog site (Shopping time) and these legal pages are static: no tracking cookies, no analytics, no forms.",
+    ("list", ["Favorites: when you tap ❤️ on a product, the list of products you marked is stored in your "
+              "browser's localStorage only. It is never sent to us or to anyone else, and you can delete it at any "
+              "time by un-marking the products or clearing the site data in your browser settings.",
+              "Search and filters run in your browser. What you type in the search box is not sent to any server "
+              "and is not stored.",
+              "Product images and videos load from the store's servers (for example AliExpress), which may log your "
+              "IP address under its own privacy policy. The Telegram and WhatsApp channel buttons take you to "
+              "those apps."]),
+    "The site is hosted on GitHub Pages, which may log IP addresses under GitHub's privacy statement. "
+    "Tapping \"Buy\" takes you to the store, whose own privacy policy applies.",
+]
+
+
 def legal_settings(bio_cfg: dict) -> dict:
     return {**LEGAL_DEFAULTS, **(bio_cfg.get("legal") or {})}
 
@@ -79,9 +106,10 @@ def _sections(kind: str, lang: str, cfg: dict, retention_days: int) -> tuple[str
             ("בקשת מחיקה", [f"אפשר לבקש מחיקה של כל מידע שקשור אליך: שולחים ל-{contact} את שם המשתמש "
                             "ואת הקישור לתגובה. נמחק את הרשומות תוך "
                             f"{days} ימים ונאשר במייל. מחיקת התגובה עצמה נעשית בפלטפורמה."]),
-            ("הדפים האלה", ["דף הלינק בביו והדפים המשפטיים הם דפים סטטיים: בלי עוגיות, בלי כלי מדידה ובלי טפסים. "
-                            "הם מתארחים ב-GitHub Pages, שעשוי לרשום כתובות IP לפי מדיניות הפרטיות של GitHub. "
-                            "לחיצה על \"לקנייה\" מעבירה לאתר החנות (למשל AliExpress), שחלה עליו מדיניות הפרטיות שלו."]),
+            ("הדפים האלה", CATALOG_HE if cfg.get("catalog") else [
+                "דף הלינק בביו והדפים המשפטיים הם דפים סטטיים: בלי עוגיות, בלי כלי מדידה ובלי טפסים. "
+                "הם מתארחים ב-GitHub Pages, שעשוי לרשום כתובות IP לפי מדיניות הפרטיות של GitHub. "
+                "לחיצה על \"לקנייה\" מעבירה לאתר החנות (למשל AliExpress), שחלה עליו מדיניות הפרטיות שלו."]),
             ("קישורי שותפים", ["הקישורים לחנויות הם קישורי שותפים: על קנייה דרכם אנחנו עשויים לקבל עמלה, "
                                "בלי עלות נוספת לך. כל פוסט מסומן #פרסומת."]),
             ("דמות AI", [f"{persona} היא דמות שנוצרה בבינה מלאכותית. הטקסטים, הקול והדמות בסרטונים "
@@ -108,10 +136,11 @@ def _sections(kind: str, lang: str, cfg: dict, retention_days: int) -> tuple[str
                                    "your username and a link to the comment. We will delete the records within "
                                    f"{days} days and confirm by email. Deleting the comment itself is done on the "
                                    "platform."]),
-            ("These pages", ["The link-in-bio page and these legal pages are static: no cookies, no analytics, no "
-                             "forms. They are hosted on GitHub Pages, which may log IP addresses under GitHub's "
-                             "privacy statement. Tapping \"Buy\" takes you to the store (for example AliExpress), "
-                             "whose own privacy policy applies."]),
+            ("These pages", CATALOG_EN if cfg.get("catalog") else [
+                "The link-in-bio page and these legal pages are static: no cookies, no analytics, no "
+                "forms. They are hosted on GitHub Pages, which may log IP addresses under GitHub's "
+                "privacy statement. Tapping \"Buy\" takes you to the store (for example AliExpress), "
+                "whose own privacy policy applies."]),
             ("Affiliate links", ["Store links are affiliate links: we may earn a commission on purchases made "
                                  "through them, at no extra cost to you. Every post is marked #ad."]),
             ("AI persona", [f"{persona} is an AI-generated character. Texts, voice and the character in videos "
@@ -155,7 +184,8 @@ def build_page(kind: str, lang: str, cfg: dict, bio_cfg: dict | None = None, ret
     from src.publish.bio_page import CSS
     esc = html.escape
     bio_cfg = bio_cfg or {}
-    cfg = {**LEGAL_DEFAULTS, **cfg, "persona": bio_cfg.get("title") or "נועה מהמטבח"}
+    catalog = bool((bio_cfg.get("catalog") or {}).get("enabled"))
+    cfg = {**LEGAL_DEFAULTS, **cfg, "persona": bio_cfg.get("title") or "נועה מהמטבח", "catalog": catalog}
     title, sections = _sections(kind, lang, cfg, retention_days)
     parts = []
     for heading, paras in sections:
@@ -176,10 +206,18 @@ def build_page(kind: str, lang: str, cfg: dict, bio_cfg: dict | None = None, ret
         f'<!DOCTYPE html>\n<html lang="{lang}" dir="{"rtl" if he else "ltr"}">\n<head>\n<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         f'<title>{esc(title)} · {persona}</title>\n'
+        f'{_og(bio_cfg, title, kind, lang) if catalog else ""}'
         f'<style>{CSS}\n{EXTRA_CSS}</style>\n</head>\n<body>\n<div class="wrap">\n'
         f'<header><h1>{esc(title)}</h1><p class="sub">{persona}{" · " + sub if sub else ""}</p></header>\n'
         f'{switch}<main class="doc">{"".join(parts)}</main>\n'
         f'<footer><a href="index.html">{back}</a></footer>\n</div>\n</body>\n</html>\n')
+
+
+def _og(bio_cfg: dict, title: str, kind: str, lang: str) -> str:
+    """Open Graph לדפים המשפטיים באתר הקטלוג (כמו בשאר הדפים)."""
+    from src.publish.catalog import og_head
+    name = f"{kind}.html" if lang == "he" else f"{kind}-en.html"
+    return og_head(bio_cfg, title, str((bio_cfg.get("catalog") or {}).get("title") or ""), "", name)
 
 
 def build_pages(bio_cfg: dict, retention_days: int = 90) -> dict[str, str]:
