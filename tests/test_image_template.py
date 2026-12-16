@@ -226,3 +226,56 @@ def test_parallax_layers_place_product_in_safe_zone(tmp_path):
     with Image.open(bg) as b, Image.open(fg) as f:
         assert b.size == (1080, 1920) and f.mode == "RGBA"
         assert SAFE_TOP <= cy - f.height / 2 + 60 and cy + f.height / 2 - 60 <= SAFE_BOTTOM
+
+
+# ---------- "וידאו קודם" עם סרטון קצר מהקריינות ----------
+
+def test_plan_clips_unique_never_repeats():
+    from src.content.video import plan_clips_unique
+    plan = plan_clips_unique([(0.0, 5.0), (7.0, 9.0), (12.0, 20.0)], [3.0, 3.0, 1.5, 4.0, 2.0])
+    assert plan == [(0.0, False), (12.0, False), (15.0, False), None, (16.5, False)]
+    used = [(s, s + d) for p, d in zip(plan, [3.0, 3.0, 1.5, 4.0, 2.0]) if p for s in [p[0]]]
+    for i, (a0, a1) in enumerate(used):          # אין חפיפה בין קטעים
+        assert all(a1 <= b0 or b1 <= a0 for b0, b1 in used[i + 1:])
+
+
+def test_shots_between_fill_scene_with_pacing():
+    infos = [info("image_1", cutout=True), info("image_2")]
+    shots = it.shots_between(4.0, 9.0, infos, speech(10))
+    assert shots[0].start == 4.0 and abs(shots[-1].end - 9.0) < 0.01
+    assert shots[0].enter == "punch" and {s.kind for s in shots} <= {"detail", "parallax", "hero"}
+    assert all(1.0 - 1e-6 <= s.duration <= 2.0 for s in shots)
+
+
+@needs_ffmpeg
+def test_video_first_short_video_fills_with_image_shots(tmp_path):
+    video = tmp_path / "seller.mp4"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=540x960:rate=30:duration=4",
+                    "-pix_fmt", "yuv420p", str(video)], check=True)
+    images = [plain_product(tmp_path / "a.jpg")]
+    scenes = [{"start_sec": 0, "end_sec": 3, "on_screen_text": "רגע!"},
+              {"start_sec": 3, "end_sec": 6, "on_screen_text": ""},
+              {"start_sec": 6, "end_sec": 9, "on_screen_text": ""},
+              {"start_sec": 9, "end_sec": 11, "on_screen_text": "הלינק בביו"}]
+    manifest: dict = {}
+    out = render_reel(draft_with(images, scenes), tmp_path / "r.mp4", FONT, session=LocalSession(),
+                      preset="ultrafast", video_ranges=[(0.0, 4.0)], video_file=video, manifest=manifest)
+    assert abs(probe(out) - 11.0) < 0.2
+    # 4 שניות וידאו: הסצנה הראשונה מהסרטון, השנייה והשלישית מתמונות המוצר (בלי חזרה)
+    assert manifest["image_fill"] == [[3.0, 6.0], [6.0, 9.0]]
+
+
+@needs_ffmpeg
+def test_video_first_without_images_keeps_old_behavior(tmp_path, monkeypatch):
+    import src.content.video as video_mod
+    video = tmp_path / "seller.mp4"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=540x960:rate=30:duration=4",
+                    "-pix_fmt", "yuv420p", str(video)], check=True)
+    scenes = [{"start_sec": 0, "end_sec": 3, "on_screen_text": "רגע!"},
+              {"start_sec": 3, "end_sec": 6, "on_screen_text": ""},
+              {"start_sec": 6, "end_sec": 8, "on_screen_text": "הלינק בביו"}]
+    monkeypatch.setattr(video_mod, "collect_media", lambda *a, **k: {"video": video})
+    manifest: dict = {}
+    out = render_reel(draft_with([tmp_path / "none.jpg"], scenes), tmp_path / "r.mp4", FONT,
+                      preset="ultrafast", video_ranges=[(0.0, 4.0)], video_file=video, manifest=manifest)
+    assert out.exists() and "image_fill" not in manifest
