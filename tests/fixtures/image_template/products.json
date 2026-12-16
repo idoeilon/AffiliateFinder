@@ -1,0 +1,38 @@
+[
+  {
+    "id": "fx_sponge", "title": "Sink sponge holder with drain", "price": 7.5, "price_ils": 25,
+    "short_name": "מתקן לספוג לכיור", "variant": "img_problem",
+    "images": ["sponge_1.jpg", "sponge_2.jpg", "sponge_3.jpg"],
+    "voiceover": "מכירים את הספוג שנשאר רטוב בכיור כל ערב? יש מתקן קטן שמחזיק אותו יבש ומסודר. נצמד לכיור בשנייה, לא תופס מקום, ונראה טוב. ורק עשרים וחמישה שקלים. כל הפרטים בלינק.",
+    "scenes": [
+      {"start_sec": 0, "end_sec": 3, "on_screen_text": "הספוג הרטוב הזה?", "media": "image_2"},
+      {"start_sec": 3, "end_sec": 7, "on_screen_text": "מתקן שמייבש אותו", "media": "image_1"},
+      {"start_sec": 7, "end_sec": 12, "on_screen_text": "נצמד לכיור בשנייה", "media": "image_3"},
+      {"start_sec": 12, "end_sec": 15, "on_screen_text": "הלינק בביו", "media": "image_1"}
+    ]
+  },
+  {
+    "id": "fx_spice", "title": "Wall spice rack with 12 jars", "price": 18.9, "price_ils": 62,
+    "short_name": "מעמד תבלינים לקיר", "variant": "img_details",
+    "images": ["spice_2.jpg", "spice_1.jpg", "spice_3.jpg"],
+    "voiceover": "שתים עשרה צנצנות, מדף אחד, ואפס בלגן במגירה. כל תבלין במקום שלו, רואים הכל במבט אחד, והמכסים נסגרים חזק. מתאים גם למטבח קטן. שישים ושניים שקלים, הלינק בביו.",
+    "scenes": [
+      {"start_sec": 0, "end_sec": 3, "on_screen_text": "12 צנצנות, מדף אחד", "media": "image_1"},
+      {"start_sec": 3, "end_sec": 8, "on_screen_text": "רואים הכל במבט אחד", "media": "image_2"},
+      {"start_sec": 8, "end_sec": 12, "on_screen_text": "גם למטבח קטן", "media": "image_3"},
+      {"start_sec": 12, "end_sec": 15, "on_screen_text": "הלינק בביו", "media": "image_1"}
+    ]
+  },
+  {
+    "id": "fx_box", "title": "Airtight storage box with dividers", "price": 9.9, "price_ils": 33,
+    "short_name": "קופסת אחסון עם מחיצות", "variant": "img_parallax",
+    "images": ["box_1.jpg", "box_3.jpg", "box_2.jpg"],
+    "voiceover": "הקופסה הזאת סידרה לי את כל המזווה. שלוש מחיצות, מכסה אטום, ונכנסת בדיוק למדף. אפשר לשטוף במדיח. שלושים ושלושה שקלים בלבד. הלינק בביו.",
+    "scenes": [
+      {"start_sec": 0, "end_sec": 3, "on_screen_text": "סידרה לי את המזווה", "media": "image_1"},
+      {"start_sec": 3, "end_sec": 7, "on_screen_text": "3 מחיצות, מכסה אטום", "media": "image_3"},
+      {"start_sec": 7, "end_sec": 11, "on_screen_text": "גם במדיח", "media": "image_2"},
+      {"start_sec": 11, "end_sec": 14, "on_screen_text": "הלינק בביו", "media": "image_1"}
+    ]
+  }
+]
