@@ -1,0 +1,496 @@
+"""תבנית התמונות (למוצרים בלי וידאו שמיש): ריל בקצב של יוצרת תוכן, לא מצגת.
+
+- קצב: חיתוך כל 1-1.5 שניות, בהפסקות בין המילים בקריינות. מעברים קצרים: whip (תנועה מהירה
+  עם טשטוש תנועה) ו-zoom-punch (כניסה בזום שנבלם).
+- תנועה: parallax / 2.5D כשאפשר להפריד את המוצר מהרקע (src/content/image_prep.py, Pillow בלבד):
+  הרקע זז לאט לכיוון אחד והמוצר (עם צל) מתקרב וזז לכיוון השני. בלי הפרדה - zoom/pan חכם
+  לכיוון מלבן המוצר.
+- סצנות: תקריב פרטים (crop), "בעיה ← פתרון" (חלק הבעיה דהוי וקר, הפתרון נכנס ב-punch בצבע מלא),
+  וכרטיס מחיר בסוף.
+- 3 תבניות משנה (VARIANTS) שמתחלפות בסבב; השם נשמר בטיוטה (template_variant) ולולאת הלמידה
+  משווה ביניהן.
+- כללי הפריסה הקיימים נשמרים: שכבת טקסט אחת (עם כתוביות אין קופסאות טקסט בסצנות, והכתוביות
+  נעצרות כשכרטיס המחיר עולה), הכל בתוך ה-safe zone, ו-manifest לבדיקה הוויזואלית.
+- גם ל"וידאו קודם": כשהסרטון של המוכר נגמר לפני הקריינות, ההשלמה היא סצנות מהתבנית הזו
+  (shots_between) במקום לחזור על אותם קטעים.
+
+כל shot מרונדר לקטע נפרד (כמו הסצנות הקיימות), כך שהחיבור, הקריינות והכתוביות לא משתנים.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+
+from src.content.image_prep import Box, ImageInfo, detail_boxes
+
+log = logging.getLogger(__name__)
+
+VARIANTS = {
+    "img_parallax": "תמונות · parallax",
+    "img_problem": "תמונות · בעיה ← פתרון",
+    "img_details": "תמונות · תקריבים",
+}
+STATE_KEY = "image_variant_next"
+
+SHOT_MIN, SHOT_TARGET, SHOT_MAX = 1.0, 1.25, 1.5
+CARD_MIN, CARD_MAX = 1.5, 2.5
+WHIP = 0.15          # אורך ה-whip (בסוף shot ובתחילת הבא)
+PUNCH = 0.22         # אורך ה-zoom-punch בכניסה
+PUNCH_ZOOM = 0.18
+WHIP_ZOOM = 0.25
+
+
+@dataclass
+class Shot:
+    start: float
+    duration: float
+    kind: str               # hidden / parallax / hero / detail / problem / solution / card
+    image: str = ""         # image_1 ...
+    box: Box | None = None  # חלון התקריב (detail)
+    enter: str = ""         # "" / whip / punch
+    exit: str = ""          # "" / whip
+    scene: int = 0          # הסצנה בתסריט שה-shot שייך לה (לטקסט על המסך)
+    direction: int = 1      # כיוון התנועה (מתחלף)
+
+    @property
+    def end(self) -> float:
+        return round(self.start + self.duration, 3)
+
+
+# ---------- סבב התבניות ----------
+
+def next_variant(db_path: Path | None, key: str = "") -> str:
+    """התבנית הבאה בסבב (נשמר ב-state). בלי DB - לפי המזהה, כדי שיהיה יציב."""
+    names = list(VARIANTS)
+    if not db_path:
+        return names[sum(map(ord, key)) % len(names)]
+    from src.core.events import get_state, set_state
+    try:
+        current = get_state(db_path, STATE_KEY) or names[0]
+        index = names.index(current) if current in names else 0
+        set_state(db_path, STATE_KEY, names[(index + 1) % len(names)])
+        return names[index]
+    except Exception as exc:
+        log.warning("סבב תבניות התמונות: %s", type(exc).__name__)
+        return names[sum(map(ord, key)) % len(names)]
+
+
+# ---------- קצב ----------
+
+def _frames(seconds: float) -> float:
+    from src.content.video import FPS
+    return round(seconds * FPS) / FPS
+
+
+def word_gaps(words: list, voice_offset: float = 0.0) -> list[float]:
+    """אמצע ההפסקה בין כל שתי מילים (בזמן הריל)."""
+    return [voice_offset + (a.end + b.start) / 2 for a, b in zip(words, words[1:])]
+
+
+def pace_cuts(start: float, end: float, gaps: list[float], lo: float = SHOT_MIN,
+              hi: float = SHOT_MAX, target: float = SHOT_TARGET) -> list[float]:
+    """נקודות חיתוך בין start ל-end: כל קטע 1-1.5 שניות, נצמד להפסקה בין מילים כשיש.
+    השארית בסוף לא קצרה מ-lo: 1.5-2 שניות = קטע אחרון אחד, 2-2.5 = שני קטעים שווים."""
+    cuts: list[float] = []
+    t = start
+    while end - t > hi:
+        remaining = end - t
+        if remaining <= 2 * lo:          # 1.5-2: קטע אחרון אחד (עדיף על שניים קצרים משנייה)
+            break
+        if remaining < hi + lo:          # 2-2.5: שני קטעים שווים בערך
+            middle = t + remaining / 2
+            near = [g for g in gaps if t + lo <= g <= end - lo]
+            cut = min(near, key=lambda g: abs(g - middle)) if near else middle
+            cuts.append(_frames(cut))
+            break
+        options = [g for g in gaps if t + lo <= g <= min(t + hi, end - lo)]
+        cut = min(options, key=lambda g: abs(g - (t + target))) if options else t + target
+        cut = _frames(cut)
+        cuts.append(cut)
+        t = cut
+    return cuts
+
+
+def card_start(total: float, gaps: list[float], last_scene: float) -> float:
+    """תחילת כרטיס המחיר: 1.5-2.5 שניות מהסוף (לפי אורך הסצנה האחרונה), בהפסקה בין מילים אם יש."""
+    length = min(CARD_MAX, max(CARD_MIN, last_scene))
+    target = total - length
+    near = [g for g in gaps if total - CARD_MAX <= g <= total - CARD_MIN]
+    if near:
+        target = min(near, key=lambda g: abs(g - target))
+    return _frames(target)
+
+
+def scene_at(bounds: list[float], t: float) -> int:
+    """אינדקס הסצנה בתסריט שהזמן t נופל בה (bounds = זמני ההתחלה)."""
+    index = 0
+    for i, b in enumerate(bounds):
+        if t + 1e-6 >= b:
+            index = i
+    return index
+
+
+# ---------- תכנון ----------
+
+class _Picker:
+    """מחלק את התמונות בין ה-shots: גיבורים מתמונות שמותר להציג במלואן, תקריבים מכולן."""
+
+    def __init__(self, infos: list[ImageInfo]):
+        self.infos = infos
+        self.full = [i for i in infos if i.full_frame_ok] or infos
+        self.cut = [i for i in self.full if i.cutout]
+        # תקריבים לסירוגין בין התמונות (לא כל התקריבים של אותה תמונה ברצף)
+        per_image = [[(i.key, b) for b in detail_boxes(i)] for i in infos]
+        self.details = [row[k] for k in range(max(map(len, per_image), default=0))
+                        for row in per_image if k < len(row)]
+        self.n_hero = self.n_cut = self.n_detail = self.n_wide = 0
+
+    def hero(self) -> ImageInfo:
+        info = self.full[self.n_hero % len(self.full)]
+        self.n_hero += 1
+        return info
+
+    def parallax(self) -> ImageInfo | None:
+        if not self.cut:
+            return None
+        info = self.cut[self.n_cut % len(self.cut)]
+        self.n_cut += 1
+        return info
+
+    def detail(self) -> tuple[str, Box]:
+        found = self.details[self.n_detail % len(self.details)]
+        self.n_detail += 1
+        return found
+
+
+def _hero_shot(picker: _Picker, kind: str = "hero", prefer_parallax: bool = False) -> tuple[str, str, Box | None]:
+    """shot "רחב" של המוצר: parallax כשהתמונה מופרדת, אחרת zoom/pan חכם.
+    prefer_parallax (תבנית img_parallax) = תמיד parallax כשיש; אחרת מתחלפים בין כל התמונות."""
+    picker.n_wide += 1
+    # img_parallax: כל shot רחב שני הוא parallax (גם כשיש רק תמונה מופרדת אחת), והשאר מתחלפים
+    info = picker.parallax() if prefer_parallax and picker.n_wide % 2 == 1 else None
+    if not info and prefer_parallax:   # התור של "לא parallax": תמונה אחרת (בלי הפרדה), אם יש
+        others = [i for i in picker.full if not i.cutout]
+        if others:
+            info = others[picker.n_hero % len(others)]
+            picker.n_hero += 1
+            return kind, info.key, None
+    if not info:
+        info = picker.hero()
+    if info.cutout:
+        return "parallax", info.key, None
+    return kind, info.key, None
+
+
+def _kinds(variant: str, count: int, problem_shots: int) -> list[str]:
+    """סדר סוגי ה-shots בגוף הריל לפי התבנית."""
+    if variant == "img_problem":
+        problem = max(1, min(problem_shots, count - 1)) if count > 1 else 0
+        rest = ["solution"] + [("detail" if i % 2 == 0 else "hero") for i in range(count)]
+        return (["problem"] * problem + rest)[:count]
+    if variant == "img_details":
+        return [("hero" if i % 3 == 2 else "detail") for i in range(count)]
+    return [("hero" if i % 2 == 0 else "detail") for i in range(count)]   # img_parallax
+
+
+def _transitions(shots: list[Shot]) -> None:
+    """מעבר לכל חיתוך: whip בין shots מאותו סוג "רחב", punch כשנכנסים לתקריב / לפתרון / למחיר."""
+    for prev, cur in zip(shots, shots[1:]):
+        if prev.kind == "hidden":
+            continue
+        if cur.kind in ("detail", "solution", "card"):
+            cur.enter = "punch"
+        else:
+            prev.exit, cur.enter = "whip", "whip"
+
+
+def plan_body(start: float, end: float, gaps: list[float], kinds: list[str] | None,
+              picker: _Picker, bounds: list[float], variant: str = "img_parallax",
+              direction: int = 1) -> list[Shot]:
+    """ה-shots בין start ל-end (בלי כרטיס מחיר)."""
+    edges = [start, *pace_cuts(start, end, gaps), end]
+    count = len(edges) - 1
+    if kinds is None:
+        first_scene_end = bounds[1] if len(bounds) > 1 else end
+        problem = sum(1 for a in edges[:-1] if a < first_scene_end - 0.3)
+        kinds = _kinds(variant, count, problem)
+    shots = []
+    for i, (a, b) in enumerate(zip(edges, edges[1:])):
+        kind = kinds[i % len(kinds)]
+        box = None
+        if kind == "detail":
+            key, box = picker.detail()
+        elif kind in ("hero", "solution"):
+            kind_used, key, box = _hero_shot(picker, kind, variant == "img_parallax")
+            kind = "solution" if kind == "solution" else kind_used
+        else:   # problem
+            key = picker.hero().key
+        shots.append(Shot(start=round(a, 3), duration=round(b - a, 3), kind=kind, image=key, box=box,
+                          scene=scene_at(bounds, a), direction=direction if i % 2 == 0 else -direction))
+    return shots
+
+
+def plan_shots(variant: str, infos: list[ImageInfo], total: float, bounds: list[float],
+               words: list | None = None, voice_offset: float = 0.0, hidden: float = 0.0,
+               with_card: bool = True) -> list[Shot]:
+    """כל ה-shots של הריל: (פתיחה מוסתרת) + גוף בקצב הקריינות + כרטיס מחיר.
+
+    bounds = זמני ההתחלה של סצנות התסריט (לטקסט על המסך ולשלב ה"בעיה").
+    hidden = הזמן שקליפ הפתיחה של נועה מכסה: shot אחד סטטי וזול (לא רואים אותו)."""
+    picker = _Picker(infos)
+    gaps = word_gaps(words or [], voice_offset)
+    total = _frames(total)
+    shots: list[Shot] = []
+    body_start = 0.0
+    if hidden >= SHOT_MIN:
+        body_start = _frames(hidden)
+        shots.append(Shot(start=0.0, duration=body_start, kind="hidden", image=picker.full[0].key))
+    last_scene = total - (bounds[-1] if len(bounds) > 1 else 0.0)
+    card = card_start(total, gaps, last_scene) if with_card else total
+    card = max(card, body_start + SHOT_MIN) if with_card else card
+    if card - body_start >= SHOT_MIN:
+        body = plan_body(body_start, card, gaps, None, picker, bounds, variant)
+        if not hidden:
+            body[0].enter = "punch"    # פתיחה ב-zoom-punch: עוצר את הגלילה
+        shots += body
+    if with_card:
+        info = picker.cut[0] if picker.cut else picker.full[0]
+        shots.append(Shot(start=card, duration=round(total - card, 3), kind="card", image=info.key,
+                          scene=len(bounds) - 1))
+    _transitions(shots)
+    return shots
+
+
+def shots_between(start: float, end: float, infos: list[ImageInfo], words: list | None = None,
+                  voice_offset: float = 0.0, direction: int = 1) -> list[Shot]:
+    """השלמה ל"וידאו קודם" (הסרטון נגמר): תקריבים ו-parallax של אותו מוצר, בקצב הקריינות."""
+    picker = _Picker(infos)
+    shots = plan_body(start, end, word_gaps(words or [], voice_offset), ["detail", "hero"], picker,
+                      [0.0], direction=direction)
+    shots[0].enter = "punch"
+    _transitions(shots)
+    return shots
+
+
+# ---------- לוחות (Pillow) ----------
+
+def _cover_window(region: Box, focus: Box, aspect: float) -> Box | None:
+    """חלון ביחס המסך בתוך region, ממורכז על focus. None = המוצר רחב מהחלון (ייחתך)."""
+    rx0, ry0, rx1, ry1 = region
+    rw, rh = rx1 - rx0, ry1 - ry0
+    h = rh
+    w = h * aspect
+    if w > rw:
+        w, h = rw, rw / aspect
+    fx0, fy0, fx1, fy1 = focus
+    if fx1 - fx0 > w * 1.05:
+        return None
+    cx, cy = (fx0 + fx1) / 2, (fy0 + fy1) / 2
+    x0 = min(max(rx0, cx - w / 2), rx1 - w)
+    y0 = min(max(ry0, cy - h / 2), ry1 - h)
+    return round(x0), round(y0), round(x0 + w), round(y0 + h)
+
+
+def _blur_bg(img, W: int, H: int):
+    from PIL import ImageEnhance, ImageFilter, ImageOps
+    small = ImageOps.fit(img, (W // 8, H // 8))
+    return ImageEnhance.Brightness(small.filter(ImageFilter.GaussianBlur(6))).enhance(0.88).resize((W, H))
+
+
+def hero_plate(info: ImageInfo, out: Path, problem: bool = False) -> tuple[Path, tuple[float, float]]:
+    """לוח 1080x1920 לתמונה (או לאזור הנקי שלה) ונקודת המוקד (מרכז המוצר, 0-1).
+    המוצר נכנס במלואו: cover כשהוא צר מספיק, אחרת על רקע מטושטש של אותה תמונה.
+    problem = דהוי, כהה וקר יותר (שלב ה"בעיה")."""
+    from PIL import Image, ImageEnhance
+    from src.content.video import H, W
+    with Image.open(info.path) as raw:
+        img = raw.convert("RGB")
+    region = info.clean_box or (0, 0, *img.size)
+    window = _cover_window(region, info.bbox, W / H)
+    bx0, by0, bx1, by1 = info.bbox
+    if window:
+        plate = img.crop(window).resize((W, H), Image.LANCZOS)
+        sx = W / (window[2] - window[0])
+        focus = (((bx0 + bx1) / 2 - window[0]) * sx / W, ((by0 + by1) / 2 - window[1]) * sx / H)
+    else:
+        part = img.crop(region)
+        plate = _blur_bg(part, W, H)
+        scale = min((W - 80) / part.width, (H - 520) / part.height)
+        fg = part.resize((round(part.width * scale), round(part.height * scale)), Image.LANCZOS)
+        x, y = (W - fg.width) // 2, (H - fg.height) // 2 - 140
+        plate.paste(fg, (x, y))
+        focus = ((x + ((bx0 + bx1) / 2 - region[0]) * scale) / W,
+                 (y + ((by0 + by1) / 2 - region[1]) * scale) / H)
+    if problem:
+        plate = ImageEnhance.Brightness(ImageEnhance.Color(plate).enhance(0.25)).enhance(0.82)
+        r, g, b = plate.split()
+        plate = Image.merge("RGB", (r.point(lambda v: v * 0.94), g, b.point(lambda v: min(255, v * 1.06 + 6))))
+    plate.save(out, "JPEG", quality=92)
+    return out, (min(1.0, max(0.0, focus[0])), min(1.0, max(0.0, focus[1])))
+
+
+def detail_plate(info: ImageInfo, box: Box, out: Path) -> Path:
+    from PIL import Image
+    from src.content.video import H, W
+    with Image.open(info.path) as raw:
+        raw.convert("RGB").crop(box).resize((W, H), Image.LANCZOS).save(out, "JPEG", quality=92)
+    return out
+
+
+def parallax_layers(info: ImageInfo, folder: Path) -> tuple[Path, Path, tuple[int, int]]:
+    """שתי שכבות ל-2.5D: רקע "סטודיו" בצבע הרקע של התמונה, והמוצר המופרד עם צל רך.
+    מחזיר (רקע, מוצר, מרכז המוצר על המסך)."""
+    from PIL import Image, ImageFilter
+    from src.content.video import H, SAFE_BOTTOM, SAFE_TOP, W
+    bg_path, fg_path = folder / f"{info.key}.studio.jpg", folder / f"{info.key}.fg.png"
+    base = info.bg_color
+    light = tuple(min(255, round(c + (255 - c) * 0.35)) for c in base)
+    dark = tuple(round(c * 0.72) for c in base)
+    # רדיאלי: בהיר במרכז-מעלה, כהה בשוליים (קטן ואז מוגדל - זול)
+    small_w, small_h = W // 8, H // 8
+    grad = Image.new("RGB", (small_w, small_h))
+    px = grad.load()
+    cx, cy = small_w / 2, small_h * 0.42
+    reach = (small_w ** 2 + small_h ** 2) ** 0.5 * 0.6
+    for y in range(small_h):
+        for x in range(small_w):
+            r = min(1.0, ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5 / reach)
+            px[x, y] = tuple(round(a + (b - a) * r) for a, b in zip(light, dark))
+    grad.resize((W, H), Image.BICUBIC).save(bg_path, "JPEG", quality=92)
+
+    with Image.open(info.cutout) as raw:
+        cut = raw.convert("RGBA")
+    box_w, box_h = round(W * 0.78), round((SAFE_BOTTOM - SAFE_TOP) * 0.80)
+    scale = min(box_w / cut.width, box_h / cut.height)
+    cut = cut.resize((max(1, round(cut.width * scale)), max(1, round(cut.height * scale))), Image.LANCZOS)
+    pad = 60
+    canvas = Image.new("RGBA", (cut.width + 2 * pad, cut.height + 2 * pad), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    alpha = cut.getchannel("A").point(lambda v: round(v * 0.38))
+    shadow.paste(Image.new("RGBA", cut.size, (0, 0, 0, 255)), (pad + 12, pad + 28), alpha)
+    canvas = Image.alpha_composite(canvas, shadow.filter(ImageFilter.GaussianBlur(18)))
+    canvas.alpha_composite(cut, (pad, pad))
+    canvas.save(fg_path)
+    center = (W // 2, round(SAFE_TOP + (SAFE_BOTTOM - SAFE_TOP) * 0.42))
+    return bg_path, fg_path, center
+
+
+# ---------- ffmpeg ----------
+
+def _num(x: float) -> str:
+    return f"{x:.4f}".rstrip("0").rstrip(".") or "0"
+
+
+def motion(duration: float, z0: float, z1: float, fx: tuple[float, float], fy: tuple[float, float],
+           enter: str = "", exit: str = "", direction: int = 1) -> str:
+    """scale+crop על לוח 1080x1920: zoom מ-z0 ל-z1 ותנועה ממוקד (fx[0], fy[0]) ל-(fx[1], fy[1]),
+    עם zoom-punch / whip בכניסה ו-whip ביציאה (+ טשטוש תנועה אופקי בזמן ה-whip)."""
+    from src.content.video import FPS, H, W
+    d = max(duration, 0.1)
+    T = f"(n/{FPS})"
+    p = f"clip({T}/{_num(d)},0,1)"
+    ease = f"({p}*{p}*(3-2*{p}))"
+    zoom = f"({_num(z0)}+{_num(z1 - z0)}*{ease})"
+    win = f"max(0,1-{T}/{_num(WHIP)})" if enter == "whip" else "0"
+    wout = f"clip(({T}-{_num(d - WHIP)})/{_num(WHIP)},0,1)" if exit == "whip" else "0"
+    if enter == "punch":
+        zoom += f"*(1+{_num(PUNCH_ZOOM)}*pow(max(0,1-{T}/{_num(PUNCH)}),2))"
+    if enter == "whip":
+        zoom += f"*(1+{_num(WHIP_ZOOM)}*{win})"
+    if exit == "whip":
+        zoom += f"*(1+{_num(WHIP_ZOOM)}*{wout})"
+    px = f"({_num(fx[0])}+{_num(fx[1] - fx[0])}*{ease})"
+    py = f"({_num(fy[0])}+{_num(fy[1] - fy[0])}*{ease})"
+    # whip: יוצאים לקצה אחד (direction) ונכנסים מהקצה השני
+    edge_out, edge_in = (1, 0) if direction > 0 else (0, 1)
+    x = f"(iw-ow)*({px}*(1-{win})*(1-{wout})+{edge_in}*{win}+{edge_out}*{wout})"
+    y = f"(ih-oh)*{py}"
+    parts = [f"scale=w='trunc({W}*{zoom}/2)*2':h=-2:eval=frame", f"crop={W}:{H}:x='{x}':y='{y}'"]
+    blur = []
+    if enter == "whip":
+        blur.append(f"lt(t,{_num(WHIP)})")
+    if exit == "whip":
+        blur.append(f"gt(t,{_num(d - WHIP)})")
+    if blur:
+        parts.append(f"avgblur=sizeX=36:sizeY=2:enable='{'+'.join(blur)}'")
+    return ",".join(parts)
+
+
+def shot_graph(shot: Shot, focus: tuple[float, float] = (0.5, 0.5), parallax_pos: tuple[int, int] | None = None,
+               text_fade: bool = True) -> str:
+    """filter_complex ל-shot אחד. קלטים: [0] לוח/רקע, ([1] המוצר ב-parallax), ואחרון - שכבת הטקסט."""
+    from src.content.video import FPS, H, TO_TV, W
+    d = shot.duration
+    fade = "fade=in:st=0:d=0.3:alpha=1," if text_fade else ""
+    if shot.kind == "hidden":
+        base = f"[0:v]fps={FPS},scale={W}:{H},setsar=1[base]"
+        txt = 1
+    elif parallax_pos is not None:
+        # 2.5D: הרקע מתרחק לאט וזז לכיוון אחד, המוצר זז לכיוון השני; מעל שניהם zoom-in של
+        # "המצלמה" - כך המוצר גדל יחסית לרקע
+        p = f"clip(n/{FPS}/{_num(d)},0,1)"
+        cx, cy = parallax_pos
+        drift = 40 * shot.direction
+        bg = (f"[0:v]fps={FPS},scale=w='trunc({W}*(1.10-0.06*{p})/2)*2':h=-2:eval=frame,"
+              f"crop={W}:{H}:x='(iw-ow)*(0.5-{0.5 * shot.direction:g}*{p})':y='(ih-oh)/2'[bg]")
+        fg = f"[1:v]fps={FPS},format=rgba[fg]"
+        tp = f"clip(t/{_num(d)},0,1)"
+        over = (f"[bg][fg]overlay=x='{cx}-overlay_w/2+{drift}*{tp}':y='{cy}-overlay_h/2':"
+                f"eval=frame:format=auto,setsar=1")
+        camera = motion(d, 1.0, 1.08, (0.5, 0.5), (cy / H, cy / H), shot.enter, shot.exit, shot.direction)
+        base = f"{bg};{fg};{over},{camera}[base]"
+        txt = 2
+    else:
+        zooms = {"detail": (1.0, 1.08), "problem": (1.04, 1.12), "card": (1.0, 1.05)}
+        z0, z1 = zooms.get(shot.kind, (1.0, 1.14))
+        fx, fy = focus
+        # zoom/pan חכם: מתחילים מהמרכז ומתקרבים אל מרכז המוצר
+        move = motion(d, z0, z1, (0.5, fx), (0.5, fy), shot.enter, shot.exit, shot.direction)
+        base = f"[0:v]fps={FPS},setsar=1,{move}[base]"
+        txt = 1
+    return (f"{base};[{txt}:v]format=rgba,{fade}null[txt];"
+            f"[base][txt]overlay=0:0,{TO_TV}[out]")
+
+
+def render_shot(shot: Shot, info: ImageInfo, overlay: Path, out: Path, ffmpeg: str, folder: Path,
+                preset: str = "veryfast", encode: list | None = None, text_fade: bool = True,
+                cache: dict | None = None) -> Path:
+    """מרנדר shot אחד לקטע mp4 (אותם הגדרות קידוד כמו הסצנות הרגילות)."""
+    from src.content.video import COLOR_FLAGS, FPS, _run
+    cache = cache if cache is not None else {}
+    d = f"{shot.duration:.3f}"
+    still = ["-loop", "1", "-framerate", str(FPS), "-t", d, "-i"]
+    pos = None
+    focus = (0.5, 0.5)
+    if shot.kind == "parallax" or (shot.kind in ("card", "solution") and info.cutout):
+        key = ("parallax", info.key)
+        if key not in cache:
+            cache[key] = parallax_layers(info, folder)
+        bg, fg, pos = cache[key]
+        inputs = [*still, str(bg), *still, str(fg)]
+    elif shot.kind == "detail" and shot.box:
+        key = ("detail", info.key, shot.box)
+        if key not in cache:
+            cache[key] = detail_plate(info, shot.box, folder / f"{info.key}.detail{len(cache)}.jpg")
+        inputs = [*still, str(cache[key])]
+    else:
+        problem = shot.kind == "problem"
+        key = ("hero", info.key, problem)
+        if key not in cache:
+            cache[key] = hero_plate(info, folder / f"{info.key}.{'problem' if problem else 'hero'}.jpg", problem)
+        plate, focus = cache[key]
+        inputs = [*still, str(plate)]
+    _run([ffmpeg, "-y", "-v", "error", *inputs, *still, str(overlay),
+          "-filter_complex", shot_graph(shot, focus, pos, text_fade), "-map", "[out]",
+          "-t", d, "-r", str(FPS), "-an",
+          "-c:v", "libx264", "-preset", "ultrafast" if shot.kind == "hidden" else preset, *(encode or []),
+          "-crf", "22", "-pix_fmt", "yuv420p", *COLOR_FLAGS, str(out)])
+    return out
+
+
+def describe(shots: list[Shot]) -> list[dict]:
+    """תיאור קצר של ה-shots (ל-manifest, לבדיקות ול-demo)."""
+    return [{"start": s.start, "end": s.end, "kind": s.kind, "image": s.image,
+             "enter": s.enter, "exit": s.exit} for s in shots]

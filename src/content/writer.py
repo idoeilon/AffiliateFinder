@@ -206,6 +206,7 @@ class Draft:
     sub_id: str = ""                      # מזהה הטיוטה בלינק השותפים (מעקב הזמנות לפי פוסט)
     slot_type: str = ""                   # core / wildcard ("מציאה חמה") - להשוואה בלולאת הלמידה
     template: str = ""                    # תבנית הריל: video_first / images
+    template_variant: str = ""            # תבנית המשנה של התמונות (img_parallax / img_problem / img_details)
     render_timings: dict = field(default_factory=dict)  # זמני רינדור לפי שלב (לא נשמר בטיוטה)
     visual_qa: dict = field(default_factory=dict)       # הבדיקה הוויזואלית של הריל (src/content/reel_qa.py)
 
@@ -241,6 +242,7 @@ class Draft:
             "sub_id": self.sub_id,
             "slot_type": self.slot_type,
             "template": self.template,
+            "template_variant": self.template_variant,
             "visual_qa": self.visual_qa,
         }
 

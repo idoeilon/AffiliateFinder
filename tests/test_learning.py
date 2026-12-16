@@ -156,3 +156,40 @@ def test_runner_learning_without_data_is_deterministic(tmp_path):
     from src.content.runner import learning_for
     assert learning_for({}, tmp_path / "a.db") == {"selection": {}, "hook_hint": ""}
     assert learning_for({"learning": {"enabled": False}}, tmp_path / "a.db")["selection"] == {}
+
+
+# ---------- תבניות ריל ----------
+
+def post_with_template(db, variant, views, replies=0, n=[1000]):
+    n[0] += 1
+    draft = write_draft(FakeClient(response(good_data())), product(id=str(n[0]), category="kitchen"),
+                        RATE, PROMPT, CFG)
+    draft.template, draft.template_variant = "images", variant
+    draft_id = queue.add_draft(db, draft, at(10, 9))
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE drafts SET status='published', fb_video_id='V', fb_post_id='P' WHERE id=?",
+                     (draft_id,))
+    save_metrics(db, draft_id, "facebook", {"views": views}, at(12, 21))
+    for i in range(replies):
+        cl.record(db, "facebook", draft_id, f"u{i}", f"c{i}", at(12, 13), "sent")
+
+
+def test_weekly_summary_compares_image_variants(tmp_path):
+    db = tmp_path / "a.db"
+    for _ in range(5):
+        post_with_template(db, "img_problem", 3000, replies=2)
+        post_with_template(db, "img_parallax", 1000)
+    post_with_template(db, "img_details", 500)
+    stats = learning.stats_with_clicks(db)
+    cmp = learning.template_comparison(stats)
+    assert cmp["img_problem"]["posts"] == 5 and cmp["img_problem"]["clicks"] == 2
+    text = learning.weekly_summary(db)
+    assert "תבניות ריל" in text and "בעיה ← פתרון" in text and "תקריבים" in text
+    assert "תבנית מובילה: תמונות · בעיה ← פתרון" in text
+
+
+def test_weekly_summary_templates_too_early(tmp_path):
+    db = tmp_path / "a.db"
+    post_with_template(db, "img_problem", 3000)
+    post_with_template(db, "img_details", 100)
+    assert "עוד מוקדם להשוות" in learning.weekly_summary(db)

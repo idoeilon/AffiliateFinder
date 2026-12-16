@@ -299,7 +299,8 @@ def test_ad_like_video_is_not_used_and_flagged(tmp_path, monkeypatch):
     alerts = []
     draft = draft_with_video()
     params = runner.choose_template(draft, {}, tmp_path, None, alerts.append)
-    assert params == {"use_video": False} and draft.template == "images"
+    assert params["use_video"] is False and draft.template == "images"
+    assert params["image_variant"] == draft.template_variant != ""      # תבנית התמונות בקצב
     assert len(alerts) == 1 and "פרסומת" in alerts[0] and "קופסת ביצים" in alerts[0]
 
 
@@ -307,10 +308,12 @@ def test_short_video_and_no_video_use_images(tmp_path, monkeypatch):
     monkeypatch.setattr(vc, "check_product", lambda *a, **k: vc.VideoCheck(usable_seconds=4, ranges=[(0, 4)]))
     alerts = []
     draft = draft_with_video()
-    assert runner.choose_template(draft, {}, tmp_path, None, alerts.append) == {"use_video": False}
+    off = {"image_template": {"enabled": False}}     # בלי תבנית התמונות החדשה = כמו קודם
+    assert runner.choose_template(draft, off, tmp_path, None, alerts.append) == {"use_video": False}
     assert alerts == []
     plain = write_draft(FakeClient(response(good_data())), product(), RATE, PROMPT, CFG)
-    assert runner.choose_template(plain, {}, tmp_path, None) == {} and plain.template == "images"
+    assert runner.choose_template(plain, off, tmp_path, None) == {} and plain.template == "images"
+    assert "image_variant" in runner.choose_template(plain, {}, tmp_path, None)
 
 
 # ---------- רינדור (ffmpeg אמיתי) ----------

@@ -1,0 +1,121 @@
+"""הכנת התמונות לתבנית התמונות: הפרדת מוצר מרקע, טקסט (OCR מדומה), אזור נקי ודירוג."""
+
+import shutil
+from pathlib import Path
+
+import pytest
+
+from PIL import Image, ImageDraw
+
+from src.content import image_prep as ip
+
+TSV_HEAD = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+
+
+def plain_product(path: Path, hole: bool = True) -> Path:
+    img = Image.new("RGB", (800, 800), (250, 250, 250))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((250, 200, 550, 650), 40, fill=(60, 120, 200))
+    if hole:   # חלק לבן בתוך המוצר - לא אמור להפוך לשקוף
+        d.ellipse((330, 300, 470, 440), fill=(250, 250, 250))
+    img.save(path)
+    return path
+
+
+def busy_product(path: Path) -> Path:
+    img = Image.new("RGB", (800, 800))
+    d = ImageDraw.Draw(img)
+    for i in range(0, 800, 40):
+        for j in range(0, 800, 40):
+            d.rectangle((i, j, i + 39, j + 39), fill=((i * 7) % 256, (j * 5) % 256, (i + j) % 256))
+    img.save(path)
+    return path
+
+
+def test_parse_boxes_keeps_confident_words():
+    tsv = (TSV_HEAD
+           + "5\t1\t1\t1\t1\t1\t10\t20\t100\t40\t91\tSALE\n"
+           + "5\t1\t1\t1\t1\t2\t0\t0\t10\t10\t30\tNOISE\n"
+           + "5\t1\t1\t1\t1\t3\t0\t0\t10\t10\t95\t|:\n")
+    assert ip.parse_boxes(tsv) == [(10, 20, 110, 60)]
+
+
+def test_plain_background_gives_cutout_with_filled_holes(tmp_path):
+    info = ip.analyze("image_1", plain_product(tmp_path / "p.jpg"), tmp_path)
+    assert info.plain_bg and info.cutout and info.cutout.exists()
+    x0, y0, x1, y1 = info.bbox
+    assert abs(x0 - 250) < 12 and abs(y0 - 200) < 12 and abs(x1 - 551) < 12 and abs(y1 - 651) < 12
+    with Image.open(info.cutout) as cut:
+        alpha = cut.getchannel("A")
+        assert alpha.getpixel((cut.width // 2, 170)) == 255     # החור הלבן בתוך המוצר מלא
+        assert alpha.getpixel((2, 2)) == 0                      # הרקע שקוף
+    assert info.full_frame_ok and not info.big_text
+
+
+def test_busy_background_has_no_cutout_but_has_bbox(tmp_path):
+    info = ip.analyze("image_1", busy_product(tmp_path / "b.jpg"), tmp_path)
+    assert not info.plain_bg and info.cutout is None
+    x0, y0, x1, y1 = info.bbox
+    assert 0 <= x0 < x1 <= 800 and 0 <= y0 < y1 <= 800
+
+
+def test_big_text_allows_only_clean_crop(tmp_path):
+    path = plain_product(tmp_path / "t.jpg")
+    ocr = lambda p: [(40, 40, 760, 130)]       # שורת טקסט גדולה בראש התמונה
+    info = ip.analyze("image_1", path, tmp_path, ocr)
+    assert info.big_text and not info.full_frame_ok and info.usable
+    assert info.cutout is None                                 # cutout היה מביא את הטקסט
+    assert not ip.intersects(info.clean_box, (40, 40, 760, 130))
+    assert info.clean_box[1] >= 130
+    for box in ip.detail_boxes(info):
+        assert not ip.intersects(box, (40, 40, 760, 130))
+
+
+def test_small_text_is_kept_out_of_details_only(tmp_path):
+    path = plain_product(tmp_path / "s.jpg")
+    info = ip.analyze("image_1", path, tmp_path, lambda p: [(600, 740, 660, 760)])
+    assert not info.big_text and info.clean_box == (0, 0, 800, 800)
+    assert all(not ip.intersects(b, (600, 740, 660, 760)) for b in ip.detail_boxes(info))
+
+
+def test_ranking_prefers_clean_images_and_drops_text_without_clean_area(tmp_path):
+    media = {"image_1": plain_product(tmp_path / "a.jpg"), "image_2": plain_product(tmp_path / "b.jpg"),
+             "image_3": busy_product(tmp_path / "c.jpg")}
+    text = {"a.jpg": [(40, 40, 760, 130)],                    # טקסט גדול, יש אזור נקי
+            "b.jpg": [(0, y, 800, y + 60) for y in range(0, 800, 110)]}   # טקסט בכל מקום
+    infos = ip.prepare_images(media, tmp_path / "w", lambda p: text.get(Path(p).name, []))
+    assert [i.key for i in infos] == ["image_3", "image_1"]
+    assert infos[0].full_frame_ok and not infos[1].full_frame_ok
+
+
+def test_all_text_images_fall_back_to_best_crop(tmp_path):
+    media = {"image_1": plain_product(tmp_path / "a.jpg")}
+    rows = [(0, y, 800, y + 60) for y in range(0, 800, 110)]
+    infos = ip.prepare_images(media, tmp_path / "w", lambda p: rows)
+    assert len(infos) == 1 and infos[0].clean_box
+
+
+def test_ocr_failure_is_not_fatal(tmp_path):
+    def broken(path):
+        raise RuntimeError("tesseract boom")
+    info = ip.analyze("image_1", plain_product(tmp_path / "p.jpg"), tmp_path, broken)
+    assert info.text_boxes == [] and info.usable
+
+
+def test_tesseract_missing_returns_none(monkeypatch):
+    monkeypatch.setattr(ip.shutil, "which", lambda name: None)
+    assert ip.tesseract_boxes() is None
+
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "image_template"
+
+
+@pytest.mark.skipif(not shutil.which("tesseract"), reason="tesseract לא מותקן")
+def test_real_tesseract_finds_sale_banner_and_not_products(tmp_path):
+    """באנר "HOT SALE" (לבן על אדום) מזוהה; תוויות הצנצנות לא נחשבות טקסט."""
+    ocr = ip.tesseract_boxes()
+    for name in ("sponge_3", "spice_3", "box_3"):
+        info = ip.analyze("image_1", FIXTURES / f"{name}.jpg", tmp_path, ocr)
+        assert info.big_text and info.clean_box[1] >= 121, name
+    for name in ("sponge_1", "spice_1", "spice_2"):
+        assert not ip.analyze("image_1", FIXTURES / f"{name}.jpg", tmp_path, ocr).big_text, name

@@ -149,7 +149,8 @@ def draft_from_data(data: dict):
                  reel_script=data.get("reel_script", ""), reel_caption=data.get("reel_caption", ""),
                  short_name=data.get("short_name", ""), scenes=list(data.get("reel_scenes") or []),
                  voiceover=data.get("voiceover", ""), voice_path=data.get("voice_path", ""),
-                 voice_seconds=float(data.get("voice_seconds") or 0.0))
+                 voice_seconds=float(data.get("voice_seconds") or 0.0),
+                 template_variant=data.get("template_variant", ""))
 
 
 def needs_video(row: dict) -> bool:
@@ -169,7 +170,8 @@ def render_row(row: dict, render: Callable, db_path: Path) -> dict:
         draft = draft_from_data(json.loads(fresh.get("data") or "{}"))
         path = render(draft)
         if path:
-            queue.set_video(db_path, fresh["id"], path, draft.music_track, draft.visual_qa)
+            queue.set_video(db_path, fresh["id"], path, draft.music_track, draft.visual_qa,
+                            draft.template, draft.template_variant)
         return queue.get_draft(db_path, fresh["id"]) or fresh
 
 
