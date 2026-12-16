@@ -396,7 +396,8 @@ def _controls(items: list[dict], cfg: dict) -> str:
 
 
 def _logo(cfg: dict, up: str = "") -> str:
-    inner = (f'<img src="{_esc(cfg["logo_url"])}" alt="{_esc(_cat(cfg)["title"])}">'
+    from src.publish.bio_page import logo_src
+    inner = (f'<img src="{_esc(logo_src(cfg, up))}" alt="{_esc(_cat(cfg)["title"])}">'
              if cfg.get("logo_url") else "🛍️")
     return f'<a class="logo" href="{up}index.html">{inner}</a>'
 
@@ -426,11 +427,13 @@ def _footer(items: list[dict], cfg: dict, depth: int = 0) -> str:
 
 
 def og_head(cfg: dict, title: str, description: str, image: str, path: str = "") -> str:
-    """Open Graph + description + canonical לכל דף. og:url ו-canonical רק כשיש site_url (https)."""
-    from src.publish.bio_page import _og_tags, _page_url
+    """Open Graph + description + canonical + favicon לכל דף. og:url ו-canonical רק כשיש site_url (https).
+    בלי תמונת מוצר - הלוגו (גרסת 1080)."""
+    from src.publish.bio_page import _og_tags, _page_url, favicon, logo_og
     url = _page_url(cfg, path)
-    image = image or str(cfg.get("logo_url") or "")
-    head = f'<meta name="description" content="{_esc(description)}">\n' if description else ""
+    image = image or logo_og(cfg)
+    head = favicon(cfg, "../" * path.count("/"))
+    head += f'<meta name="description" content="{_esc(description)}">\n' if description else ""
     head += _og_tags(title, description, image if image.startswith("https://") else "", url)
     if url:
         head += f'<link rel="canonical" href="{_esc(url)}">\n'

@@ -19,6 +19,8 @@
 - מגבלות: עיכוב אקראי 2–15 דקות לפני כל תשובה, עד max_per_hour (20) תשובות בשעה,
   תשובה אחת למשתמש בכל פוסט (גם מול comment_replies של תגובה->לינק), לא עונים לעצמנו,
   וכל תשובה עם לינק כוללת גילוי נאות.
+- פרטיות: תוכן התגובה ושם המשתמש נמחקים scrub_days (14) ימים אחרי סיום הטיפול;
+  שאר הרשומה (מזהים, סיווג, תשובה) נמחקת אחרי retention_days. מתואר בדף הפרטיות כשהסוכן דלוק.
 
 כשהסוכן פועל, עבודת תגובה->לינק הנפרדת לא נרשמת (הסוכן מטפל גם בבקשות לינק).
 """
@@ -65,7 +67,8 @@ DEFAULTS = {
     "delay_max_minutes": 15,
     "max_per_hour": 20,
     "thanks_ratio": 0.3,            # חלק המחמאות שמקבלות "תודה"
-    "retention_days": 90,           # רשומות (כולל טקסט התגובה) נמחקות אחרי N ימים
+    "retention_days": 90,           # רשומות (מזהים, סיווג ותשובה) נמחקות אחרי N ימים
+    "scrub_days": 14,               # תוכן התגובה ושם המשתמש נמחקים N ימים אחרי סיום הטיפול
     "instagram_public_reply": "שלחתי לך בפרטי 💌",
     "instagram_public_link_reply": "הלינק בביו 🔗",
     "instagram_dm": "היי! הנה הלינק למוצר 👇\n{link}\n(קישור שותפים - ייתכן שאקבל עמלה, בלי עלות נוספת לך)",
@@ -107,6 +110,7 @@ CREATE TABLE IF NOT EXISTS engagement (
     heart TEXT,                    -- אינסטגרם: pending (מחכה ללב ידני) / listed (נשלח ברשימה היומית)
     telegram_message_id INTEGER,
     error TEXT,
+    handled_at TEXT,               -- מתי הטיפול הסתיים (נשלח / דולג / הוסתר / בלי תשובה)
     account_id TEXT NOT NULL DEFAULT 'default',  -- חשבון (ריבוי חשבונות)
     UNIQUE (platform, comment_id)
 );
@@ -178,6 +182,9 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    # טבלה מגרסה קודמת: עמודת handled_at נוספה אחר כך
+    if "handled_at" not in {r[1] for r in conn.execute("PRAGMA table_info(engagement)")}:
+        conn.execute("ALTER TABLE engagement ADD COLUMN handled_at TEXT")
     return conn
 
 
@@ -199,7 +206,14 @@ def get(db_path: Path, row_id: int) -> dict | None:
     return dict(row) if row else None
 
 
-def _update(db_path: Path, row_id: int, **values) -> None:
+# מצבים סופיים: הטיפול בתגובה הסתיים, ומכאן נספרים scrub_days
+DONE_STATES = ("old", "sent", "failed", "skipped", "hidden", "no_reply")
+
+
+def _update(db_path: Path, row_id: int, now: datetime | None = None, **values) -> None:
+    """עדכון רשומה. מעבר למצב סופי עם now רושם את handled_at."""
+    if now is not None and values.get("state") in DONE_STATES:
+        values["handled_at"] = _iso(now)
     sets = ", ".join(f"{k} = ?" for k in values)
     with _connect(db_path) as conn:
         conn.execute(f"UPDATE engagement SET {sets} WHERE id = ?", (*values.values(), row_id))
@@ -210,6 +224,18 @@ def purge_old(db_path: Path, now: datetime, days: int) -> int:
     with _connect(db_path) as conn:
         return conn.execute("DELETE FROM engagement WHERE seen_at < ?",
                             (_iso(now - timedelta(days=days)),)).rowcount
+
+
+def scrub_handled(db_path: Path, now: datetime, days: int) -> int:
+    """מדיניות הפרטיות: תוכן התגובה ושם המשתמש נמחקים days ימים אחרי סיום הטיפול.
+    רשומה סופית בלי handled_at (מגרסה קודמת) נספרת מ-seen_at. ממתינות לטיפול לא נמחקות."""
+    cutoff = _iso(now - timedelta(days=days))
+    marks = ", ".join("?" for _ in DONE_STATES)
+    with _connect(db_path) as conn:
+        return conn.execute(
+            f"UPDATE engagement SET text = NULL, user_name = NULL WHERE state IN ({marks})"
+            " AND COALESCE(handled_at, sent_at, seen_at) < ? AND (text IS NOT NULL OR user_name IS NOT NULL)",
+            (*DONE_STATES, cutoff)).rowcount
 
 
 def forget_user(db_path: Path, ident: str) -> int:
@@ -339,9 +365,11 @@ class EngagementAgent:
                         state = "old" if written is not None and written < oldest else "new"
                         cur = conn.execute(
                             "INSERT OR IGNORE INTO engagement (platform, comment_id, parent_id, draft_id, user_id,"
-                            " user_name, text, written_at, seen_at, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            " user_name, text, written_at, seen_at, state, handled_at)"
+                            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                             (platform, c["id"], c["parent"], row["id"], c["user"], c["name"][:80],
-                             c["text"][:1000], c["written"], _iso(now), state))
+                             c["text"][:1000], c["written"], _iso(now), state,
+                             _iso(now) if state == "old" else None))
                         added += cur.rowcount if state == "new" else 0
         ev.set_state(self.db_path, FETCH_KEY, _iso(cl._aware(now)))
         return added
@@ -429,10 +457,10 @@ class EngagementAgent:
                                                                       ("❌ דלג", f"engskip:{r['id']}")]])
             return
         if self._already_answered(r, seen_users):
-            _update(self.db_path, r["id"], category=category, state="no_reply", error="כבר קיבל תשובה בפוסט")
+            _update(self.db_path, r["id"], now, category=category, state="no_reply", error="כבר קיבל תשובה בפוסט")
             return
         if category == "praise" and self.rand.random() >= float(self.cfg["thanks_ratio"]):
-            _update(self.db_path, r["id"], category=category, state="no_reply")
+            _update(self.db_path, r["id"], now, category=category, state="no_reply")
             return
         reply = self.compose(category, answer, draft)
         due = now + timedelta(minutes=self.rand.uniform(float(self.cfg["delay_min_minutes"]),
@@ -506,7 +534,7 @@ class EngagementAgent:
             self._edit_message(r, "✏️ מחכה לנוסח חדש - שלחי אותו כהודעה", [[("❌ דלג", f"engskip:{row_id}")]])
             return "✏️ שלחי את הנוסח החדש בהודעה"
         if action == "engskip":
-            _update(self.db_path, row_id, state="skipped")
+            _update(self.db_path, row_id, now, state="skipped")
             if ev.get_state(self.db_path, EDITING_KEY) == str(row_id):
                 ev.set_state(self.db_path, EDITING_KEY, "")
             self._edit_message(r, "❌ דולג")
@@ -516,7 +544,7 @@ class EngagementAgent:
                 self.hide(r)
             except MetaError as exc:
                 return f"ההסתרה נכשלה: {str(exc)[:120]}"
-            _update(self.db_path, row_id, state="hidden")
+            _update(self.db_path, row_id, now, state="hidden")
             self._edit_message(r, "🙈 הוסתרה")
             return "🙈 הוסתרה"
         return "פעולה לא מוכרת"
@@ -581,16 +609,16 @@ class EngagementAgent:
                 dup = conn.execute("SELECT 1 FROM engagement WHERE platform = ? AND draft_id = ? AND user_id = ?"
                                    " AND state = 'sent'", (r["platform"], r["draft_id"], r["user_id"])).fetchone()
             if dup:
-                _update(self.db_path, r["id"], state="no_reply", error="כבר קיבל תשובה בפוסט")
+                _update(self.db_path, r["id"], now, state="no_reply", error="כבר קיבל תשובה בפוסט")
                 continue
             try:
                 self._send(r)
             except MetaError as exc:
                 self._meta_failed(r["platform"], exc, f"תשובה לתגובה {r['comment_id']}")
                 if exc.code not in cl.PERMISSION_CODES:
-                    _update(self.db_path, r["id"], state="failed", error=str(exc)[:300])
+                    _update(self.db_path, r["id"], now, state="failed", error=str(exc)[:300])
                 continue
-            _update(self.db_path, r["id"], state="sent", sent_at=_iso(now), error=None)
+            _update(self.db_path, r["id"], now, state="sent", sent_at=_iso(now), error=None)
             cl.record(self.db_path, r["platform"], r["draft_id"], r["user_id"], r["comment_id"], now,
                       "sent", "engagement")
             sent += 1
@@ -635,6 +663,7 @@ class EngagementAgent:
     def run(self, now: datetime) -> dict:
         self.blocked = set()
         purge_old(self.db_path, now, int(self.cfg["retention_days"]))
+        scrub_handled(self.db_path, now, int(self.cfg["scrub_days"]))
         added = classified = 0
         if self._due_fetch(now):
             added = self.collect(now)

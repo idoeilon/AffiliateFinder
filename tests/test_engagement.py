@@ -362,3 +362,91 @@ def test_configure_engagement_registers_jobs_and_replaces_comment_links(tmp_path
     monkeypatch.setattr(main, "load_ha_options", lambda: {})
     main.configure_engagement(bot, {}, db, pub)
     assert bot.engagement is None
+
+
+# ---------- פרטיות: מחיקת תוכן התגובה ושם המשתמש 14 יום אחרי הטיפול ----------
+
+def _insert(db, cid, state, seen, handled=None, sent=None):
+    with eg._connect(db) as conn:
+        conn.execute("INSERT INTO engagement (platform, comment_id, draft_id, user_id, user_name, text, seen_at,"
+                     " state, handled_at, sent_at) VALUES ('facebook', ?, 1, ?, 'שם משתמש', 'תוכן התגובה', ?, ?, ?, ?)",
+                     (cid, f"U{cid}", eg._iso(seen), state, handled and eg._iso(handled), sent and eg._iso(sent)))
+
+
+def test_scrub_days_default_is_14():
+    assert eg.DEFAULTS["scrub_days"] == 14
+    assert eg.settings({})["scrub_days"] == 14
+
+
+def test_text_and_username_are_deleted_14_days_after_handling(tmp_path):
+    db = tmp_path / "db.sqlite"
+    long_ago = NOW - timedelta(days=30)
+    _insert(db, "done", "skipped", long_ago, handled=NOW - timedelta(days=15))
+    _insert(db, "recent", "sent", long_ago, handled=NOW - timedelta(days=13), sent=NOW - timedelta(days=13))
+    _insert(db, "waiting", "awaiting", long_ago)                       # עוד לא טופלה - נשמרת
+    _insert(db, "legacy", "hidden", long_ago)                          # מגרסה קודמת: בלי handled_at -> seen_at
+    assert eg.scrub_handled(db, NOW, 14) == 2
+    saved = rows(db)
+    for cid in ("done", "legacy"):
+        assert saved[cid]["text"] is None and saved[cid]["user_name"] is None
+        assert saved[cid]["user_id"] and saved[cid]["state"]          # המזהים נשארים עד retention_days
+    for cid in ("recent", "waiting"):
+        assert saved[cid]["text"] == "תוכן התגובה" and saved[cid]["user_name"] == "שם משתמש"
+    assert eg.scrub_handled(db, NOW, 14) == 0                          # פעם שנייה: אין מה למחוק
+
+
+def test_handling_records_handled_at_and_run_scrubs(tmp_path):
+    db = tmp_path / "db.sqlite"
+    published(db)
+    graph = Graph(fb=[fb("c1", "U1", "זה גרוע, הגיע שבור")])
+    a = agent(db, graph, FakeClient(claude((1, "complaint", "אוי, מצטערת", True))))
+    a.run(NOW)
+    row = rows(db)["c1"]
+    assert row["state"] == "awaiting" and row["handled_at"] is None
+    a.handle("engskip", row["id"], NOW)
+    assert rows(db)["c1"]["handled_at"] == eg._iso(NOW)
+    a.run(NOW + timedelta(days=13))
+    assert rows(db)["c1"]["text"] == "זה גרוע, הגיע שבור"
+    a.run(NOW + timedelta(days=14, minutes=1))
+    assert rows(db)["c1"]["text"] is None and rows(db)["c1"]["user_name"] is None
+
+
+def test_old_table_gets_handled_at_column(tmp_path):
+    import sqlite3
+    db = tmp_path / "db.sqlite"
+    old_schema = "\n".join(line for line in eg.SCHEMA.splitlines() if "handled_at" not in line)
+    with sqlite3.connect(db) as conn:
+        conn.executescript(old_schema)
+        assert "handled_at" not in {r[1] for r in conn.execute("PRAGMA table_info(engagement)")}
+    with eg._connect(db) as conn:
+        assert "handled_at" in {r[1] for r in conn.execute("PRAGMA table_info(engagement)")}
+
+
+def test_privacy_page_has_engagement_section_only_when_enabled():
+    from src.publish import legal_pages
+    legal = {"enabled": True, "operator_name": "x", "contact_email": "a@b.c", "effective_date": "1.1.2027"}
+    off = legal_pages.build_page("privacy", "he", legal, {"title": "נועה"})
+    assert "סוכן המעורבות" not in off and "לא נשמרים: תוכן התגובה, שם המשתמש" in off
+    bio = {"title": "נועה", "engagement": {"enabled": True, "scrub_days": 14, "retention_days": 90}}
+    he = legal_pages.build_page("privacy", "he", legal, bio)
+    assert "סוכן המעורבות" in he and "14 ימים אחרי שהטיפול הסתיים" in he and "Anthropic" in he
+    assert "לא נשמרים: תוכן התגובה, שם המשתמש" not in he              # כבר לא נכון כשהסוכן דלוק
+    en = legal_pages.build_page("privacy", "en", legal, bio)
+    assert "Engagement assistant" in en and "14 days after handling ends" in en
+    assert "סוכן המעורבות" not in legal_pages.build_page("terms", "he", legal, bio)
+    off_flag = legal_pages.build_page("privacy", "he", legal, {**bio, "engagement": {"enabled": False}})
+    assert "סוכן המעורבות" not in off_flag
+
+
+def test_bio_updater_passes_engagement_to_privacy_page(tmp_path, monkeypatch):
+    import main
+    from src.publish import bio_page
+    seen = {}
+    monkeypatch.setattr(main, "load_ha_options", lambda: {"bio_enabled": True, "engagement_enabled": True})
+    monkeypatch.setattr(bio_page, "get_token", lambda options: "tok")
+    monkeypatch.setattr(bio_page, "update_bio_page", lambda db, cfg, *a, **k: seen.update(cfg))
+    config = {"bio": {"repo": "me/site"}}
+    updater = main.build_bio_updater(config, tmp_path / "db.sqlite")
+    assert updater is not None
+    updater()
+    assert seen["engagement"] == {"enabled": True, "scrub_days": 14, "retention_days": 90}

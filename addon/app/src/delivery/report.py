@@ -144,6 +144,10 @@ def build_report(db_path: Path, now: datetime, paused: bool = False, mode: str =
         from src.engage.comment_links import report_lines
         lines += report_lines(db_path, now, context["comment_links"])
 
+    if context.get("engagement"):
+        from src.engage.engagement import report_lines as engagement_lines
+        lines += engagement_lines(db_path, now, context["engagement"])
+
     if context.get("finance"):
         from src.finance.summary import finance_lines
         lines += finance_lines(db_path, now, context["finance"])

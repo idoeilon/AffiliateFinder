@@ -1,0 +1,411 @@
+"""הכנת תמונות המוצר לתבנית התמונות: מה רואים בתמונה, ואיך מותר להשתמש בה.
+
+הכל ב-Pillow בלבד (בלי מודלים כבדים), כדי שירוץ על ה-Pi ב-Alpine:
+- רקע אחיד (לבן / צבע אחד בשוליים): הפרדת המוצר מהרקע (cutout עם שקיפות) ל-parallax.
+  החורים בתוך המוצר (חלקים בצבע הרקע) מתמלאים: flood fill מהשוליים ברזולוציה נמוכה.
+- רקע עמוס: אין cutout. מוצאים את מלבן המוצר לפי צפיפות הקצוות (edges), ל-zoom/pan חכם.
+- טקסט: OCR (tesseract, כמו בבדיקת הווידאו) מחזיר מלבני מילים. תמונה עם טקסט גדול
+  משמשת רק דרך crop של אזור נקי (clean_box); טקסט קטן רק נשמר מחוץ לתקריבים.
+- דירוג: תמונה נקייה (בלי טקסט, רקע אחיד, רזולוציה טובה) קודם.
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import logging
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+log = logging.getLogger(__name__)
+
+Box = tuple[int, int, int, int]          # x0, y0, x1, y1 (x1/y1 לא כלולים)
+OcrBoxes = Callable[[Path], list[Box]]
+
+SMALL = 256            # רזולוציית הניתוח (הצלע הארוכה)
+BORDER = 0.05          # רצועת השוליים לזיהוי צבע הרקע
+PLAIN_SHARE = 0.85     # חלק מפיקסלי השוליים שקרובים לצבע הרקע = רקע אחיד
+BG_DISTANCE = 34       # מרחק צבע מהרקע (מקסימום על הערוצים) = "מוצר"
+BIG_TEXT_HEIGHT = 0.055   # מילה בגובה כזה מגובה התמונה = טקסט גדול
+BIG_TEXT_AREA = 0.03      # או טקסט שמכסה חלק כזה מהתמונה
+MIN_CLEAN_AREA = 0.22     # אזור נקי קטן מזה = התמונה לא שמישה
+TEXT_MARGIN = 0.07        # מרווח סביב כל מילה (מהצלע הקצרה) - גם הבאנר שמאחורי הטקסט
+CROP_ASPECTS = (9 / 16, 4 / 5, 1.0)      # רוחב/גובה של אזור נקי
+
+
+@dataclass
+class ImageInfo:
+    key: str                              # image_1 ...
+    path: Path
+    size: tuple[int, int]
+    bbox: Box                             # מלבן המוצר
+    plain_bg: bool = False
+    bg_color: tuple[int, int, int] = (255, 255, 255)
+    cutout: Path | None = None            # PNG שקוף של המוצר בלבד (רק ברקע אחיד)
+    text_boxes: list[Box] = field(default_factory=list)
+    big_text: bool = False
+    clean_box: Box | None = None          # האזור שמותר להציג (כל התמונה כשאין טקסט גדול)
+    score: float = 0.0
+
+    @property
+    def usable(self) -> bool:
+        return self.clean_box is not None
+
+    @property
+    def full_frame_ok(self) -> bool:
+        """אפשר להציג את כל התמונה (ולא רק crop של אזור נקי)."""
+        return self.usable and not self.big_text
+
+
+# ---------- OCR ----------
+
+def parse_boxes(tsv: str, min_conf: int = 60) -> list[Box]:
+    """מלבני מילים אמינות מפלט TSV של tesseract (אותו סינון מילים כמו בבדיקת הווידאו)."""
+    from src.content.video_check import _keep
+    boxes = []
+    for row in csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE):
+        text = (row.get("text") or "").strip()
+        try:
+            conf = float(row.get("conf") or -1)
+            x, y = int(row["left"]), int(row["top"])
+            w, h = int(row["width"]), int(row["height"])
+        except (TypeError, ValueError, KeyError):
+            continue
+        if text and conf >= min_conf and _keep(text) and w > 0 and h > 0:
+            boxes.append((x, y, x + w, y + h))
+    return boxes
+
+
+OCR_SIDE = 1600       # התמונה מוגדלת לפני ה-OCR (טקסט באנר בתמונות של 800 פיקסלים)
+
+
+def tesseract_boxes(langs: str = "eng+chi_sim", min_conf: int = 60) -> OcrBoxes | None:
+    """פונקציה שמחזירה מלבני טקסט בתמונה, או None כש-tesseract לא מותקן (אז אין סינון טקסט).
+
+    לפני ה-OCR: גווני אפור, מתיחת ניגודיות והגדלה; ופילוח עמוד אוטומטי (psm 3). psm 11 ("טקסט
+    מפוזר", כמו בבדיקת הווידאו) מפספס באנרים של טקסט לבן על צבע. שפה שלא מותקנת (למשל chi_sim
+    במחשב הפיתוח) - נופלים לאנגלית."""
+    binary = shutil.which("tesseract")
+    if not binary:
+        return None
+
+    def run(path: Path, lang: str):
+        return subprocess.run([binary, str(path), "stdout", "-l", lang, "--psm", "3", "tsv"],
+                              capture_output=True, timeout=90)
+
+    def ocr(path: Path) -> list[Box]:
+        import tempfile
+        from PIL import Image, ImageOps
+        with Image.open(path) as raw:
+            gray = ImageOps.autocontrast(raw.convert("L"))
+        scale = max(1.0, OCR_SIDE / max(gray.size))
+        if scale > 1:
+            gray = gray.resize((round(gray.width * scale), round(gray.height * scale)), Image.BICUBIC)
+        with tempfile.TemporaryDirectory(prefix="ocr_") as tmp:
+            prepared = Path(tmp) / "ocr.png"
+            gray.save(prepared)
+            result = run(prepared, langs)
+            if result.returncode != 0 and langs != "eng":
+                result = run(prepared, "eng")
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.decode("utf-8", "replace")[-300:])
+        boxes = parse_boxes(result.stdout.decode("utf-8", "replace"), min_conf)
+        return [tuple(round(v / scale) for v in box) for box in boxes]
+    return ocr
+
+
+def rapidocr_boxes(min_conf: int = 60) -> OcrBoxes | None:
+    """כמו tesseract_boxes, עם rapidocr-onnxruntime (pip בלבד, סינית + אנגלית). None אם לא מותקן.
+    rapidocr מחזיר מרובע לכל שורת טקסט - הופכים למלבן חוסם."""
+    try:
+        from rapidocr_onnxruntime import RapidOCR
+    except ImportError:
+        return None
+    from src.content.video_check import _keep
+    engine = RapidOCR()
+
+    def ocr(path: Path) -> list[Box]:
+        result, _ = engine(str(path))
+        boxes = []
+        for quad, text, score in result or []:
+            if float(score) * 100 < min_conf or not _keep(str(text).strip()):
+                continue
+            xs, ys = [p[0] for p in quad], [p[1] for p in quad]
+            box = (int(min(xs)), int(min(ys)), int(round(max(xs))), int(round(max(ys))))
+            if box[2] > box[0] and box[3] > box[1]:
+                boxes.append(box)
+        return boxes
+    return ocr
+
+
+def make_ocr_boxes(langs: str = "eng+chi_sim", engine: str = "auto", min_conf: int = 60) -> OcrBoxes | None:
+    """פונקציית ה-OCR לתבנית התמונות, כמו בבדיקת הווידאו: auto = rapidocr אם מותקן, אחרת tesseract."""
+    ocr = rapidocr_boxes(min_conf) if engine in ("auto", "rapidocr") else None
+    if ocr is None and engine in ("auto", "tesseract"):
+        ocr = tesseract_boxes(langs, min_conf)
+    return ocr
+
+
+# ---------- רקע ומוצר ----------
+
+def _small(img):
+    from PIL import Image
+    scale = SMALL / max(img.size)
+    if scale >= 1:
+        return img.copy(), 1.0
+    size = (max(1, round(img.width * scale)), max(1, round(img.height * scale)))
+    return img.resize(size, Image.BILINEAR), scale
+
+
+def border_color(img) -> tuple[tuple[int, int, int], float]:
+    """צבע הרקע (חציון פיקסלי השוליים) וכמה מהשוליים קרובים אליו (0-1)."""
+    w, h = img.size
+    bw, bh = max(1, round(w * BORDER)), max(1, round(h * BORDER))
+    px = img.load()
+    pixels = [px[x, y] for y in range(h) for x in range(w)
+              if x < bw or x >= w - bw or y < bh or y >= h - bh]
+    color = tuple(sorted(p[c] for p in pixels)[len(pixels) // 2] for c in range(3))
+    close = sum(1 for p in pixels if max(abs(p[c] - color[c]) for c in range(3)) <= BG_DISTANCE)
+    return color, close / len(pixels)
+
+
+def _diff_mask(img, color):
+    """255 = שונה מצבע הרקע (מוצר), 0 = רקע."""
+    from PIL import Image, ImageChops
+    diff = ImageChops.difference(img, Image.new("RGB", img.size, color))
+    r, g, b = diff.split()
+    return ImageChops.lighter(ImageChops.lighter(r, g), b).point(lambda v: 255 if v > BG_DISTANCE else 0)
+
+
+def _fill_from_border(mask):
+    """מסמן את הרקע שמחובר לשוליים (128); מה שלא מחובר (גם חורים בתוך המוצר) = מוצר."""
+    from PIL import ImageDraw
+    filled = mask.copy()
+    w, h = filled.size
+    px = filled.load()
+    seeds = [(x, y) for x in range(0, w, 4) for y in (0, h - 1)] + \
+            [(x, y) for y in range(0, h, 4) for x in (0, w - 1)]
+    for seed in seeds:
+        if px[seed] == 0:
+            ImageDraw.floodfill(filled, seed, 128)
+    return filled.point(lambda v: 0 if v == 128 else 255)
+
+
+def product_mask(img):
+    """(מסכה ברזולוציה מלאה, bbox, צבע רקע) לתמונה עם רקע אחיד, או None.
+
+    בפנים: מילוי מהשוליים ברזולוציה נמוכה (סוגר חורים). בקצוות: ההפרש ברזולוציה מלאה."""
+    from PIL import Image, ImageChops, ImageFilter
+    small, _ = _small(img)
+    color, share = border_color(small)
+    if share < PLAIN_SHARE:
+        return None
+    region = _fill_from_border(_diff_mask(small, color).filter(ImageFilter.MedianFilter(3)))
+    box = region.getbbox()
+    if not box:
+        return None
+    coverage = 1 - region.histogram()[0] / (small.width * small.height)
+    if coverage < 0.03 or coverage > 0.92:
+        return None    # כמעט ריק / כמעט הכל: ההפרדה לא אמינה
+    big = region.resize(img.size, Image.BILINEAR)
+    inner = big.filter(ImageFilter.MinFilter(9)).point(lambda v: 255 if v > 200 else 0)
+    outer = big.filter(ImageFilter.MaxFilter(9)).point(lambda v: 255 if v > 20 else 0)
+    edges = ImageChops.multiply(_diff_mask(img, color).filter(ImageFilter.MedianFilter(3)), outer)
+    mask = ImageChops.lighter(inner, edges).filter(ImageFilter.GaussianBlur(1.2))
+    return mask, mask.getbbox() or (0, 0, *img.size), color
+
+
+def edge_bbox(img) -> Box:
+    """מלבן המוצר בתמונה עם רקע עמוס: האזור עם הכי הרבה קצוות, עם העדפה למרכז."""
+    from PIL import ImageFilter
+    small, scale = _small(img.convert("L"))
+    edges = small.filter(ImageFilter.FIND_EDGES).point(lambda v: 255 if v > 40 else 0)
+    w, h = edges.size
+    cols, rows = [0] * w, [0] * h
+    px = edges.load()
+    for y in range(h):
+        for x in range(w):
+            if px[x, y]:
+                cols[x] += 1
+                rows[y] += 1
+
+    def span(counts: list[int]) -> tuple[int, int]:
+        total = sum(counts)
+        if not total:
+            return 0, len(counts)
+        acc, lo, hi = 0, 0, len(counts)
+        for i, c in enumerate(counts):   # 10% מהקצוות בכל צד נחתכים
+            acc += c
+            if acc >= total * 0.10:
+                lo = i
+                break
+        acc = 0
+        for i in range(len(counts) - 1, -1, -1):
+            acc += counts[i]
+            if acc >= total * 0.10:
+                hi = i + 1
+                break
+        return lo, max(hi, lo + 1)
+
+    x0, x1 = span(cols)
+    y0, y1 = span(rows)
+    inv = 1 / scale
+    return (round(x0 * inv), round(y0 * inv), min(img.width, round(x1 * inv)), min(img.height, round(y1 * inv)))
+
+
+def save_cutout(img, mask, bbox: Box, out: Path) -> Path:
+    """PNG שקוף של המוצר (חתוך למלבן שלו + שוליים קטנים)."""
+    rgba = img.convert("RGBA")
+    rgba.putalpha(mask)
+    pad = round(max(img.size) * 0.02)
+    x0, y0, x1, y1 = bbox
+    rgba.crop((max(0, x0 - pad), max(0, y0 - pad), min(img.width, x1 + pad),
+               min(img.height, y1 + pad))).save(out)
+    return out
+
+
+# ---------- אזור נקי ----------
+
+def _expand(box: Box, margin: int, size: tuple[int, int]) -> Box:
+    return (max(0, box[0] - margin), max(0, box[1] - margin),
+            min(size[0], box[2] + margin), min(size[1], box[3] + margin))
+
+
+def intersects(a: Box, b: Box) -> bool:
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def overlap(a: Box, b: Box) -> int:
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    return max(0, w) * max(0, h)
+
+
+def clean_region(size: tuple[int, int], text_boxes: list[Box], product: Box,
+                 min_area: float = MIN_CLEAN_AREA) -> Box | None:
+    """המלבן הגדול ביותר (ביחסי רוחב/גובה של CROP_ASPECTS) שלא נוגע בטקסט.
+    בין מלבנים קרובים בגודל - זה שמכסה יותר מהמוצר. None = אין אזור נקי מספיק גדול."""
+    w, h = size
+    if not text_boxes:
+        return (0, 0, w, h)
+    margin = round(min(w, h) * TEXT_MARGIN)
+    blocked = [_expand(b, margin, size) for b in text_boxes]
+    best, best_score = None, 0.0
+    steps = 16
+    for aspect in CROP_ASPECTS:
+        for scale in [1 - i * 0.05 for i in range(15)]:       # 100% עד 30%
+            ch = min(h, w / aspect) * scale
+            cw = ch * aspect
+            if cw * ch < min_area * w * h:
+                break
+            for iy in range(steps + 1):
+                for ix in range(steps + 1):
+                    x0 = round((w - cw) * ix / steps)
+                    y0 = round((h - ch) * iy / steps)
+                    box = (x0, y0, round(x0 + cw), round(y0 + ch))
+                    if any(intersects(box, b) for b in blocked):
+                        continue
+                    score = cw * ch + 0.5 * overlap(box, product)
+                    if score > best_score:
+                        best, best_score = box, score
+    return best
+
+
+def text_stats(size: tuple[int, int], boxes: list[Box]) -> tuple[bool, float]:
+    """(האם יש טקסט גדול, חלק השטח שהטקסט מכסה)."""
+    w, h = size
+    area = sum((b[2] - b[0]) * (b[3] - b[1]) for b in boxes) / float(w * h)
+    tallest = max(((b[3] - b[1]) / h for b in boxes), default=0.0)
+    return tallest >= BIG_TEXT_HEIGHT or area >= BIG_TEXT_AREA, area
+
+
+# ---------- ניתוח ודירוג ----------
+
+def analyze(key: str, path: Path, workdir: Path, ocr: OcrBoxes | None = None) -> ImageInfo:
+    """ניתוח תמונה אחת: מוצר, רקע, טקסט, אזור נקי וציון."""
+    from PIL import Image
+    with Image.open(path) as raw:
+        img = raw.convert("RGB")
+    info = ImageInfo(key=key, path=Path(path), size=img.size, bbox=(0, 0, *img.size))
+    found = product_mask(img)
+    if found:
+        mask, info.bbox, info.bg_color = found
+        info.plain_bg = True
+        info.cutout = save_cutout(img, mask, info.bbox, workdir / f"{key}.cutout.png")
+    else:
+        info.bbox = edge_bbox(img)
+    if ocr:
+        try:
+            info.text_boxes = list(ocr(path))
+        except Exception as exc:   # OCR שנכשל לא עוצר את הריל - מתייחסים לתמונה כנקייה
+            log.warning("OCR נכשל ל-%s: %s", path.name, str(exc)[:200])
+    info.big_text, area = text_stats(img.size, info.text_boxes)
+    info.clean_box = clean_region(img.size, info.text_boxes, info.bbox) if info.big_text else (0, 0, *img.size)
+    if info.big_text and info.clean_box:
+        # המוצר מוצג רק בתוך האזור הנקי
+        cb = info.clean_box
+        inter = (max(cb[0], info.bbox[0]), max(cb[1], info.bbox[1]),
+                 min(cb[2], info.bbox[2]), min(cb[3], info.bbox[3]))
+        info.bbox = inter if inter[0] < inter[2] and inter[1] < inter[3] else cb
+        info.cutout = None    # cutout של תמונה עם טקסט היה מביא את הטקסט איתו
+    resolution = min(1.0, min(img.size) / 800)
+    info.score = round(1.0 - (0.6 if info.big_text else 0.0) - min(0.3, area * 5)
+                       + (0.2 if info.plain_bg else 0.0) + 0.3 * resolution, 3)
+    return info
+
+
+def prepare_images(media: dict[str, Path], workdir: Path, ocr: OcrBoxes | None = None) -> list[ImageInfo]:
+    """כל התמונות השמישות, מהנקייה לפחות נקייה. אם אף תמונה לא שמישה - הטובה מבין הפסולות
+    (עדיף crop מתמונה עם טקסט מאשר ריל בלי מוצר), עם האזור הנקי הגדול ביותר שנמצא."""
+    workdir.mkdir(parents=True, exist_ok=True)
+    infos = []
+    for key, path in media.items():
+        if not key.startswith("image_"):
+            continue
+        try:
+            infos.append(analyze(key, path, workdir, ocr))
+        except Exception as exc:
+            log.warning("ניתוח התמונה %s נכשל: %s", key, exc)
+    usable = sorted((i for i in infos if i.usable), key=lambda i: -i.score)
+    if usable or not infos:
+        dropped = [i.key for i in infos if not i.usable]
+        if dropped:
+            log.info("תמונות עם טקסט גדול בלי אזור נקי - לא בשימוש: %s", ", ".join(dropped))
+        return usable
+    best = max(infos, key=lambda i: i.score)
+    best.clean_box = clean_region(best.size, best.text_boxes, best.bbox, min_area=0.05) or (0, 0, *best.size)
+    return [best]
+
+
+def detail_boxes(info: ImageInfo, count: int = 3, aspect: float = 9 / 16) -> list[Box]:
+    """חלונות לתקריבים (ביחס המסך) בתוך המוצר והאזור הנקי, בלי טקסט.
+    רוחב החלון לפחות 45% מרוחב האזור (כדי לא להגדיל יותר מדי)."""
+    area = info.clean_box or (0, 0, *info.size)
+    ax0, ay0, ax1, ay1 = area
+    bx0, by0, bx1, by1 = info.bbox
+    aw, ah = ax1 - ax0, ay1 - ay0
+    cw = max(aw * 0.45, min(aw, (bx1 - bx0) * 0.6))
+    ch = cw / aspect
+    if ch > ah:
+        ch, cw = ah, ah * aspect
+    margin = round(min(info.size) * TEXT_MARGIN)
+    blocked = [_expand(b, margin, info.size) for b in info.text_boxes]
+    centers = [((bx0 + bx1) / 2, (by0 + by1) / 2),
+               (bx0 + (bx1 - bx0) * 0.3, by0 + (by1 - by0) * 0.3),
+               (bx0 + (bx1 - bx0) * 0.7, by0 + (by1 - by0) * 0.7),
+               (bx0 + (bx1 - bx0) * 0.7, by0 + (by1 - by0) * 0.3),
+               (bx0 + (bx1 - bx0) * 0.3, by0 + (by1 - by0) * 0.7)]
+    boxes: list[Box] = []
+    for cx, cy in centers:
+        x0 = min(max(ax0, cx - cw / 2), ax1 - cw)
+        y0 = min(max(ay0, cy - ch / 2), ay1 - ch)
+        box = (round(x0), round(y0), round(x0 + cw), round(y0 + ch))
+        if any(intersects(box, b) for b in blocked) or box in boxes:
+            continue
+        boxes.append(box)
+        if len(boxes) >= count:
+            break
+    return boxes or [area]

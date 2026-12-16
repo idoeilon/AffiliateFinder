@@ -55,6 +55,51 @@ PRODUCT_SEEN_PREFIX = "bio_product_seen:"   # slug -> היום האחרון שב
 PRODUCT_KEEP_DAYS = 30   # דף מוצר שיצא מהרשימה נמחק אחרי 30 יום (לינקים ששותפו ממשיכים לעבוד עד אז)
 _REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
+# הלוגו של נועה: נדחף ל-repo של האתר לצד הדפים. bio.logo_url = assets/logo.png (נתיב יחסי באתר).
+# 512 לדף ול-favicon, 1080 ל-Open Graph כשאין תמונת מוצר.
+ROOT = Path(__file__).resolve().parents[2]
+LOGO_PATH, LOGO_OG_PATH = "assets/logo.png", "assets/logo_1080.png"
+BRAND_FILES = {LOGO_PATH: ROOT / "assets" / "brand" / "logo.png",
+               LOGO_OG_PATH: ROOT / "assets" / "brand" / "logo_1080.png"}
+BRAND_HASH_PREFIX = "bio_brand_hash:"
+
+
+def logo_src(cfg: dict, up: str = "") -> str:
+    """כתובת הלוגו לתגית img / favicon. נתיב יחסי מקבל ../ בדפים שבתת-תיקייה."""
+    url = str(cfg.get("logo_url") or "").strip()
+    if not url or url.startswith(("https://", "/")):
+        return url
+    return up + url
+
+
+def logo_og(cfg: dict) -> str:
+    """הלוגו ל-Open Graph: כתובת מלאה (https) בלבד. הלוגו שלנו -> גרסת 1080."""
+    url = str(cfg.get("logo_url") or "").strip()
+    if url.startswith("https://"):
+        return url
+    if not url or url.startswith("/"):
+        return ""
+    return _page_url(cfg, LOGO_OG_PATH if url == LOGO_PATH else url)
+
+
+def favicon(cfg: dict, up: str = "") -> str:
+    src = logo_src(cfg, up)
+    return f'<link rel="icon" type="image/png" href="{html.escape(src)}">\n' if src else ""
+
+
+def brand_files(cfg: dict) -> list[tuple[str, bytes, bytes, str]]:
+    """קובצי הלוגו לדחיפה, כש-logo_url מצביע על הלוגו שלנו (נתיב יחסי). קובץ חסר = מדלגים."""
+    if str(cfg.get("logo_url") or "").strip() != LOGO_PATH:
+        return []
+    files = []
+    for site_path, local in BRAND_FILES.items():
+        if local.exists():
+            data = local.read_bytes()
+            files.append((site_path, data, data, BRAND_HASH_PREFIX + site_path))
+        else:
+            log.warning("הלוגו חסר: %s", local)
+    return files
+
 
 class BioPageError(RuntimeError):
     """הדחיפה ל-GitHub נכשלה. ההודעה בלי טוקן."""
@@ -80,13 +125,16 @@ def bio_settings(config: dict, options: dict | None = None) -> dict:
             legal[key] = str(options[f"legal_{key}"]).strip()
     if legal:
         result["legal"] = legal
+    from src.publish.catalog import catalog_settings
+    result["catalog"] = catalog_settings(result, config, options)
     return result
 
 
 # ---------- הנתונים ----------
 
-def published_items(db_path: Path, limit: int = 30) -> list[dict]:
-    """מוצרים שפורסמו (בפייסבוק או באינסטגרם), החדשים קודם, בלי כפילויות של אותו מוצר."""
+def published_items(db_path: Path, limit: int = 30, raw: bool = False) -> list[dict]:
+    """מוצרים שפורסמו (בפייסבוק או באינסטגרם), החדשים קודם, בלי כפילויות של אותו מוצר.
+    raw=True מוסיף _data (נתוני הטיוטה) ו-_row (השורה) - לאתר הקטלוג."""
     if not db_path.exists():
         return []
     with sqlite3.connect(db_path) as conn:
@@ -111,6 +159,8 @@ def published_items(db_path: Path, limit: int = 30) -> list[dict]:
                       "image": data.get("image_url") or "", "link": link,
                       "source": row["source"], "published_at": row.get("published_at") or "",
                       "product_id": row["product_id"], "category": data.get("category", "")})
+        if raw:
+            items[-1].update({"_data": data, "_row": row})
         if len(items) >= limit:
             break
     return items
@@ -242,7 +292,7 @@ def build_html(items: list[dict], cfg: dict, now: datetime | None = None, niches
     extras = bool(cfg.get("extras"))
     title = esc(str(cfg.get("title") or BIO_DEFAULTS["title"]))
     subtitle = esc(str(cfg.get("subtitle") or ""))
-    logo = (f'<img src="{esc(cfg["logo_url"])}" alt="{title}">' if cfg.get("logo_url") else "🛍️")
+    logo = (f'<img src="{esc(logo_src(cfg))}" alt="{title}">' if cfg.get("logo_url") else "🛍️")
     products_dir = str(cfg.get("products_dir") or BIO_DEFAULTS["products_dir"]).strip("/")
     cards = []
     for item in items:
@@ -270,7 +320,7 @@ def build_html(items: list[dict], cfg: dict, now: datetime | None = None, niches
     css = CSS + ("\n" + EXTRA_CSS + filter_css if extras or join else "")
     head_extra = ""
     if extras:
-        image = (items[0].get("image") if items else "") or str(cfg.get("logo_url") or "")
+        image = (items[0].get("image") if items else "") or logo_og(cfg)
         head_extra = _og_tags(f"{cfg.get('title') or BIO_DEFAULTS['title']}", str(cfg.get("subtitle") or ""),
                               image, _page_url(cfg))
     updated = f" · עודכן {now.strftime('%d.%m.%Y')}" if now else ""
@@ -279,7 +329,7 @@ def build_html(items: list[dict], cfg: dict, now: datetime | None = None, niches
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         f'<title>{title} · הלינק בביו</title>\n'
         '<meta name="robots" content="noindex">\n'
-        f'{head_extra}<style>{css}</style>\n</head>\n<body>\n<div class="wrap">\n'
+        f'{favicon(cfg)}{head_extra}<style>{css}</style>\n</head>\n<body>\n<div class="wrap">\n'
         f'<header><div class="logo">{logo}</div><h1>{title}</h1>'
         f'<p class="sub">{subtitle}</p>{join}</header>\n{filter_html}{body}\n'
         f'<footer>{_disclosure(items)}{updated}{footer_links(cfg)}</footer>\n</div>\n</body>\n</html>\n')
@@ -309,7 +359,8 @@ def build_product_html(item: dict, cfg: dict, index_name: str = "index.html") ->
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         f'<title>{esc(item["name"])} · {esc(title)}</title>\n'
         '<meta name="robots" content="noindex">\n'
-        f'{_og_tags(item["name"], description, item.get("image") or "", url)}'
+        f'{favicon(cfg, "../" * path.count("/"))}'
+        f'{_og_tags(item["name"], description, item.get("image") or logo_og(cfg), url)}'
         f'<style>{CSS}\n{EXTRA_CSS}</style>\n</head>\n<body>\n<div class="wrap">\n'
         f'<article class="page">{image}<div class="info">'
         f'<div class="name">{esc(item["name"])}</div>'
@@ -362,9 +413,10 @@ class GitHubPublisher:
             raise self._error("GET", path, resp)
         return resp.json().get("sha")
 
-    def put_file(self, path: str, content: str, message: str) -> dict:
+    def put_file(self, path: str, content: str | bytes, message: str) -> dict:
+        raw = content if isinstance(content, bytes) else content.encode("utf-8")   # bytes = תמונה (הלוגו)
         body = {"message": message, "branch": self.branch,
-                "content": base64.b64encode(content.encode("utf-8")).decode("ascii")}
+                "content": base64.b64encode(raw).decode("ascii")}
         sha = self.current_sha(path)
         if sha:
             body["sha"] = sha
@@ -395,6 +447,7 @@ def update_bio_page(db_path: Path, cfg: dict, token: str, now: datetime | None =
                     session=None, output_dir: Path | None = None, retention_days: int = 90,
                     niches: dict | None = None) -> str:
     """בונה את הדף מהטיוטות שפורסמו ודוחף אותו, ואיתו את הדפים המשפטיים (אם פעילים).
+    catalog.enabled = כל אתר הקטלוג (דף בית, דפי מוצר, מועדפים, נכסים, sitemap ודפים משפטיים).
     מחזיר "pushed" / "unchanged" / "disabled".
 
     עותק מקומי נשמר ב-output_dir/bio/ (לבדיקה). זורק BioPageError בכישלון.
@@ -405,28 +458,40 @@ def update_bio_page(db_path: Path, cfg: dict, token: str, now: datetime | None =
     from src.core.events import get_state, set_state
     from src.publish.legal_pages import build_pages
 
-    items = published_items(db_path, int(cfg.get("max_items") or 30))
     index_path = str(cfg.get("path") or "index.html")
     folder = index_path.rsplit("/", 1)[0] + "/" if "/" in index_path else ""
-    # ה-hash של הדף הראשי בלי שורת "עודכן" - אחרת הדף "משתנה" כל יום בלי מוצר חדש
-    files = [(index_path, build_html(items, cfg, now, niches), build_html(items, cfg, niches=niches), LAST_HASH_KEY)]
-    if cfg.get("extras"):   # דף לכל מוצר (לשיתוף)
-        products_dir = str(cfg.get("products_dir") or BIO_DEFAULTS["products_dir"]).strip("/")
-        for item in items:
-            page = build_product_html(item, cfg, index_path)
-            files.append((f"{folder}{products_dir}/{product_slug(item)}.html", page, page,
-                          f"{PRODUCT_HASH_PREFIX}{product_slug(item)}"))
-    for name, page in build_pages(cfg, retention_days).items():
-        files.append((folder + name, page, page, f"{LEGAL_HASH_PREFIX}{name}"))
+    catalog_on = bool((cfg.get("catalog") or {}).get("enabled"))
+    if catalog_on:   # אתר הקטלוג המלא (src/publish/catalog.py) במקום הדף הבודד
+        from src.publish.catalog import site_files
+        items, site = site_files(db_path, cfg, now, niches, retention_days)
+        files = [(folder + path, page, stable, key) for path, page, stable, key in site]
+    else:
+        items = published_items(db_path, int(cfg.get("max_items") or 30))
+        # ה-hash של הדף הראשי בלי שורת "עודכן" - אחרת הדף "משתנה" כל יום בלי מוצר חדש
+        files = [(index_path, build_html(items, cfg, now, niches), build_html(items, cfg, niches=niches),
+                  LAST_HASH_KEY)]
+        if cfg.get("extras"):   # דף לכל מוצר (לשיתוף)
+            products_dir = str(cfg.get("products_dir") or BIO_DEFAULTS["products_dir"]).strip("/")
+            for item in items:
+                page = build_product_html(item, cfg, index_path)
+                files.append((f"{folder}{products_dir}/{product_slug(item)}.html", page, page,
+                              f"{PRODUCT_HASH_PREFIX}{product_slug(item)}"))
+        for name, page in build_pages(cfg, retention_days).items():
+            files.append((folder + name, page, page, f"{LEGAL_HASH_PREFIX}{name}"))
+    # הלוגו (bytes) לצד הדפים: לתגית img, ל-favicon ול-Open Graph
+    files += [(folder + path, data, data, key) for path, data, _, key in brand_files(cfg)]
     if output_dir:
         for path, page, _, _ in files:
             local = output_dir / "bio" / (path[len(folder):] if folder and path.startswith(folder) else path)
             local.parent.mkdir(parents=True, exist_ok=True)
-            local.write_text(page, encoding="utf-8")
+            if isinstance(page, bytes):
+                local.write_bytes(page)
+            else:
+                local.write_text(page, encoding="utf-8")
     publisher = None
     pushed = 0
     for path, page, stable, key in files:
-        digest = hashlib.sha256(stable.encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(stable if isinstance(stable, bytes) else stable.encode("utf-8")).hexdigest()
         if get_state(db_path, key) == digest:
             continue
         publisher = publisher or GitHubPublisher(token, str(cfg.get("repo") or ""),
@@ -436,7 +501,7 @@ def update_bio_page(db_path: Path, cfg: dict, token: str, now: datetime | None =
         set_state(db_path, key, digest)
         pushed += 1
         log.info("דף הביו: %s עודכן (%s)", path, result.get("commit", "")[:7])
-    if cfg.get("extras"):
+    if cfg.get("extras") or catalog_on:   # דפי מוצר שיצאו מהרשימה
         removed = cleanup_product_pages(db_path, cfg, items, token, now, session, output_dir, folder)
         pushed += removed
     return "pushed" if pushed else "unchanged"

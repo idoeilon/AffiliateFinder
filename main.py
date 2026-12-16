@@ -745,6 +745,11 @@ def build_bio_updater(config: dict, db_path: Path):
     from src.publish.legal_pages import legal_settings
     timezone = publish_settings(config)["timezone"]
     retention = int(comment_settings(config)["retention_days"])
+    # סעיף סוכן המעורבות בדף הפרטיות - רק כשהסוכן דלוק (configure_bot נבנה מחדש ב-/enable)
+    from src.engage.engagement import settings as engagement_settings
+    eng = engagement_settings(config, options)
+    cfg["engagement"] = {"enabled": bool(eng["enabled"]), "scrub_days": int(eng["scrub_days"]),
+                         "retention_days": int(eng["retention_days"])}
     if cfg["catalog"]["enabled"]:
         log.info("אתר הקטלוג: פעיל (דף בית, דפי מוצר, מועדפים ודפים משפטיים)%s",
                  "" if cfg.get("site_url") else " - בלי bio_site_url אין og:url ו-sitemap.xml")

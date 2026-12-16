@@ -161,12 +161,49 @@ def intro_for(draft: Draft, avatar, words: list, voice: Path | None, workdir: Pa
     return {"intro": clip, "intro_seconds": seconds, "crossfade": float(avatar.cfg["crossfade"])}
 
 
+IMAGE_TEMPLATE_DEFAULTS = {
+    "enabled": True,     # תבנית התמונות בקצב של יוצרת תוכן (כבוי = הסצנות הרגילות)
+    "ocr": True,         # rapidocr / tesseract: תמונה עם טקסט גדול - רק crop של אזור נקי
+}
+
+
+def image_params(draft: Draft, cfg: dict, db_path: Path | None, vcfg: dict) -> dict:
+    """פרמטרים לתבנית התמונות: תבנית המשנה (בסבב; טיוטה שכבר נבחרה לה - אותה), ו-OCR.
+    גם ל"וידאו קודם" (ההשלמה כשהסרטון קצר מהקריינות) - שם רק ה-OCR."""
+    from src.content import image_prep, image_template
+    icfg = {**IMAGE_TEMPLATE_DEFAULTS, **(cfg.get("image_template") or {})}
+    if not icfg["enabled"]:
+        return {}
+    params: dict = {}
+    if icfg["ocr"]:
+        ocr = image_prep.make_ocr_boxes(vcfg.get("ocr_langs", "eng+chi_sim"), vcfg.get("ocr_engine", "auto"))
+        if ocr:
+            params["ocr"] = ocr
+        else:
+            log.info("tesseract לא מותקן: תמונות עם טקסט לא מסוננות")
+    if draft.template == "images":
+        if draft.template_variant not in image_template.VARIANTS:
+            draft.template_variant = image_template.next_variant(db_path, draft.product.id)
+        params["image_variant"] = draft.template_variant
+        log.info("ריל %s: תבנית תמונות %s", draft.product.id, draft.template_variant)
+    return params
+
+
 def choose_template(draft: Draft, cfg: dict, output_dir: Path, db_path: Path | None, alert=None) -> dict:
     """"וידאו קודם" כשלמוצר יש וידאו שמיש (בדיקת הווידאו), אחרת תבנית התמונות.
 
     מחזיר פרמטרים ל-render_reel. סרטון שנראה לקוח מפרסומת - לא בשימוש, ומסמנים בטלגרם."""
     from src.content import video_check
     vcfg = {**video_check.CHECK_DEFAULTS, **(cfg.get("video_check") or {})}
+    params = _choose_template(draft, cfg, output_dir, db_path, alert, vcfg)
+    if draft.template != "images":
+        draft.template_variant = ""
+    return {**params, **image_params(draft, cfg, db_path, vcfg)}
+
+
+def _choose_template(draft: Draft, cfg: dict, output_dir: Path, db_path: Path | None, alert,
+                     vcfg: dict) -> dict:
+    from src.content import video_check
     product = draft.product
     if not product.video_url or not vcfg["enabled"]:
         draft.template = "images"

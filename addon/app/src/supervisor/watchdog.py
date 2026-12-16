@@ -7,6 +7,9 @@
                      וההרשאות שניתנו נשמרות ב-state (meta_scopes) לדוח של תגובה->לינק
   aliexpress       - שגיאה חדשה מ-AliExpress ביומן האירועים (איתור / הזמנות)
   elevenlabs_quota - נשארו פחות מ-20% תווים במנוי ElevenLabs
+  github_token     - הטוקן של GitHub (דף הביו) פג בעוד github_warn_days (14) ימים או פחות.
+                     התאריך מה-header github-authentication-token-expiration (GET /rate_limit,
+                     לא נספר במכסה). טוקן בלי תאריך תפוגה = אין header = אין התראה.
 
 אותה התראה נשלחת פעם אחת ב-repeat_hours (6) לכל היותר. הזמן נשמר ב-state, כך שגם
 הפעלה מחדש לא שולחת שוב. התראות יומיות (DAILY_ALERTS: no_drafts) - פעם אחת ביום לכל היותר,
@@ -37,6 +40,7 @@ DEFAULTS = {
     "elevenlabs_min_ratio": 0.2,
     "token_check_hours": 6,       # כל כמה זמן בודקים את הטוקן של Meta
     "quota_check_hours": 6,       # וכל כמה זמן את המכסה ב-ElevenLabs
+    "github_warn_days": 14,       # התראה (פעם ביום) כשהטוקן של GitHub פג בעוד N ימים או פחות
     "backup_dir": "",             # ריק = <תיקיית ה-DB>/backups (ב-add-on: /share/affiliate-finder/backups)
     "backup_keep": 14,
     "check_drafts": True,         # כבוי אוטומטית כשמחולל התוכן כבוי (אין טיוטות לצפות להן)
@@ -45,9 +49,12 @@ DEFAULTS = {
 ELEVENLABS_API = "https://api.elevenlabs.io"
 ALIEXPRESS_KINDS = ("איתור", "הזמנות")
 STATE_PREFIX = "alert:"
-DAILY_ALERTS = ("no_drafts",)   # בעיה של "היום": לא חוזרים עליה כל repeat_hours
+DAILY_ALERTS = ("no_drafts", "github_token")   # בעיה של "היום": לא חוזרים עליה כל repeat_hours
 STATE_LAST_EVENT = "supervisor_last_event_id"
 STATE_SCOPES = "meta_scopes"   # נקרא ע"י src.engage.comment_links
+STATE_GITHUB_EXPIRY = "github_token_expiration"   # התאריך האחרון שנקרא מה-header
+GITHUB_API = "https://api.github.com"
+GITHUB_EXPIRY_HEADER = "github-authentication-token-expiration"
 
 
 def settings(config: dict) -> dict:
@@ -188,17 +195,82 @@ def check_elevenlabs(api_key: str, min_ratio: float, session=None) -> str | None
             f"({limit - used:,} מתוך {limit:,} תווים)")
 
 
+def parse_github_expiry(value: str) -> datetime | None:
+    """"2027-01-15 10:00:00 UTC" / "2027-01-15 10:00:00 +0200" -> datetime עם אזור זמן."""
+    value = (value or "").strip()
+    if value.endswith(" UTC"):
+        value = value[:-4] + " +0000"
+    for fmt in ("%Y-%m-%d %H:%M:%S %z", "%Y-%m-%dT%H:%M:%S%z"):
+        try:
+            return datetime.strptime(value, fmt)
+        except ValueError:
+            pass
+    return None
+
+
+def github_token_expiration(token: str, session=None) -> datetime | None:
+    """מתי הטוקן של GitHub פג. None = טוקן בלי תאריך תפוגה (אין header). הטוקן ב-header בלבד."""
+    import requests
+    session = session or requests.Session()
+    try:
+        resp = session.get(f"{GITHUB_API}/rate_limit", timeout=30,
+                           headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                                    "X-GitHub-Api-Version": "2022-11-28"})
+    except requests.RequestException as exc:   # הטקסט של requests כולל URL - רק שם הסוג
+        raise RuntimeError(f"GitHub: {type(exc).__name__}") from None
+    if resp.status_code == 401:
+        raise RuntimeError("GitHub: הטוקן נדחה (HTTP 401) - פג או בוטל")
+    if resp.status_code != 200:
+        raise RuntimeError(f"GitHub: HTTP {resp.status_code}")
+    headers = {str(k).lower(): v for k, v in (resp.headers or {}).items()}
+    raw = str(headers.get(GITHUB_EXPIRY_HEADER) or "")
+    expiry = parse_github_expiry(raw) if raw else None
+    if raw and expiry is None:
+        log.warning("GitHub: לא הצלחתי לקרוא את תאריך התפוגה (%s)", raw[:40])
+    return expiry
+
+
+def days_left(expiry: datetime, now: datetime) -> int:
+    """ימים קלנדריים עד התפוגה, לפי אזור הזמן של now."""
+    local = expiry.astimezone(now.tzinfo) if now.tzinfo else expiry.astimezone()
+    return (local.date() - now.date()).days
+
+
+def expiry_date(expiry: datetime, now: datetime) -> str:
+    return (expiry.astimezone(now.tzinfo) if now.tzinfo else expiry.astimezone()).strftime("%d.%m.%Y")
+
+
+def check_github_token(token: str, db_path: Path, now: datetime, warn_days: int, session=None) -> str | None:
+    """התראה כשהטוקן של דף הביו פג בעוד warn_days ימים או פחות (או כבר פג / נדחה)."""
+    try:
+        expiry = github_token_expiration(token, session)
+    except RuntimeError as exc:
+        return f"🐙 בדיקת הטוקן של GitHub (דף הביו) נכשלה: {html.escape(str(exc))[:200]}"
+    set_state(db_path, STATE_GITHUB_EXPIRY, expiry.isoformat() if expiry else "")
+    if expiry is None:
+        return None
+    left, date = days_left(expiry, now), expiry_date(expiry, now)
+    if left < 0:
+        return f"🐙 הטוקן של GitHub (דף הביו) פג ב-{date}. צריך טוקן חדש ב-bio_github_token."
+    if left > warn_days:
+        return None
+    when = "היום" if left == 0 else ("מחר" if left == 1 else f"בעוד {left} ימים")
+    return (f"🐙 הטוקן של GitHub (דף הביו) פג {when} ({date}). "
+            "כדאי ליצור טוקן חדש ולעדכן את bio_github_token.")
+
+
 # ---------- המפקח ----------
 
 class Supervisor:
     def __init__(self, db_path: Path, notify: Callable[[str], None], cfg: dict | None = None,
-                 publisher=None, elevenlabs_key: str = "", http_session=None):
+                 publisher=None, elevenlabs_key: str = "", http_session=None, github_token: str = ""):
         self.db_path = db_path
         self.notify = notify
         self.cfg = {**DEFAULTS, **(cfg or {})}
         self.publisher = publisher
         self.elevenlabs_key = elevenlabs_key
         self.http_session = http_session
+        self.github_token = github_token   # bio_github_token (דף הביו). ריק = לא בודקים
         self._last_check: dict[str, datetime] = {}
         self.content_on: Callable[[], bool] = lambda: True   # main מחליף בבדיקה דינמית
 
@@ -227,6 +299,9 @@ class Supervisor:
             found["elevenlabs_quota"] = check_elevenlabs(self.elevenlabs_key,
                                                          float(self.cfg["elevenlabs_min_ratio"]),
                                                          self.http_session)
+        if self.github_token and self._every("github_token", float(self.cfg["token_check_hours"]), now):
+            found["github_token"] = check_github_token(self.github_token, self.db_path, now,
+                                                       int(self.cfg["github_warn_days"]), self.http_session)
         return found
 
     def alert(self, name: str, message: str, now: datetime) -> bool:

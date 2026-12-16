@@ -2,7 +2,7 @@
 
 החומרים: tests/fixtures/image_template/ (תמונות מוצר: רקע לבן, תמונת "אווירה" עמוסה ותמונה עם
 טקסט "HOT SALE" גדול) + products.json (קריינות, סצנות, מחיר). הקול מדומה (MockVoice) עם תזמון מילים,
-כך שהחיתוכים, הכתוביות וכרטיס המחיר עובדים כמו בריל אמיתי. OCR: tesseract אם מותקן.
+כך שהחיתוכים, הכתוביות וכרטיס המחיר עובדים כמו בריל אמיתי. OCR: rapidocr או tesseract, אם מותקנים.
 הרצה:  python scripts/demo_image_template.py  [--out output/demo_image_template] [--preset veryfast]
 הפלט לכל מוצר: <id>_<variant>.mp4, <id>_frames.png (פריים מכל shot), ו-report.json / report.txt
 (ה-shots, ניתוח התמונות, זמני רינדור והבדיקה הוויזואלית האוטומטית).
@@ -59,8 +59,8 @@ def main() -> int:
     args = parser.parse_args()
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
-    ocr = image_prep.tesseract_boxes()
-    print("OCR:", "tesseract" if ocr else "לא מותקן (בלי סינון טקסט)")
+    ocr = image_prep.make_ocr_boxes()
+    print("OCR:", "rapidocr / tesseract" if ocr else "לא מותקן (בלי סינון טקסט)")
     music = sorted(MUSIC.glob("*.mp3"))
     report = []
     for n, item in enumerate(json.loads((FIXTURES / "products.json").read_text(encoding="utf-8"))):

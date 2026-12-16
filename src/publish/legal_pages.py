@@ -72,6 +72,63 @@ CATALOG_EN = [
 ]
 
 
+# סוכן המעורבות (engagement): מוצג רק כשהסוכן דלוק. משקף את src/engage/engagement.py:
+# תוכן התגובה ושם המשתמש נשמרים עד scrub_days אחרי סיום הטיפול; מזהים, סיווג ותשובה עד retention_days
+ENGAGEMENT_TITLE = {"he": "סוכן המעורבות", "en": "Engagement assistant"}
+NOT_STORED = {"he": "לא נשמרים: תוכן התגובה, שם המשתמש, תמונת הפרופיל ותוכן ההודעות הפרטיות.",
+              "en": "Not stored: the comment text, your username, your profile picture or the content of "
+                    "private messages."}
+NOT_STORED_ENGAGEMENT = {
+    "he": "לא נשמרים: תמונת הפרופיל ותוכן ההודעות הפרטיות. תוכן התגובה ושם המשתמש נשמרים זמנית בלבד - "
+          "ראו \"סוכן המעורבות\".",
+    "en": "Not stored: your profile picture or the content of private messages. The comment text and your "
+          "username are kept only temporarily - see \"Engagement assistant\".",
+}
+
+
+def _engagement_section(lang: str, scrub_days: int, retention_days: int) -> list:
+    if lang == "he":
+        return [
+            "כשמגיבים על פוסט שלנו בפייסבוק או באינסטגרם, המערכת קוראת את התגובה ומסווגת אותה (למשל בקשת לינק, "
+            "שאלה, מחמאה או ספאם) כדי לעשות לייק, להחליט אם לענות ולנסח תשובה קצרה בקול של נועה. "
+            "הסיווג והניסוח נעשים בעזרת מודל בינה מלאכותית של Anthropic (Claude), שמקבל את תוכן התגובה "
+            "ונתוני המוצר בלבד, רק לצורך הזה. תשובות לתלונות, לשאלות בלי נתון ולתוכן חשוד נבדקות על ידי אדם "
+            "לפני שליחה.",
+            ("list", [f"תוכן התגובה ושם המשתמש שמוצג בפלטפורמה נשמרים רק כדי לטפל בתגובה, ונמחקים אוטומטית "
+                      f"{scrub_days} ימים אחרי שהטיפול הסתיים (תשובה, דילוג או הסתרה).",
+                      f"מזהה המשתמש, מזהה התגובה, הסיווג והתשובה שנשלחה נשמרים עד {retention_days} ימים, "
+                      "כדי לא לענות פעמיים לאותו אדם באותו פוסט.",
+                      "תגובות שמסווגות כספאם או כתוכן פוגעני עשויות להיות מוסתרות בפלטפורמה.",
+                      "אפשר לבקש מחיקה מוקדמת של הכול, לפי הסעיף \"בקשת מחיקה\"."]),
+        ]
+    return [
+        "When you comment on one of our Facebook or Instagram posts, our system reads the comment and classifies it "
+        "(for example a link request, a question, praise or spam) to like it, decide whether to reply and draft a "
+        "short reply in Noa's voice. Classification and drafting use an AI model by Anthropic (Claude), which "
+        "receives only the comment text and the product data, for this purpose only. Replies to complaints, "
+        "questions without data and suspicious content are reviewed by a person before they are sent.",
+        ("list", [f"The comment text and the username shown on the platform are kept only to handle the comment, "
+                  f"and are deleted automatically {scrub_days} days after handling ends (reply, skip or hide).",
+                  f"Your user ID, the comment ID, the category and the reply we sent are kept for up to "
+                  f"{retention_days} days, so we never reply twice to the same person on the same post.",
+                  "Comments classified as spam or abusive may be hidden on the platform.",
+                  "You can ask for earlier deletion of everything, as described under \"Deletion requests\"."]),
+    ]
+
+
+def _with_engagement(sections: list, lang: str, eng: dict) -> list:
+    """מדיניות הפרטיות כשסוכן המעורבות דלוק: "לא נשמרים" מתעדכן, וסעיף הסוכן נכנס אחרי "אילו נתונים"."""
+    out = []
+    for heading, paras in sections:
+        paras = [("list", [NOT_STORED_ENGAGEMENT[lang] if item == NOT_STORED[lang] else item for item in p[1]])
+                 if isinstance(p, tuple) else p for p in paras]
+        out.append((heading, paras))
+    scrub = int(eng.get("scrub_days") or 14)
+    keep = int(eng.get("retention_days") or 90)
+    out.insert(2, (ENGAGEMENT_TITLE[lang], _engagement_section(lang, scrub, keep)))
+    return out
+
+
 def legal_settings(bio_cfg: dict) -> dict:
     return {**LEGAL_DEFAULTS, **(bio_cfg.get("legal") or {})}
 
@@ -97,7 +154,7 @@ def _sections(kind: str, lang: str, cfg: dict, retention_days: int) -> tuple[str
                 "לשם כך היא קוראת את תוכן התגובה דרך ה-API של Meta, רק כדי לזהות את מילת המפתח.",
                 ("list", ["נשמרים: מזהה המשתמש בפלטפורמה (מספר שהפלטפורמה מקצה, לא שם ולא תמונה), "
                           "מזהה התגובה, הפוסט שעליו הגבת, מועד התשובה והאם נשלחה.",
-                          "לא נשמרים: תוכן התגובה, שם המשתמש, תמונת הפרופיל ותוכן ההודעות הפרטיות.",
+                          NOT_STORED["he"],
                           "סטטיסטיקה מצטברת על הפוסטים (חשיפות, צפיות, תגובות) - מספרים בלבד, בלי פרטים אישיים.",
                           "נתוני הזמנות מתוכנית השותפים (סכום, מוצר, סטטוס) - בלי פרטי הקונה."])]),
             ("למה", ["כדי לשלוח לך את הלינק שביקשת, ולא לשלוח אותו פעמיים. "
@@ -125,8 +182,7 @@ def _sections(kind: str, lang: str, cfg: dict, retention_days: int) -> tuple[str
                 "detect the keyword.",
                 ("list", ["Stored: your platform user ID (a number assigned by the platform, not your name or "
                           "photo), the comment ID, the post you commented on, the reply time and whether it was sent.",
-                          "Not stored: the comment text, your username, your profile picture or the content of "
-                          "private messages.",
+                          NOT_STORED["en"],
                           "Aggregate post statistics (reach, views, comments) - numbers only, no personal details.",
                           "Affiliate order data (amount, product, status) - without any buyer details."])]),
             ("Why", ["To send you the link you asked for, and to avoid sending it twice. The data is not sold, "
@@ -181,12 +237,15 @@ def _sections(kind: str, lang: str, cfg: dict, retention_days: int) -> tuple[str
 
 
 def build_page(kind: str, lang: str, cfg: dict, bio_cfg: dict | None = None, retention_days: int = 90) -> str:
-    from src.publish.bio_page import CSS
+    from src.publish.bio_page import CSS, favicon
     esc = html.escape
     bio_cfg = bio_cfg or {}
     catalog = bool((bio_cfg.get("catalog") or {}).get("enabled"))
     cfg = {**LEGAL_DEFAULTS, **cfg, "persona": bio_cfg.get("title") or "נועה מהמטבח", "catalog": catalog}
     title, sections = _sections(kind, lang, cfg, retention_days)
+    engagement = bio_cfg.get("engagement") or {}   # main.build_bio_updater ממלא כשהסוכן דלוק
+    if kind == "privacy" and engagement.get("enabled"):
+        sections = _with_engagement(sections, lang, engagement)
     parts = []
     for heading, paras in sections:
         parts.append(f"<h2>{esc(heading)}</h2>")
@@ -206,7 +265,7 @@ def build_page(kind: str, lang: str, cfg: dict, bio_cfg: dict | None = None, ret
         f'<!DOCTYPE html>\n<html lang="{lang}" dir="{"rtl" if he else "ltr"}">\n<head>\n<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         f'<title>{esc(title)} · {persona}</title>\n'
-        f'{_og(bio_cfg, title, kind, lang) if catalog else ""}'
+        f'{_og(bio_cfg, title, kind, lang) if catalog else favicon(bio_cfg)}'
         f'<style>{CSS}\n{EXTRA_CSS}</style>\n</head>\n<body>\n<div class="wrap">\n'
         f'<header><h1>{esc(title)}</h1><p class="sub">{persona}{" · " + sub if sub else ""}</p></header>\n'
         f'{switch}<main class="doc">{"".join(parts)}</main>\n'

@@ -117,6 +117,38 @@ def tesseract_boxes(langs: str = "eng+chi_sim", min_conf: int = 60) -> OcrBoxes 
     return ocr
 
 
+def rapidocr_boxes(min_conf: int = 60) -> OcrBoxes | None:
+    """כמו tesseract_boxes, עם rapidocr-onnxruntime (pip בלבד, סינית + אנגלית). None אם לא מותקן.
+    rapidocr מחזיר מרובע לכל שורת טקסט - הופכים למלבן חוסם."""
+    try:
+        from rapidocr_onnxruntime import RapidOCR
+    except ImportError:
+        return None
+    from src.content.video_check import _keep
+    engine = RapidOCR()
+
+    def ocr(path: Path) -> list[Box]:
+        result, _ = engine(str(path))
+        boxes = []
+        for quad, text, score in result or []:
+            if float(score) * 100 < min_conf or not _keep(str(text).strip()):
+                continue
+            xs, ys = [p[0] for p in quad], [p[1] for p in quad]
+            box = (int(min(xs)), int(min(ys)), int(round(max(xs))), int(round(max(ys))))
+            if box[2] > box[0] and box[3] > box[1]:
+                boxes.append(box)
+        return boxes
+    return ocr
+
+
+def make_ocr_boxes(langs: str = "eng+chi_sim", engine: str = "auto", min_conf: int = 60) -> OcrBoxes | None:
+    """פונקציית ה-OCR לתבנית התמונות, כמו בבדיקת הווידאו: auto = rapidocr אם מותקן, אחרת tesseract."""
+    ocr = rapidocr_boxes(min_conf) if engine in ("auto", "rapidocr") else None
+    if ocr is None and engine in ("auto", "tesseract"):
+        ocr = tesseract_boxes(langs, min_conf)
+    return ocr
+
+
 # ---------- רקע ומוצר ----------
 
 def _small(img):

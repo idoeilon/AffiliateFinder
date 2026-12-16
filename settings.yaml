@@ -287,7 +287,8 @@ engagement:
   delay_max_minutes: 15
   max_per_hour: 20
   thanks_ratio: 0.3        # חלק המחמאות שמקבלות "תודה"
-  retention_days: 90       # טקסט התגובות ומזהי המשתמשים נמחקים אחרי N ימים
+  scrub_days: 14           # תוכן התגובה ושם המשתמש נמחקים N ימים אחרי סיום הטיפול (מופיע בדף הפרטיות)
+  retention_days: 90       # שאר הרשומה (מזהים, סיווג, תשובה) נמחקת אחרי N ימים
 
 telegram_channel:
   # ערוץ הטלגרם (src/publish/channel.py). options של ה-add-on גוברים; שדה ריק = לא מוסיפים כלום.
@@ -331,7 +332,7 @@ bio:
   max_items: 30
   title: נועה מהמטבח
   subtitle: Shopping time · המציאות האחרונות לבית ולמטבח
-  logo_url: ""             # ריק = לוגו טקסט
+  logo_url: assets/logo.png  # הלוגו של נועה (assets/brand/logo.png), נדחף ל-repo של האתר. גם favicon ו-Open Graph (גרסת 1080) כשאין תמונת מוצר. ריק = לוגו טקסט
   # שיפורים (כבוי כברירת מחדל, bio_extras_enabled ב-add-on): סינון לפי נישה (CSS בלבד, בלי JavaScript),
   # תגי Open Graph לשיתוף, ודף סטטי לכל מוצר ב-p/ (לשיתוף בוואטסאפ). בלי מעקב ובלי cookies.
   extras: false

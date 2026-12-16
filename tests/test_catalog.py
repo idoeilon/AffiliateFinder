@@ -297,6 +297,66 @@ def test_catalog_off_keeps_old_bio_page(tmp_path):
     assert "catalog.js" not in (tmp_path / "bio" / "index.html").read_text(encoding="utf-8")
 
 
+# ---------- הלוגו ----------
+
+LOGO = {**PUSH, "logo_url": bio_page.LOGO_PATH}
+
+
+def test_logo_files_exist_and_settings_point_to_them():
+    import yaml
+    from pathlib import Path
+    from PIL import Image
+    assert Image.open(bio_page.BRAND_FILES["assets/logo.png"]).size == (512, 512)
+    assert Image.open(bio_page.BRAND_FILES["assets/logo_1080.png"]).size == (1080, 1080)
+    config = yaml.safe_load(Path("settings.yaml").read_text(encoding="utf-8"))
+    assert config["bio"]["logo_url"] == "assets/logo.png"
+
+
+def test_logo_pushed_once_as_png_with_site(tmp_path):
+    import base64
+    db = tmp_path / "db.sqlite"
+    publish(db, "a", at(12, 9))
+    gh = FakeGitHub()
+    bio_page.update_bio_page(db, LOGO, TOKEN, at(12, 11), session=gh, output_dir=tmp_path, niches=NICHES)
+    assert puts(gh)[-2:] == ["assets/logo.png", "assets/logo_1080.png"]
+    sent = next(c for c in gh.calls if c["method"] == "PUT" and c["url"].endswith("assets/logo.png"))
+    raw = base64.b64decode(sent["json"]["content"])
+    assert raw == bio_page.BRAND_FILES["assets/logo.png"].read_bytes() and raw[:8] == b"\x89PNG\r\n\x1a\n"
+    assert (tmp_path / "bio" / "assets" / "logo_1080.png").read_bytes()[:4] == b"\x89PNG"
+    gh = FakeGitHub()
+    bio_page.update_bio_page(db, LOGO, TOKEN, at(13, 11), session=gh, niches=NICHES)
+    assert puts(gh) == []                                               # לא משתנה = לא נדחף שוב
+    assert bio_page.brand_files({**LOGO, "logo_url": ""}) == []          # לוגו טקסט / כתובת חיצונית
+    assert bio_page.brand_files({**LOGO, "logo_url": "https://x/logo.png"}) == []
+
+
+def test_logo_in_header_favicon_and_og_fallback():
+    cfg = {**SITE_URL, "logo_url": bio_page.LOGO_PATH}
+    no_image = [an_item("1", image="", images=[])]
+    home = catalog.build_home(no_image, cfg)
+    assert '<link rel="icon" type="image/png" href="assets/logo.png">' in home
+    assert '<a class="logo" href="index.html"><img src="assets/logo.png"' in home
+    assert ('<meta property="og:image" content="https://noa.github.io/shoppingtime-bio/assets/logo_1080.png">'
+            in home)
+    product = catalog.build_product(no_image[0], cfg)
+    assert '<link rel="icon" type="image/png" href="../assets/logo.png">' in product
+    assert '<img src="../assets/logo.png"' in product
+    assert "assets/logo_1080.png" in product
+    # עם תמונת מוצר - התמונה של המוצר ב-OG, לא הלוגו
+    assert '<meta property="og:image" content="https://img/1.jpg">' in catalog.build_product(an_item(), cfg)
+    # בלי site_url אין כתובת מלאה ל-OG, אבל ה-favicon נשאר
+    bare = catalog.build_home(no_image, {**SITE, "logo_url": bio_page.LOGO_PATH})
+    assert "og:image" not in bare and 'rel="icon"' in bare
+    from src.publish import legal_pages
+    legal = {"enabled": True, "operator_name": "x", "contact_email": "a@b.c", "effective_date": "1.1.2027"}
+    assert 'rel="icon"' in legal_pages.build_page("privacy", "he", legal, cfg)
+    assert 'rel="icon"' in legal_pages.build_page("privacy", "he", legal, {**bio_page.BIO_DEFAULTS, **{
+        "logo_url": bio_page.LOGO_PATH}})
+    # הדף הבודד (בלי קטלוג)
+    old = bio_page.build_html([], {**bio_page.BIO_DEFAULTS, "logo_url": bio_page.LOGO_PATH})
+    assert 'rel="icon"' in old and '<img src="assets/logo.png"' in old
+
+
 def test_feature_toggle_and_addon_option():
     import yaml
     from pathlib import Path

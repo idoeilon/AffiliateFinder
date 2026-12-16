@@ -301,7 +301,7 @@ def test_runner_rotates_variants_and_keeps_existing(tmp_path, monkeypatch):
 
 def test_runner_passes_ocr_when_tesseract_present(tmp_path, monkeypatch):
     from src.content import image_prep, runner
-    monkeypatch.setattr(image_prep, "tesseract_boxes", lambda langs="": "OCR")
+    monkeypatch.setattr(image_prep, "make_ocr_boxes", lambda langs="", engine="auto": "OCR")
     params = runner.choose_template(draft_with([tmp_path / "x.jpg"]), {}, tmp_path, None)
     assert params["ocr"] == "OCR"
     off = {"image_template": {"ocr": False}}

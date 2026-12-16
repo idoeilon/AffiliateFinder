@@ -107,7 +107,48 @@ def test_tesseract_missing_returns_none(monkeypatch):
     assert ip.tesseract_boxes() is None
 
 
+def test_rapidocr_quads_become_boxes_and_noise_is_dropped(monkeypatch):
+    import sys
+    import types
+
+    class FakeRapid:
+        def __call__(self, path):
+            return [([[10, 20], [110, 22], [109.6, 60.4], [9, 58]], "HOT SALE", 0.93),
+                    ([[0, 0], [5, 0], [5, 5], [0, 5]], "ab", 0.99),            # רעש (פחות מ-3 תווים)
+                    ([[0, 0], [50, 0], [50, 20], [0, 20]], "BRAND", 0.40)], 0.1  # ביטחון נמוך
+    monkeypatch.setitem(sys.modules, "rapidocr_onnxruntime", types.SimpleNamespace(RapidOCR=FakeRapid))
+    assert ip.rapidocr_boxes()(Path("x.jpg")) == [(9, 20, 110, 60)]
+    assert ip.make_ocr_boxes() is not None
+
+
+def test_make_ocr_boxes_falls_back_to_tesseract_and_none(monkeypatch):
+    monkeypatch.setattr(ip, "rapidocr_boxes", lambda min_conf=60: None)
+    monkeypatch.setattr(ip, "tesseract_boxes", lambda langs="", min_conf=60: "tesseract")
+    assert ip.make_ocr_boxes() == "tesseract"
+    assert ip.make_ocr_boxes(engine="rapidocr") is None
+    monkeypatch.setattr(ip, "tesseract_boxes", lambda langs="", min_conf=60: None)
+    assert ip.make_ocr_boxes() is None
+
+
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "image_template"
+
+
+def _has_rapidocr() -> bool:
+    try:
+        import rapidocr_onnxruntime  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+@pytest.mark.skipif(not _has_rapidocr(), reason="rapidocr לא מותקן")
+def test_real_rapidocr_finds_sale_banner_and_not_products(tmp_path):
+    ocr = ip.rapidocr_boxes()
+    for name in ("sponge_3", "spice_3", "box_3"):
+        info = ip.analyze("image_1", FIXTURES / f"{name}.jpg", tmp_path, ocr)
+        assert info.big_text and info.clean_box[1] >= 121, name
+    for name in ("sponge_1", "spice_1", "spice_2"):
+        assert not ip.analyze("image_1", FIXTURES / f"{name}.jpg", tmp_path, ocr).big_text, name
 
 
 @pytest.mark.skipif(not shutil.which("tesseract"), reason="tesseract לא מותקן")

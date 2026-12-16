@@ -163,7 +163,7 @@ def intro_for(draft: Draft, avatar, words: list, voice: Path | None, workdir: Pa
 
 IMAGE_TEMPLATE_DEFAULTS = {
     "enabled": True,     # תבנית התמונות בקצב של יוצרת תוכן (כבוי = הסצנות הרגילות)
-    "ocr": True,         # tesseract: תמונה עם טקסט גדול - רק crop של אזור נקי
+    "ocr": True,         # rapidocr / tesseract: תמונה עם טקסט גדול - רק crop של אזור נקי
 }
 
 
@@ -176,7 +176,7 @@ def image_params(draft: Draft, cfg: dict, db_path: Path | None, vcfg: dict) -> d
         return {}
     params: dict = {}
     if icfg["ocr"]:
-        ocr = image_prep.tesseract_boxes(vcfg.get("ocr_langs", "eng+chi_sim"))
+        ocr = image_prep.make_ocr_boxes(vcfg.get("ocr_langs", "eng+chi_sim"), vcfg.get("ocr_engine", "auto"))
         if ocr:
             params["ocr"] = ocr
         else:

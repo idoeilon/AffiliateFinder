@@ -258,9 +258,12 @@ def configure_bot(bot, config: dict, db_path: Path) -> None:
     bot.tiktok, bot.tiktok_cfg = tiktok, tiktok_cfg or {}
     bot.after_publish = bio_updater
     bot.daily_jobs = build_daily_jobs(config, db_path, publisher)
+    from src.engage.engagement import settings as engagement_settings
     bot.report_context = {"niches": niches, "finance": finance_settings(config),
-                          "comment_links": comment_settings(config, load_ha_options())}
+                          "comment_links": comment_settings(config, load_ha_options()),
+                          "engagement": engagement_settings(config, load_ha_options())}
     bot.interval_jobs = build_interval_jobs(config, db_path, publisher)
+    configure_engagement(bot, config, db_path, publisher)
     if bio_updater:
         # גם בלי פרסום חדש: בהפעלה ופעם ביום (הדפים המשפטיים נדרשים לפני שיש פוסטים). hash = בלי דחיפה מיותרת
         bot.interval_jobs["דף ביו"] = (24 * 60, lambda now: bio_updater())
@@ -270,6 +273,29 @@ def configure_bot(bot, config: dict, db_path: Path) -> None:
     bot.on_link = build_link_handler(config, db_path, bot._notify)
     configure_channel(bot, config)
     configure_render(bot, config, db_path)
+
+
+def configure_engagement(bot, config: dict, db_path: Path, publisher) -> None:
+    """סוכן המעורבות (src/engage/engagement.py): עבודה מחזורית, רשימת לבבות יומית וכפתורים בבוט."""
+    from src.engage.engagement import EngagementAgent, settings as engagement_settings
+    bot.engagement = None
+    cfg = engagement_settings(config, load_ha_options())
+    if not cfg["enabled"]:
+        return
+    if not publisher:
+        log.error("סוכן המעורבות מופעל, אבל אין חיבור ל-Meta - כבוי")
+        return
+    try:
+        from src.content.writer import make_client
+        client = make_client(get_content_credentials().get("anthropic_api_key", ""))
+    except Exception as exc:
+        log.error("סוכן המעורבות כבוי: %s", exc)
+        return
+    agent = EngagementAgent(publisher, db_path, cfg, client, bot.sender, notify=bot._notify)
+    bot.engagement = agent
+    bot.interval_jobs["מעורבות"] = (float(cfg["interval_minutes"]), agent.run)
+    bot.daily_jobs["לבבות באינסטגרם"] = agent.hearts_digest
+    log.info("סוכן המעורבות: פעיל (מצב %s)", cfg["mode"])
 
 
 def configure_channel(bot, config: dict) -> None:
@@ -421,6 +447,7 @@ def feature_states(config: dict) -> dict:
     from src.core.features import FEATURES
     from src.core.settings import runtime_overrides
     from src.engage.comment_links import settings as comment_settings
+    from src.engage.engagement import settings as engagement_settings
     from src.publish import bio_page
     from src.content.examples import settings as examples_settings
     from src.content.render import prerender_active, render_settings
@@ -432,6 +459,7 @@ def feature_states(config: dict) -> dict:
         "content": bool(options.get("content_enabled", False)),
         "publish": bool(options.get("publish_enabled", not options)),
         "comment_links": comment_settings(config, options)["enabled"],
+        "engagement": engagement_settings(config, options)["enabled"],
         "bio": bio_page.bio_settings(config, options)["enabled"],
         "avatar": avatar_settings(config, options)["enabled"],
         "tiktok": tiktok_settings(config, options)["enabled"],
@@ -441,6 +469,7 @@ def feature_states(config: dict) -> dict:
         "ha_sensors": bool(options.get("ha_sensors_enabled", False)),
         "seasonal": seasonal_settings(config, options)["enabled"],
         "bio_extras": bio_page.bio_settings(config, options)["extras"],
+        "catalog": bio_page.bio_settings(config, options)["catalog"]["enabled"],
         # רינדור מראש פועל רק ב-auto (ב-approve מרונדרים לפני האישור)
         "prerender": prerender_active(render_settings(config, options), _mode(config)),
         "render_alerts": render_settings(config, options)["alerts"],
@@ -491,18 +520,25 @@ def categories_text(config: dict) -> str:
 
 def check_text(config: dict) -> str:
     """/check: כל החיבורים. הסודות רק לבדיקה ולמיסוך - לא נכנסים להודעה."""
+    from src.publish.bio_page import get_token as github_token
     from src.publish.meta import build_publisher
+    from src.publish.queue import local_now
     from src.supervisor import health
+    from src.supervisor.watchdog import settings as supervisor_settings
     creds = {**get_credentials(), **get_content_credentials()}
+    github = github_token(load_ha_options())
     import os
     meta_token = os.environ.get("META_ACCESS_TOKEN") or str(load_ha_options().get("meta_access_token") or "")
-    secrets = [str(v) for v in creds.values() if v] + [meta_token]
+    secrets = [str(v) for v in creds.values() if v] + [meta_token, github]
     checks = {
         "Meta": lambda: health.check_meta(build_publisher(bot_settings(config), ignore_switch=True)),
         "AliExpress": lambda: health.check_aliexpress(build_order_source(config)),
         "ElevenLabs": lambda: health.check_elevenlabs(creds.get("elevenlabs_api_key", "")),
         "fal": lambda: health.check_fal(creds.get("fal_key", "")),
         "Claude": lambda: health.check_claude(creds.get("anthropic_api_key", "")),
+        "GitHub (דף ביו)": lambda: health.check_github(
+            github, now=local_now(bot_settings(config)["timezone"]),
+            warn_days=int(supervisor_settings(config)["github_warn_days"])),
         "Telegram": lambda: (health.OK, "ההודעה הזאת הגיעה"),
     }
     return health.run_checks(checks, secrets)
@@ -588,9 +624,11 @@ def build_supervisor(config: dict, db_path: Path, content_enabled: bool = True):
     except MetaError as exc:
         log.info("המפקח בלי בדיקת טוקן Meta: %s", exc)
         publisher = None
-    # בלי מפתח ElevenLabs פשוט לא בודקים מכסה
+    # בלי מפתח ElevenLabs פשוט לא בודקים מכסה; בלי טוקן GitHub (דף הביו) לא בודקים תפוגה
+    from src.publish.bio_page import get_token as github_token
     supervisor = Supervisor(db_path, notify, cfg, publisher=publisher,
-                            elevenlabs_key=credentials.get("elevenlabs_api_key", ""))
+                            elevenlabs_key=credentials.get("elevenlabs_api_key", ""),
+                            github_token=github_token(load_ha_options()))
     # בלי מחולל תוכן אין טיוטות לצפות להן. start_supervisor מחליף בבדיקה דינמית
     supervisor.content_on = lambda: content_enabled
     return supervisor
@@ -650,11 +688,17 @@ def build_daily_jobs(config: dict, db_path: Path, publisher) -> dict:
 
 
 def build_interval_jobs(config: dict, db_path: Path, publisher) -> dict:
-    """עבודות מחזוריות בבוט: תגובה->לינק (כל 15 דקות, אם הופעל)."""
+    """עבודות מחזוריות בבוט: תגובה->לינק (כל 15 דקות, אם הופעל).
+
+    כשסוכן המעורבות פועל הוא מטפל גם בבקשות לינק, ולכן תגובה->לינק לא נרשמת (בלי תשובה כפולה)."""
     from src.engage.comment_links import CommentResponder, settings as comment_settings
+    from src.engage.engagement import settings as engagement_settings
     jobs = {}
-    cfg = comment_settings(config, load_ha_options())
-    if cfg["enabled"] and publisher:
+    options = load_ha_options()
+    cfg = comment_settings(config, options)
+    if cfg["enabled"] and publisher and engagement_settings(config, options)["enabled"]:
+        log.info("תגובה->לינק: סוכן המעורבות מטפל בבקשות לינק")
+    elif cfg["enabled"] and publisher:
         responder = CommentResponder(publisher, db_path, cfg)
         jobs["תגובה->לינק"] = (float(cfg["interval_minutes"]), responder.run)
     elif cfg["enabled"]:
@@ -701,7 +745,16 @@ def build_bio_updater(config: dict, db_path: Path):
     from src.publish.legal_pages import legal_settings
     timezone = publish_settings(config)["timezone"]
     retention = int(comment_settings(config)["retention_days"])
-    log.info("דף הלינק בביו: פעיל%s", " + דפים משפטיים" if legal_settings(cfg)["enabled"] else "")
+    # סעיף סוכן המעורבות בדף הפרטיות - רק כשהסוכן דלוק (configure_bot נבנה מחדש ב-/enable)
+    from src.engage.engagement import settings as engagement_settings
+    eng = engagement_settings(config, options)
+    cfg["engagement"] = {"enabled": bool(eng["enabled"]), "scrub_days": int(eng["scrub_days"]),
+                         "retention_days": int(eng["retention_days"])}
+    if cfg["catalog"]["enabled"]:
+        log.info("אתר הקטלוג: פעיל (דף בית, דפי מוצר, מועדפים ודפים משפטיים)%s",
+                 "" if cfg.get("site_url") else " - בלי bio_site_url אין og:url ו-sitemap.xml")
+    else:
+        log.info("דף הלינק בביו: פעיל%s", " + דפים משפטיים" if legal_settings(cfg)["enabled"] else "")
     from src.core.niches import niche_map
     niches = {category: niche for (_, category), niche in niche_map(config).items()}
     return lambda: bio_page.update_bio_page(db_path, cfg, token, local_now(timezone),
