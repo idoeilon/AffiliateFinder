@@ -484,6 +484,25 @@ def plan_clips(ranges: list[tuple[float, float]], durations: list[float]) -> lis
     return plan
 
 
+def plan_clips_unique(ranges: list[tuple[float, float]],
+                      durations: list[float]) -> list[tuple[float, bool] | None]:
+    """כמו plan_clips, בלי לחזור על אותו קטע: כל סצנה לוקחת חומר שעוד לא הוצג.
+    None = נגמר הסרטון השמיש לסצנה הזו (תושלם בסצנות מתבנית התמונות של אותו מוצר)."""
+    free = [[float(a), float(b)] for a, b in ranges]
+    plan: list[tuple[float, bool] | None] = []
+    i = 0
+    for d in durations:
+        order = list(range(i, len(free))) + list(range(0, i))
+        fits = [k for k in order if free[k][1] - free[k][0] >= d]
+        if not fits:
+            plan.append(None)
+            continue
+        i = fits[0]
+        plan.append((round(free[i][0], 3), False))
+        free[i][0] += d
+    return plan
+
+
 def _probe_size(ffprobe: str | None, path: Path) -> tuple[int, int]:
     if not ffprobe:
         return 0, 0
@@ -497,6 +516,43 @@ def _probe_size(ffprobe: str | None, path: Path) -> tuple[int, int]:
         return 0, 0
 
 
+def _image_segments(draft: Draft, scenes: list[dict], shots: list, infos: dict, font_path: Path,
+                    folder: Path, ffmpeg_bin: str, preset: str, encode: list, band: int,
+                    single_layer: bool, plates: dict) -> tuple[list[Path], list[dict]]:
+    """הקטעים של תבנית התמונות, ושכבות הטקסט שלהם (ל-manifest).
+
+    כללי הפריסה כמו בסצנות הרגילות: טקסט הסצנה בתסריט על כל ה-shots שלה (hook בסצנה הראשונה),
+    כרטיס המחיר בסוף, ועם כתוביות (שכבה אחת) - רק כרטיס המחיר."""
+    from src.content import image_template
+    segments: list[Path] = []
+    layers: list[dict] = []
+    overlays: dict = {}
+    previous = None
+    for n, shot in enumerate(shots):
+        card = shot.kind == "card"
+        text = "" if shot.kind == "hidden" else scenes[shot.scene].get("on_screen_text", "")
+        if single_layer and not (card and len(scenes) == 1):
+            text = ""
+        key = (text, card, shot.scene == 0)
+        if key not in overlays:
+            png = render_overlay(text, font_path, folder / f"text_shot_{len(overlays)}.png",
+                                 price=f"₪{draft.price_ils}" if card else None,
+                                 hook=shot.scene == 0, caption_band=band)
+            overlays[key] = (png, alpha_box(png))
+        png, box = overlays[key]
+        if box:
+            kind = "price" if card else ("hook" if shot.scene == 0 else "text")
+            if layers and previous == key and abs(layers[-1]["end"] - shot.start) < 0.01:
+                layers[-1]["end"] = shot.end   # אותה שכבה ממשיכה על ה-shot הבא
+            else:
+                layers.append({"kind": kind, "start": shot.start, "end": shot.end, "box": list(box)})
+        segments.append(image_template.render_shot(
+            shot, infos[shot.image], png, folder / f"seg_shot_{n}.mp4", ffmpeg_bin, folder, preset, encode,
+            text_fade=key != previous, cache=plates))
+        previous = key
+    return segments, layers
+
+
 def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ffmpeg",
                 session=None, preset: str = "veryfast", music: Path | None = None,
                 music_offset: float = 0.0, voice: Path | None = None,
@@ -506,7 +562,7 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
                 voice_offset: float = 0.0, video_ranges: list | None = None,
                 video_file: Path | None = None, use_video: bool = True,
                 intro_faces: list | None = None, layout: dict | None = None,
-                manifest: dict | None = None) -> Path:
+                manifest: dict | None = None, image_variant: str = "", ocr=None) -> Path:
     """מרנדר את הריל של טיוטה אחת. זורק VideoError אם אין ffmpeg או שהרינדור נכשל.
 
     music = קובץ שיר לרקע (או None); music_offset = מאיזו שנייה בשיר להתחיל.
@@ -524,6 +580,11 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
     layout = תיקון פריסה אחרי בדיקה ויזואלית שנכשלה: caption_position ("bottom" / "top"),
     caption_scale (הקטנה), drop_text (בלי טקסט בסצנות, גם בלי כתוביות).
     manifest = מתמלא בשכבות הטקסט (סוג, זמנים, מלבן), הפנים ואורך הריל - לבדיקה הוויזואלית.
+    image_variant = תבנית התמונות (src/content/image_template.py, למשל img_problem): ריל בקצב
+    של יוצרת תוכן - shot כל 1-1.5 שניות, parallax / zoom חכם, תקריבים, מעברי whip / punch.
+    ריק = הסצנות הרגילות (סצנה = תמונה אחת עם zoom עדין). גם ב"וידאו קודם": כשהסרטון נגמר
+    לפני הקריינות, ההשלמה היא shots מהתבנית ולא חזרה על קטעים.
+    ocr = פונקציה שמחזירה מלבני טקסט בתמונה (image_prep.tesseract_boxes), לסינון תמונות עם טקסט.
     """
     layout = dict(layout or {})
     manifest = manifest if manifest is not None else {}
@@ -558,7 +619,7 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
         fill = clips = None
         if video_first:
             durations = card_durations(durations)
-            clips = plan_clips([tuple(r) for r in video_ranges], durations[:-1])
+            clips = plan_clips_unique([tuple(r) for r in video_ranges], durations[:-1])
             images = [k for k in media if k.startswith("image_")]
             chosen = ["video"] * (len(scenes) - 1) + [images[0] if images else "video"]
             vw, vh = _probe_size(ffprobe_bin, media["video"])
@@ -570,45 +631,86 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
         layers: list[dict] = []
         starts = [sum(durations[:i]) for i in range(len(durations))]
 
-        for i, (scene, key, duration) in enumerate(zip(scenes, chosen, durations)):
-            last = i == len(scenes) - 1
-            # "וידאו קודם": hook אחד (בסצנה הראשונה) וכרטיס המחיר; באמצע רק הכתוביות
-            text = scene.get("on_screen_text", "") if not video_first or i == 0 or last else ""
-            if single_layer and not (last and len(scenes) == 1):
-                text = ""
-            overlay = render_overlay(text, font_path,
-                                     folder / f"text_{i}.png",
-                                     price=f"₪{draft.price_ils}" if last else None,
-                                     hook=i == 0, caption_band=band)
-            box = alpha_box(overlay)
-            if box:
-                layers.append({"kind": "price" if last else ("hook" if i == 0 else "text"),
-                               "start": round(starts[i], 3), "end": round(starts[i] + duration, 3),
-                               "box": list(box)})
-            source = media[key]
-            pad = False
-            if video_first and key == "video" and not last:
-                start, pad = clips[i]
-                inputs = ["-ss", f"{start:.3f}", "-t", f"{duration:.3f}", "-i", str(source)]
-            elif key == "video":
-                # כל סצנה מקטע אחר של הסרטון; סרטון קצר מסתובב בלולאה
-                offset = (video_uses * 3.0) % max(1.0, video_len - duration) if video_len > duration else 0
-                video_uses += 1
-                inputs = ["-stream_loop", "-1", "-ss", f"{offset:.2f}", "-t", f"{duration:.3f}",
-                          "-i", str(source)]
-            else:
-                inputs = ["-loop", "1", "-framerate", str(FPS), "-t", f"{duration:.3f}", "-i", str(source)]
-            segment = folder / f"seg_{i}.mp4"
-            _run([ffmpeg_bin, "-y", "-v", "error", *inputs,
-                  "-loop", "1", "-framerate", str(FPS), "-t", f"{duration:.3f}", "-i", str(overlay),
-                  "-filter_complex",
-                  scene_filter(key != "video", duration, full_frame=source.name == "background.jpg",
-                               pan=1 if i % 2 else -1, fill=bool(fill and key == "video"), pad=pad),
-                  "-map", "[out]",
-                  "-t", f"{duration:.3f}", "-r", str(FPS), "-an",
-                  "-c:v", "libx264", "-preset", preset, *encode, "-crf", "22", "-pix_fmt", "yuv420p",
-                  *COLOR_FLAGS, str(segment)])
-            segments.append(segment)
+        from src.content import image_template
+        infos: list = []
+        by_key: dict = {}
+        plates: dict = {}
+        filled: list = []
+
+        def prepare() -> list:
+            from src.content.image_prep import prepare_images
+            images = {k: v for k, v in media.items() if k.startswith("image_") and v.name != "background.jpg"}
+            found = prepare_images(images, folder / "prep", ocr) if images else []
+            by_key.update({i.key: i for i in found})
+            return found
+
+        if video_first and clips and any(c is None for c in clips):
+            infos = prepare()
+            if not infos:   # אין תמונות להשלמה: כמו קודם (חזרה על קטעים)
+                clips = plan_clips([tuple(r) for r in video_ranges], durations[:-1])
+        elif image_variant and not video_first:
+            infos = prepare()
+        if infos and image_variant and not video_first:
+            hidden = (intro_seconds - crossfade) if (voice and intro and Path(intro).exists()
+                                                     and intro_seconds > crossfade) else 0.0
+            shots = image_template.plan_shots(image_variant, infos, float(sum(durations)), starts,
+                                              words, offset_voice, hidden)
+            segments, layers = _image_segments(draft, scenes, shots, by_key, font_path, folder, ffmpeg_bin,
+                                               preset, encode, band, single_layer, plates)
+            durations = [s.duration for s in shots]
+            starts = [s.start for s in shots]
+            manifest["template_variant"] = image_variant
+            manifest["shots"] = image_template.describe(shots)
+        else:
+            for i, (scene, key, duration) in enumerate(zip(scenes, chosen, durations)):
+                last = i == len(scenes) - 1
+                # "וידאו קודם": hook אחד (בסצנה הראשונה) וכרטיס המחיר; באמצע רק הכתוביות
+                text = scene.get("on_screen_text", "") if not video_first or i == 0 or last else ""
+                if single_layer and not (last and len(scenes) == 1):
+                    text = ""
+                overlay = render_overlay(text, font_path,
+                                         folder / f"text_{i}.png",
+                                         price=f"₪{draft.price_ils}" if last else None,
+                                         hook=i == 0, caption_band=band)
+                box = alpha_box(overlay)
+                if box:
+                    layers.append({"kind": "price" if last else ("hook" if i == 0 else "text"),
+                                   "start": round(starts[i], 3), "end": round(starts[i] + duration, 3),
+                                   "box": list(box)})
+                source = media[key]
+                pad = False
+                if video_first and key == "video" and not last and clips[i] is None:
+                    # הסרטון נגמר: shots מתבנית התמונות של אותו מוצר, במקום לחזור על קטעים
+                    fill_shots = image_template.shots_between(starts[i], starts[i] + duration, infos, words,
+                                                              offset_voice, direction=1 if i % 2 else -1)
+                    for j, shot in enumerate(fill_shots):
+                        segments.append(image_template.render_shot(
+                            shot, by_key[shot.image], overlay, folder / f"seg_{i}_{j}.mp4", ffmpeg_bin, folder,
+                            preset, encode, text_fade=False, cache=plates))
+                    filled.append([round(starts[i], 3), round(starts[i] + duration, 3)])
+                    continue
+                if video_first and key == "video" and not last:
+                    start, pad = clips[i]
+                    inputs = ["-ss", f"{start:.3f}", "-t", f"{duration:.3f}", "-i", str(source)]
+                elif key == "video":
+                    # כל סצנה מקטע אחר של הסרטון; סרטון קצר מסתובב בלולאה
+                    offset = (video_uses * 3.0) % max(1.0, video_len - duration) if video_len > duration else 0
+                    video_uses += 1
+                    inputs = ["-stream_loop", "-1", "-ss", f"{offset:.2f}", "-t", f"{duration:.3f}",
+                              "-i", str(source)]
+                else:
+                    inputs = ["-loop", "1", "-framerate", str(FPS), "-t", f"{duration:.3f}", "-i", str(source)]
+                segment = folder / f"seg_{i}.mp4"
+                _run([ffmpeg_bin, "-y", "-v", "error", *inputs,
+                      "-loop", "1", "-framerate", str(FPS), "-t", f"{duration:.3f}", "-i", str(overlay),
+                      "-filter_complex",
+                      scene_filter(key != "video", duration, full_frame=source.name == "background.jpg",
+                                   pan=1 if i % 2 else -1, fill=bool(fill and key == "video"), pad=pad),
+                      "-map", "[out]",
+                      "-t", f"{duration:.3f}", "-r", str(FPS), "-an",
+                      "-c:v", "libx264", "-preset", preset, *encode, "-crf", "22", "-pix_fmt", "yuv420p",
+                      *COLOR_FLAGS, str(segment)])
+                segments.append(segment)
         timings["scenes"] = round(time.monotonic() - started - timings["media"], 1)
         final_started = time.monotonic()
 
@@ -685,6 +787,8 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
         manifest["layers"] = sorted(layers, key=lambda layer: layer["start"])
         manifest["duration"] = round(float(sum(durations)), 3)
         manifest["layout"] = layout
+        if filled:
+            manifest["image_fill"] = filled
 
     timings["final"] = round(time.monotonic() - final_started, 1)
     timings["total"] = round(time.monotonic() - started, 1)
