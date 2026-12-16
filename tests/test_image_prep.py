@@ -1,6 +1,9 @@
 """הכנת התמונות לתבנית התמונות: הפרדת מוצר מרקע, טקסט (OCR מדומה), אזור נקי ודירוג."""
 
+import shutil
 from pathlib import Path
+
+import pytest
 
 from PIL import Image, ImageDraw
 
@@ -102,3 +105,17 @@ def test_ocr_failure_is_not_fatal(tmp_path):
 def test_tesseract_missing_returns_none(monkeypatch):
     monkeypatch.setattr(ip.shutil, "which", lambda name: None)
     assert ip.tesseract_boxes() is None
+
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "image_template"
+
+
+@pytest.mark.skipif(not shutil.which("tesseract"), reason="tesseract לא מותקן")
+def test_real_tesseract_finds_sale_banner_and_not_products(tmp_path):
+    """באנר "HOT SALE" (לבן על אדום) מזוהה; תוויות הצנצנות לא נחשבות טקסט."""
+    ocr = ip.tesseract_boxes()
+    for name in ("sponge_3", "spice_3", "box_3"):
+        info = ip.analyze("image_1", FIXTURES / f"{name}.jpg", tmp_path, ocr)
+        assert info.big_text and info.clean_box[1] >= 121, name
+    for name in ("sponge_1", "spice_1", "spice_2"):
+        assert not ip.analyze("image_1", FIXTURES / f"{name}.jpg", tmp_path, ocr).big_text, name

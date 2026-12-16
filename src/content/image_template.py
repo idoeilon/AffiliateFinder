@@ -141,8 +141,11 @@ class _Picker:
         self.infos = infos
         self.full = [i for i in infos if i.full_frame_ok] or infos
         self.cut = [i for i in self.full if i.cutout]
-        self.details = [(i.key, b) for i in infos for b in detail_boxes(i)]
-        self.n_hero = self.n_cut = self.n_detail = 0
+        # תקריבים לסירוגין בין התמונות (לא כל התקריבים של אותה תמונה ברצף)
+        per_image = [[(i.key, b) for b in detail_boxes(i)] for i in infos]
+        self.details = [row[k] for k in range(max(map(len, per_image), default=0))
+                        for row in per_image if k < len(row)]
+        self.n_hero = self.n_cut = self.n_detail = self.n_wide = 0
 
     def hero(self) -> ImageInfo:
         info = self.full[self.n_hero % len(self.full)]
@@ -165,7 +168,15 @@ class _Picker:
 def _hero_shot(picker: _Picker, kind: str = "hero", prefer_parallax: bool = False) -> tuple[str, str, Box | None]:
     """shot "רחב" של המוצר: parallax כשהתמונה מופרדת, אחרת zoom/pan חכם.
     prefer_parallax (תבנית img_parallax) = תמיד parallax כשיש; אחרת מתחלפים בין כל התמונות."""
-    info = picker.parallax() if prefer_parallax else None
+    picker.n_wide += 1
+    # img_parallax: כל shot רחב שני הוא parallax (גם כשיש רק תמונה מופרדת אחת), והשאר מתחלפים
+    info = picker.parallax() if prefer_parallax and picker.n_wide % 2 == 1 else None
+    if not info and prefer_parallax:   # התור של "לא parallax": תמונה אחרת (בלי הפרדה), אם יש
+        others = [i for i in picker.full if not i.cutout]
+        if others:
+            info = others[picker.n_hero % len(others)]
+            picker.n_hero += 1
+            return kind, info.key, None
     if not info:
         info = picker.hero()
     if info.cutout:

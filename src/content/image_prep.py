@@ -32,7 +32,7 @@ BG_DISTANCE = 34       # מרחק צבע מהרקע (מקסימום על הער�
 BIG_TEXT_HEIGHT = 0.055   # מילה בגובה כזה מגובה התמונה = טקסט גדול
 BIG_TEXT_AREA = 0.03      # או טקסט שמכסה חלק כזה מהתמונה
 MIN_CLEAN_AREA = 0.22     # אזור נקי קטן מזה = התמונה לא שמישה
-TEXT_MARGIN = 0.03        # מרווח סביב כל מילה (מהצלע הקצרה)
+TEXT_MARGIN = 0.07        # מרווח סביב כל מילה (מהצלע הקצרה) - גם הבאנר שמאחורי הטקסט
 CROP_ASPECTS = (9 / 16, 4 / 5, 1.0)      # רוחב/גובה של אזור נקי
 
 
@@ -79,24 +79,41 @@ def parse_boxes(tsv: str, min_conf: int = 60) -> list[Box]:
     return boxes
 
 
+OCR_SIDE = 1600       # התמונה מוגדלת לפני ה-OCR (טקסט באנר בתמונות של 800 פיקסלים)
+
+
 def tesseract_boxes(langs: str = "eng+chi_sim", min_conf: int = 60) -> OcrBoxes | None:
     """פונקציה שמחזירה מלבני טקסט בתמונה, או None כש-tesseract לא מותקן (אז אין סינון טקסט).
-    שפה שלא מותקנת (למשל chi_sim במחשב הפיתוח) - נופלים לאנגלית."""
+
+    לפני ה-OCR: גווני אפור, מתיחת ניגודיות והגדלה; ופילוח עמוד אוטומטי (psm 3). psm 11 ("טקסט
+    מפוזר", כמו בבדיקת הווידאו) מפספס באנרים של טקסט לבן על צבע. שפה שלא מותקנת (למשל chi_sim
+    במחשב הפיתוח) - נופלים לאנגלית."""
     binary = shutil.which("tesseract")
     if not binary:
         return None
 
     def run(path: Path, lang: str):
-        return subprocess.run([binary, str(path), "stdout", "-l", lang, "--psm", "11", "tsv"],
-                              capture_output=True, timeout=60)
+        return subprocess.run([binary, str(path), "stdout", "-l", lang, "--psm", "3", "tsv"],
+                              capture_output=True, timeout=90)
 
     def ocr(path: Path) -> list[Box]:
-        result = run(path, langs)
-        if result.returncode != 0 and langs != "eng":
-            result = run(path, "eng")
+        import tempfile
+        from PIL import Image, ImageOps
+        with Image.open(path) as raw:
+            gray = ImageOps.autocontrast(raw.convert("L"))
+        scale = max(1.0, OCR_SIDE / max(gray.size))
+        if scale > 1:
+            gray = gray.resize((round(gray.width * scale), round(gray.height * scale)), Image.BICUBIC)
+        with tempfile.TemporaryDirectory(prefix="ocr_") as tmp:
+            prepared = Path(tmp) / "ocr.png"
+            gray.save(prepared)
+            result = run(prepared, langs)
+            if result.returncode != 0 and langs != "eng":
+                result = run(prepared, "eng")
         if result.returncode != 0:
             raise RuntimeError(result.stderr.decode("utf-8", "replace")[-300:])
-        return parse_boxes(result.stdout.decode("utf-8", "replace"), min_conf)
+        boxes = parse_boxes(result.stdout.decode("utf-8", "replace"), min_conf)
+        return [tuple(round(v / scale) for v in box) for box in boxes]
     return ocr
 
 
@@ -342,7 +359,7 @@ def detail_boxes(info: ImageInfo, count: int = 3, aspect: float = 9 / 16) -> lis
     ch = cw / aspect
     if ch > ah:
         ch, cw = ah, ah * aspect
-    margin = round(min(info.size) * 0.01)
+    margin = round(min(info.size) * TEXT_MARGIN)
     blocked = [_expand(b, margin, info.size) for b in info.text_boxes]
     centers = [((bx0 + bx1) / 2, (by0 + by1) / 2),
                (bx0 + (bx1 - bx0) * 0.3, by0 + (by1 - by0) * 0.3),
