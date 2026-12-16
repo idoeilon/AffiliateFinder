@@ -441,6 +441,7 @@ def feature_states(config: dict) -> dict:
         "ha_sensors": bool(options.get("ha_sensors_enabled", False)),
         "seasonal": seasonal_settings(config, options)["enabled"],
         "bio_extras": bio_page.bio_settings(config, options)["extras"],
+        "catalog": bio_page.bio_settings(config, options)["catalog"]["enabled"],
         # רינדור מראש פועל רק ב-auto (ב-approve מרונדרים לפני האישור)
         "prerender": prerender_active(render_settings(config, options), _mode(config)),
         "render_alerts": render_settings(config, options)["alerts"],
@@ -701,7 +702,11 @@ def build_bio_updater(config: dict, db_path: Path):
     from src.publish.legal_pages import legal_settings
     timezone = publish_settings(config)["timezone"]
     retention = int(comment_settings(config)["retention_days"])
-    log.info("דף הלינק בביו: פעיל%s", " + דפים משפטיים" if legal_settings(cfg)["enabled"] else "")
+    if cfg["catalog"]["enabled"]:
+        log.info("אתר הקטלוג: פעיל (דף בית, דפי מוצר, מועדפים ודפים משפטיים)%s",
+                 "" if cfg.get("site_url") else " - בלי bio_site_url אין og:url ו-sitemap.xml")
+    else:
+        log.info("דף הלינק בביו: פעיל%s", " + דפים משפטיים" if legal_settings(cfg)["enabled"] else "")
     from src.core.niches import niche_map
     niches = {category: niche for (_, category), niche in niche_map(config).items()}
     return lambda: bio_page.update_bio_page(db_path, cfg, token, local_now(timezone),

@@ -23,6 +23,7 @@ FEATURES: dict[str, tuple[str, str]] = {
     "comment_links": ("comment_links_enabled", "תגובה → לינק"),
     "bio": ("bio_enabled", "דף הלינק בביו"),
     "bio_extras": ("bio_extras_enabled", "דף הביו: סינון לפי נישה, Open Graph ודף לכל מוצר"),
+    "catalog": ("catalog_enabled", "אתר הקטלוג Shopping time (חיפוש, סינון, דף לכל מוצר ומועדפים) במקום דף הביו"),
     "legal": ("legal_enabled", "דפים משפטיים (פרטיות ותנאי שימוש) לצד דף הביו"),
     "avatar": ("avatar_enabled", "פתיחה עם נועה (fal)"),
     "tiktok": ("tiktok_enabled", "TikTok - פרסום ישיר"),

@@ -322,6 +322,14 @@ def _esc(value) -> str:
     return html.escape(str(value or ""))
 
 
+_NUMBER = re.compile(r"₪?\d[\d,.]*[%+]?")
+
+
+def _bidi(text) -> str:
+    """escape, ומספרים (₪25, 15,000+, 98%) בתוך <bdi> - אחרת בעמוד RTL ה-+ וה-% קופצים לצד השני."""
+    return _NUMBER.sub(lambda m: f"<bdi>{m.group(0)}</bdi>", _esc(text))
+
+
 def _price(item: dict) -> str:
     return f"₪{item['price_ils']}" if item.get("price_ils") else ""
 
@@ -338,7 +346,7 @@ def _fav_button(item: dict) -> str:
 
 def _buy_button(item: dict) -> str:
     return (f'<a class="buy" href="{_esc(item["link"])}" target="_blank" rel="sponsored nofollow noopener">'
-            f'לקנייה ב-{_esc(item.get("store") or "AliExpress")}</a>')
+            f'לקנייה ב-<bdi>{_esc(item.get("store") or "AliExpress")}</bdi></a>')
 
 
 def _warn(item: dict) -> str:
@@ -358,7 +366,7 @@ def card_html(item: dict, up: str = "") -> str:
         f'<a class="open" href="{_esc(page)}">{image}</a>{_fav_button(item)}<div class="info">'
         f'<a class="open" href="{_esc(page)}"><div class="name">{_esc(item["name"])}</div></a>'
         + (f'<div class="cat">{_esc(item["category_label"])}</div>' if item.get("category_label") else "")
-        + (f'<div class="price">{_esc(price)}</div>' if price else "")
+        + (f'<div class="price">{_bidi(price)}</div>' if price else "")
         + f'{_warn(item)}{_buy_button(item)}</div></article>')
 
 
@@ -482,7 +490,7 @@ def build_product(item: dict, cfg: dict) -> str:
         persona = _esc(cat["persona"])
         why = (f'<section class="why"><h2>למה {persona} בחרה</h2>'
                + (f'<p>{_esc(item["why"])}</p>' if item.get("why") else "")
-               + ("<ul>" + "".join(f"<li>{_esc(f)}</li>" for f in item["facts"]) + "</ul>"
+               + ("<ul>" + "".join(f"<li>{_bidi(f)}</li>" for f in item["facts"]) + "</ul>"
                   if item.get("facts") else "") + "</section>")
     price = _price(item)
     reel = (f'<a class="reel" href="{_esc(item["reel_url"])}" target="_blank" rel="noopener">'
@@ -492,7 +500,7 @@ def build_product(item: dict, cfg: dict) -> str:
         f'<article class="page">{media}{_fav_button(item)}<div class="info">'
         f'<h1 class="name">{_esc(item["name"])}</h1>'
         + (f'<div class="cat">{_esc(item["category_label"])}</div>' if item.get("category_label") else "")
-        + (f'<div class="price">{_esc(price)}</div>' if price else "")
+        + (f'<div class="price">{_bidi(price)}</div>' if price else "")
         + f'{_warn(item)}{why}{_buy_button(item)}{reel}</div></article>\n'
         f'<a class="back" href="../index.html">← לכל המציאות של {_esc(cat["title"])}</a>\n'
         f'{join_buttons(cfg)}{_footer([item], cfg, depth=1)}')
@@ -537,3 +545,37 @@ def build_sitemap(items: list[dict], cfg: dict, legal_pages: list[str] | None = 
 
 
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+# ---------- כל האתר ----------
+
+SITE_HASH_PREFIX = "catalog_hash:"
+
+
+def site_cfg(cfg: dict) -> dict:
+    """באתר הקטלוג הדפים המשפטיים תמיד נבנים: דף הפרטיות מסביר את ה-localStorage של המועדפים."""
+    return {**cfg, "legal": {**(cfg.get("legal") or {}), "enabled": True}}
+
+
+def site_files(db_path: Path, cfg: dict, now: datetime | None = None, niches: dict | None = None,
+               retention_days: int = 90) -> tuple[list[dict], list[tuple[str, str, str, str]]]:
+    """(המוצרים, [(נתיב, תוכן, תוכן יציב ל-hash, מפתח state)]) - כל קובצי האתר, יחסית לתיקיית האתר.
+    "תוכן יציב" = בלי שורת "עודכן", כדי שהאתר לא "ישתנה" כל יום בלי מוצר חדש."""
+    from src.publish.bio_page import LAST_HASH_KEY, LEGAL_HASH_PREFIX, PRODUCT_HASH_PREFIX
+    from src.publish.legal_pages import build_pages
+    cfg = site_cfg(cfg)
+    items = catalog_items(db_path, _cat(cfg), niches)
+    files = [("index.html", build_home(items, cfg, now), build_home(items, cfg), LAST_HASH_KEY)]
+    for item in items:
+        page = build_product(item, cfg)
+        files.append((product_path(item), page, page, PRODUCT_HASH_PREFIX + item["slug"]))
+    favorites = build_favorites(items, cfg)
+    files += [("favorites.html", favorites, favorites, SITE_HASH_PREFIX + "favorites.html"),
+              (CSS_PATH, CSS, CSS, SITE_HASH_PREFIX + CSS_PATH),
+              (JS_PATH, JS, JS, SITE_HASH_PREFIX + JS_PATH)]
+    legal = build_pages(cfg, retention_days)
+    files += [(name, page, page, LEGAL_HASH_PREFIX + name) for name, page in legal.items()]
+    sitemap = build_sitemap(items, cfg, list(legal))
+    if sitemap:
+        files.append(("sitemap.xml", sitemap, sitemap, SITE_HASH_PREFIX + "sitemap.xml"))
+    return items, files

@@ -59,6 +59,8 @@ options:
   bio_extras_enabled: false
   bio_site_url: ""
   bio_join_url: ""
+  catalog_enabled: false
+  catalog_whatsapp_url: ""
   telegram_channel_url: "https://t.me/shoppingtime_il"
   telegram_channel_id: "@shoppingtime_il"
   telegram_channel_enabled: false
@@ -110,6 +112,8 @@ schema:
   bio_extras_enabled: bool
   bio_site_url: str
   bio_join_url: str
+  catalog_enabled: bool
+  catalog_whatsapp_url: str?
   telegram_channel_url: str?
   telegram_channel_id: str?
   telegram_channel_enabled: bool

@@ -400,6 +400,7 @@ def update_bio_page(db_path: Path, cfg: dict, token: str, now: datetime | None =
                     session=None, output_dir: Path | None = None, retention_days: int = 90,
                     niches: dict | None = None) -> str:
     """בונה את הדף מהטיוטות שפורסמו ודוחף אותו, ואיתו את הדפים המשפטיים (אם פעילים).
+    catalog.enabled = כל אתר הקטלוג (דף בית, דפי מוצר, מועדפים, נכסים, sitemap ודפים משפטיים).
     מחזיר "pushed" / "unchanged" / "disabled".
 
     עותק מקומי נשמר ב-output_dir/bio/ (לבדיקה). זורק BioPageError בכישלון.
@@ -410,19 +411,26 @@ def update_bio_page(db_path: Path, cfg: dict, token: str, now: datetime | None =
     from src.core.events import get_state, set_state
     from src.publish.legal_pages import build_pages
 
-    items = published_items(db_path, int(cfg.get("max_items") or 30))
     index_path = str(cfg.get("path") or "index.html")
     folder = index_path.rsplit("/", 1)[0] + "/" if "/" in index_path else ""
-    # ה-hash של הדף הראשי בלי שורת "עודכן" - אחרת הדף "משתנה" כל יום בלי מוצר חדש
-    files = [(index_path, build_html(items, cfg, now, niches), build_html(items, cfg, niches=niches), LAST_HASH_KEY)]
-    if cfg.get("extras"):   # דף לכל מוצר (לשיתוף)
-        products_dir = str(cfg.get("products_dir") or BIO_DEFAULTS["products_dir"]).strip("/")
-        for item in items:
-            page = build_product_html(item, cfg, index_path)
-            files.append((f"{folder}{products_dir}/{product_slug(item)}.html", page, page,
-                          f"{PRODUCT_HASH_PREFIX}{product_slug(item)}"))
-    for name, page in build_pages(cfg, retention_days).items():
-        files.append((folder + name, page, page, f"{LEGAL_HASH_PREFIX}{name}"))
+    catalog_on = bool((cfg.get("catalog") or {}).get("enabled"))
+    if catalog_on:   # אתר הקטלוג המלא (src/publish/catalog.py) במקום הדף הבודד
+        from src.publish.catalog import site_files
+        items, site = site_files(db_path, cfg, now, niches, retention_days)
+        files = [(folder + path, page, stable, key) for path, page, stable, key in site]
+    else:
+        items = published_items(db_path, int(cfg.get("max_items") or 30))
+        # ה-hash של הדף הראשי בלי שורת "עודכן" - אחרת הדף "משתנה" כל יום בלי מוצר חדש
+        files = [(index_path, build_html(items, cfg, now, niches), build_html(items, cfg, niches=niches),
+                  LAST_HASH_KEY)]
+        if cfg.get("extras"):   # דף לכל מוצר (לשיתוף)
+            products_dir = str(cfg.get("products_dir") or BIO_DEFAULTS["products_dir"]).strip("/")
+            for item in items:
+                page = build_product_html(item, cfg, index_path)
+                files.append((f"{folder}{products_dir}/{product_slug(item)}.html", page, page,
+                              f"{PRODUCT_HASH_PREFIX}{product_slug(item)}"))
+        for name, page in build_pages(cfg, retention_days).items():
+            files.append((folder + name, page, page, f"{LEGAL_HASH_PREFIX}{name}"))
     if output_dir:
         for path, page, _, _ in files:
             local = output_dir / "bio" / (path[len(folder):] if folder and path.startswith(folder) else path)
@@ -441,7 +449,7 @@ def update_bio_page(db_path: Path, cfg: dict, token: str, now: datetime | None =
         set_state(db_path, key, digest)
         pushed += 1
         log.info("דף הביו: %s עודכן (%s)", path, result.get("commit", "")[:7])
-    if cfg.get("extras"):
+    if cfg.get("extras") or catalog_on:   # דפי מוצר שיצאו מהרשימה
         removed = cleanup_product_pages(db_path, cfg, items, token, now, session, output_dir, folder)
         pushed += removed
     return "pushed" if pushed else "unchanged"

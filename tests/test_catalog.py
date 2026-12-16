@@ -113,7 +113,8 @@ def test_home_rtl_mobile_cards_search_and_filters():
     assert 'data-niche="home" aria-pressed="false">🏠 בית</button>' in page
     assert '<option value="laundry">כביסה</option>' in page
     assert 'href="p/aliexpress-1.html"' in page
-    assert 'rel="sponsored nofollow noopener">לקנייה ב-AliExpress</a>' in page
+    assert 'rel="sponsored nofollow noopener">לקנייה ב-<bdi>AliExpress</bdi></a>' in page
+    assert '<div class="price"><bdi>₪59</bdi></div>' in page
     assert page.count("ייתכן שהמחיר השתנה") == 1
     assert 'href="favorites.html">❤️ המועדפים שלי' in page
     footer = page.split("<footer>")[1]
@@ -135,9 +136,10 @@ def test_product_page_media_why_buy_and_disclosure():
     assert '<link rel="stylesheet" href="../assets/catalog.css">' in page and 'data-page="product"' in page
     assert '<video controls playsinline preload="none" poster="https://img/1.jpg" src="https://video.example/1.mp4">' in page
     assert '<div class="gallery"><img src="https://img/1.jpg"' in page and 'alt="מחבת &quot;פלא&quot; (2)" loading="lazy"' in page
-    assert '<h1 class="name">מחבת &quot;פלא&quot;</h1>' in page and "₪59" in page
-    assert "<h2>למה נועה בחרה</h2><p>מחבת שלא נדבק לה כלום.</p><ul><li>15,000+ הזמנות</li></ul>" in page
-    assert 'href="https://s.click/1" target="_blank" rel="sponsored nofollow noopener">לקנייה ב-AliExpress</a>' in page
+    assert '<h1 class="name">מחבת &quot;פלא&quot;</h1>' in page and "<bdi>₪59</bdi>" in page
+    assert "<h2>למה נועה בחרה</h2><p>מחבת שלא נדבק לה כלום.</p><ul><li><bdi>15,000+</bdi> הזמנות</li></ul>" in page
+    assert ('href="https://s.click/1" target="_blank" rel="sponsored nofollow noopener">'
+            "לקנייה ב-<bdi>AliExpress</bdi></a>") in page
     assert 'href="https://www.instagram.com/reel/x"' in page and "ייתכן שהמחיר השתנה" in page
     assert 'class="fav" type="button" data-slug="aliexpress-1"' in page
     assert 'href="../index.html"' in page and 'href="../favorites.html"' in page
@@ -230,3 +232,76 @@ def test_privacy_page_mentions_local_storage_and_no_tracking_cookies():
     # בלי הקטלוג - הנוסח הקודם, בלי OG
     old = legal_pages.build_page("privacy", "he", legal, bio_page.BIO_DEFAULTS)
     assert "localStorage" not in old and "בלי עוגיות, בלי כלי מדידה" in old and "og:title" not in old
+
+
+# ---------- עדכון אחרי פרסום (mock GitHub) ----------
+
+from tests.test_bio_page import TOKEN, FakeGitHub  # noqa: E402
+
+PUSH = {**bio_page.BIO_DEFAULTS, "enabled": True, "repo": "idoeilon/shoppingtime-bio", "branch": "main",
+        "site_url": "https://idoeilon.github.io/shoppingtime-bio/", "catalog": cat_cfg()}
+
+
+def puts(gh):
+    return [c["url"].rsplit("/contents/", 1)[1] for c in gh.calls if c["method"] == "PUT"]
+
+
+def test_update_pushes_whole_site_then_only_changes(tmp_path):
+    db = tmp_path / "db.sqlite"
+    publish(db, "a", at(12, 9))
+    gh = FakeGitHub()
+    assert bio_page.update_bio_page(db, PUSH, TOKEN, at(12, 11), session=gh, output_dir=tmp_path,
+                                    niches=NICHES) == "pushed"
+    assert puts(gh) == ["index.html", "p/aliexpress-a.html", "favorites.html", "assets/catalog.css",
+                        "assets/catalog.js", "privacy.html", "privacy-en.html", "terms.html", "terms-en.html",
+                        "sitemap.xml"]
+    assert all(c["json"]["branch"] == "main" for c in gh.calls if c["method"] == "PUT")
+    assert "github.com/repos/idoeilon/shoppingtime-bio/contents/" in gh.calls[0]["url"]
+    local = (tmp_path / "bio" / "p" / "aliexpress-a.html").read_text(encoding="utf-8")
+    assert "למה נועה בחרה" in local and TOKEN not in local
+    assert "localStorage" in (tmp_path / "bio" / "privacy.html").read_text(encoding="utf-8")
+
+    # יום אחר, בלי פרסום חדש: שום דבר לא נדחף (גם לא index עם תאריך חדש)
+    gh = FakeGitHub()
+    assert bio_page.update_bio_page(db, PUSH, TOKEN, at(13, 11), session=gh, niches=NICHES) == "unchanged"
+    assert puts(gh) == []
+
+    # פרסום חדש: הבית, דף המוצר החדש, המועדפים וה-sitemap
+    publish(db, "b", at(13, 12))
+    gh = FakeGitHub()
+    assert bio_page.update_bio_page(db, PUSH, TOKEN, at(13, 13), session=gh, niches=NICHES) == "pushed"
+    assert puts(gh) == ["index.html", "p/aliexpress-b.html", "favorites.html", "sitemap.xml"]
+
+
+def test_update_marks_big_price_change(tmp_path):
+    db = tmp_path / "db.sqlite"
+    publish(db, "a", at(12, 9))
+    bio_page.update_bio_page(db, PUSH, TOKEN, at(12, 11), session=FakeGitHub())
+    save_sqlite([product(id="a", price=13.0)], db, "2026-12-14T09:00")   # המחיר כמעט הוכפל
+    publish(db, "b", at(14, 12))
+    gh = FakeGitHub()
+    bio_page.update_bio_page(db, PUSH, TOKEN, at(14, 13), session=gh, output_dir=tmp_path)
+    assert "p/aliexpress-a.html" in puts(gh)
+    page = (tmp_path / "bio" / "p" / "aliexpress-a.html").read_text(encoding="utf-8")
+    assert "ייתכן שהמחיר השתנה" in page
+    assert "ייתכן שהמחיר השתנה" not in (tmp_path / "bio" / "p" / "aliexpress-b.html").read_text(encoding="utf-8")
+
+
+def test_catalog_off_keeps_old_bio_page(tmp_path):
+    db = tmp_path / "db.sqlite"
+    publish(db, "a", at(12, 9))
+    gh = FakeGitHub()
+    off = {**PUSH, "catalog": cat_cfg(enabled=False)}
+    bio_page.update_bio_page(db, off, TOKEN, at(12, 11), session=gh, output_dir=tmp_path)
+    assert puts(gh) == ["index.html"]
+    assert "catalog.js" not in (tmp_path / "bio" / "index.html").read_text(encoding="utf-8")
+
+
+def test_feature_toggle_and_addon_option():
+    import yaml
+    from pathlib import Path
+    from src.core.features import FEATURES
+    assert FEATURES["catalog"][0] == "catalog_enabled"
+    addon = yaml.safe_load(Path("addon/config.yaml").read_text(encoding="utf-8"))
+    assert addon["options"]["catalog_enabled"] is False and addon["options"]["catalog_whatsapp_url"] == ""
+    assert "catalog_whatsapp_url" in addon["schema"]
