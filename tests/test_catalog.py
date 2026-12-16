@@ -156,3 +156,13 @@ def test_js_favorites_in_try_catch_no_cookies_no_network():
     for banned in ("cookie", "fetch(", "XMLHttpRequest", "sendBeacon", "http"):
         assert banned not in js
     assert "[hidden]{display:none!important}" in catalog.CSS
+
+
+def test_favorites_page_hidden_cards_noindex_and_empty_message():
+    page = catalog.build_favorites(two_items(), SITE)
+    assert 'data-page="favorites"' in page and '<meta name="robots" content="noindex">' in page
+    assert page.count('<article class="card" hidden data-slug=') == 2
+    assert 'id="none">עוד לא סימנת מוצרים' in page and "<noscript>" in page
+    assert 'href="index.html">← לכל המציאות של Shopping time' in page
+    assert "#פרסומת" in page.split("<footer>")[1]
+    assert 'if (page === "favorites")' in catalog.JS

@@ -466,3 +466,19 @@ def build_product(item: dict, cfg: dict) -> str:
         f'<a class="back" href="../index.html">← לכל המציאות של {_esc(cat["title"])}</a>\n'
         f'{_footer([item], cfg, depth=1)}')
     return _page(f'{item["name"]} · {cat["title"]}', body, "product", depth=1)
+
+
+def build_favorites(items: list[dict], cfg: dict) -> str:
+    """"המועדפים שלי": כל הכרטיסים מוסתרים, וה-JS מציג רק את מה שסומן ב-❤️ (localStorage).
+    הרשימה נשארת בדפדפן בלבד. noindex - דף אישי."""
+    cat = _cat(cfg)
+    cards = "".join(card_html(item).replace('<article class="card"', '<article class="card" hidden', 1)
+                    for item in items)
+    body = (f'<header>{_logo(cfg)}<h1>❤️ המועדפים שלי</h1>'
+            '<p class="sub">המוצרים שסימנת נשמרים רק בדפדפן הזה</p>'
+            f'<nav class="top"><a href="index.html">← לכל המציאות של {_esc(cat["title"])}</a></nav></header>\n'
+            f'<main class="grid">{cards}</main>\n'
+            '<p class="empty" id="none">עוד לא סימנת מוצרים. לוחצים על 🤍 ליד מוצר כדי לשמור אותו כאן.</p>\n'
+            '<noscript><p class="empty">כדי לראות מועדפים צריך להפעיל JavaScript בדפדפן.</p></noscript>\n'
+            f'{_footer(items, cfg)}')
+    return _page(f'המועדפים שלי · {cat["title"]}', body, "favorites", robots="noindex")
