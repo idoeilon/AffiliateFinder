@@ -216,6 +216,8 @@ class ApprovalBot:
         self._warned_no_publisher = False
         # שליטה מטלגרם (src/delivery/control.py). None = רק /pause /resume /status
         self.control = None
+        # סוכן המעורבות (src/engage/engagement.py): כפתורי eng* וקבלת נוסח אחרי ✏️ ערוך. None = כבוי
+        self.engagement = None
         # הודעה שאינה פקודה (לינק של מוצר) -> פונקציה(טקסט). None = מתעלמים
         self.on_link: Callable[[str], None] | None = None
         # רינדור מראש: שורה בלי ריל -> שורה עם ריל, רגע לפני הפרסום. None = כבוי
@@ -255,6 +257,9 @@ class ApprovalBot:
             reply = self.handle_spend(int(raw_id), approve=action == "spendok")
         elif action.startswith("tt"):
             reply = self.handle_tiktok(action, int(raw_id))
+        elif action.startswith("eng"):
+            reply = (self.engagement.handle(action, int(raw_id), self.now_fn()) if self.engagement
+                     else "סוכן המעורבות כבוי")
         else:
             reply = self.handle_action(action, int(raw_id))
         self.sender.answer_callback(cq["id"], reply)
@@ -392,6 +397,9 @@ class ApprovalBot:
             self._notify(self.status_text(now))
         elif self.control and command.startswith("/") and self.control.handle(command, args):
             return
+        elif (self.engagement and not command.startswith("/") and self.engagement.editing()
+              and self.engagement.receive_edit(message.get("text") or "", now)):
+            return   # הנוסח החדש לתשובה (אחרי ✏️ ערוך)
         elif self.on_link and not command.startswith("/"):
             # לינק של AliExpress -> טיוטה לפי בקשה (src/content/on_demand.py)
             self.on_link(message.get("text") or "")

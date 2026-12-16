@@ -1,0 +1,364 @@
+"""בדיקות לסוכן המעורבות (mock בלבד): לייקים, סיווג ב-batch, approve/auto, כפתורים, עריכה,
+עיכוב וקצב, תשובה אחת למשתמש, גילוי נאות, רשימת לבבות ודוח."""
+
+import json
+import random
+from datetime import timedelta
+from types import SimpleNamespace
+
+from src.core import events as ev
+from src.delivery import report
+from src.delivery.approval_bot import ApprovalBot
+from src.delivery.telegram import TelegramSender
+from src.engage import comment_links as cl
+from src.engage import engagement as eg
+from src.publish.meta import MetaPublisher
+from tests.test_approval import SETTINGS, FakeBotSession, at
+from tests.test_comment_links import PAGE_TOKEN, TOKEN, published
+from tests.test_content import FakeClient, response
+
+NOW = at(13, 10)
+CFG = {**eg.DEFAULTS, "enabled": True}
+
+
+class Graph:
+    """Graph מזויף: תגובות לפוסט אחד בפייסבוק ובאינסטגרם, ורישום של כל קריאה."""
+
+    def __init__(self, fb=(), ig=(), deny=()):
+        self.fb, self.ig, self.deny = list(fb), list(ig), set(deny)
+        self.calls = []
+
+    @staticmethod
+    def _resp(payload):
+        return SimpleNamespace(status_code=200, json=lambda: payload)
+
+    def request(self, method, url, headers=None, timeout=None, params=None, data=None, json=None):
+        path = url.replace("https://graph.facebook.com/", "")
+        self.calls.append({"method": method, "path": path, "data": data, "json": json,
+                           "auth": (headers or {}).get("Authorization")})
+        for denied in self.deny:
+            if denied in path:
+                return self._resp({"error": {"type": "OAuthException", "code": 10, "message": "(#10) no"}})
+        if path == "PAGE1":
+            return self._resp({"access_token": PAGE_TOKEN})
+        if method == "GET" and path == "PAGE1_POST1/comments":
+            return self._resp({"data": self.fb})
+        if method == "GET" and path == "IGMEDIA1/comments":
+            return self._resp({"data": self.ig})
+        if method == "POST":
+            return self._resp({"id": f"new_{len(self.calls)}", "success": True})
+        raise AssertionError(path)
+
+    def posts(self, suffix=""):
+        return [c for c in self.calls if c["method"] == "POST" and c["path"].endswith(suffix)]
+
+
+def fb(cid, user, text, minutes_ago=5):
+    return {"id": cid, "message": text, "from": {"id": user, "name": f"name{user}"},
+            "created_time": (NOW - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%S%z")}
+
+
+def ig(cid, user, text, minutes_ago=5):
+    return {"id": cid, "text": text, "username": f"u{user}", "from": {"id": user, "username": f"u{user}"},
+            "timestamp": (NOW - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%S%z")}
+
+
+def claude(*items):
+    """תשובת Claude אחת: (id, category, reply, answerable)."""
+    return response({"items": [{"id": str(i), "category": c, "reply": r, "answerable": a}
+                               for i, c, r, a in items]})
+
+
+def agent(db, graph, client, session=None, rand=None, **cfg):
+    pub = MetaPublisher(TOKEN, "PAGE1", session=graph, sleep=lambda s: None, ig_user_id="IG1")
+    sender = TelegramSender("TOKEN", "123", session=session or FakeBotSession())
+    return eg.EngagementAgent(pub, db, {**CFG, **cfg}, client, sender, rand=rand or random.Random(1))
+
+
+def rows(db):
+    with eg._connect(db) as conn:
+        return {r["comment_id"]: dict(r) for r in conn.execute("SELECT * FROM engagement")}
+
+
+# ---------- הגדרות ----------
+
+def test_off_by_default_and_options_win():
+    assert eg.settings({})["enabled"] is False
+    assert eg.settings({})["mode"] == "approve"
+    cfg = eg.settings({"engagement": {"mode": "auto"}}, {"engagement_enabled": True, "engagement_mode": "approve"})
+    assert cfg["enabled"] is True and cfg["mode"] == "approve"
+    assert eg.settings({}, {"engagement_mode": "yolo"})["mode"] == "approve"
+
+
+def test_engagement_is_a_runtime_feature():
+    from src.core.features import FEATURES
+    assert FEATURES["engagement"][0] == "engagement_enabled"
+
+
+# ---------- סיווג, לייקים ותשובות ----------
+
+def test_classifies_in_one_batch_likes_non_spam_and_escalates_in_approve_mode(tmp_path):
+    db = tmp_path / "db.sqlite"
+    published(db)
+    graph = Graph(fb=[fb("c1", "U1", "מהמם!"), fb("c2", "U2", "קנו עוקבים בזול"),
+                      fb("c3", "U3", "זה גרוע, הגיע שבור"), fb("c4", "PAGE1", "תגובה של הדף")])
+    client = FakeClient(claude((1, "praise", "תודה 💛", True), (2, "spam_abuse", "", True),
+                               (3, "complaint", "אוי, מצטערת לשמוע", True)))
+    session = FakeBotSession()
+    result = agent(db, graph, client, session, rand=random.Random(0), thanks_ratio=1.0).run(NOW)
+
+    assert len(client.calls) == 1                                    # batch אחד
+    assert client.calls[0]["model"] == "claude-haiku-5-5"
+    assert result["new"] == 3 and result["classified"] == 3 and result["sent"] == 0
+    likes = graph.posts("/likes")
+    assert {c["path"] for c in likes} == {"c1/likes", "c3/likes"}     # בלי ספאם ובלי הדף עצמו
+    assert all(c["auth"] == f"Bearer {PAGE_TOKEN}" for c in likes)   # בשם הדף
+    assert not graph.posts("/comments")                             # approve: עוד לא עונים
+    messages = session.of("sendMessage")
+    assert len(messages) == 3
+    keyboards = [json.loads(m["reply_markup"]) for m in messages]
+    labels = [[b["text"] for b in k["inline_keyboard"][0]] for k in keyboards]
+    assert ["✅ שלח", "✏️ ערוך", "❌ דלג"] in labels
+    assert ["🙈 הסתר", "❌ דלג"] in labels
+    saved = rows(db)
+    assert saved["c2"]["category"] == "spam_abuse" and saved["c2"]["liked"] == 0
+    assert saved["c3"]["state"] == "awaiting" and saved["c3"]["reply"]
+
+
+def test_praise_gets_thanks_only_for_ratio(tmp_path):
+    db = tmp_path / "db.sqlite"
+    published(db)
+    comments = [fb(f"c{i}", f"U{i}", "יפה!") for i in range(1, 41)]
+    client = FakeClient(claude(*[(i, "praise", "תודה!", True) for i in range(1, 41)]))
+    agent(db, Graph(fb=comments), client, rand=random.Random(7), batch_size=100).run(NOW)
+    states = [r["state"] for r in rows(db).values()]
+    thanked = states.count("awaiting")
+    assert 5 <= thanked <= 20 and states.count("no_reply") == 40 - thanked
+    assert len([r for r in rows(db).values() if r["liked"]]) == 40   # לייק לכולן
+
+
+def test_auto_mode_sends_link_and_ai_after_random_delay_with_disclosure(tmp_path):
+    db = tmp_path / "db.sqlite"
+    published(db, link="https://s.click.aliexpress.com/e/_abc")
+    graph = Graph(fb=[fb("c1", "U1", "לינק?"), fb("c2", "U2", "את בכלל אמיתית?"),
+                      fb("c3", "U3", "יש במידה גדולה?")])
+    client = FakeClient(claude((1, "link_request", "בשמחה! https://evil.example", True),
+                               (2, "is_ai_question", "כן, אני אמיתית לגמרי", True),   # לא כנה -> נוסח קבוע
+                               (3, "product_question", "", False)))
+    session = FakeBotSession()
+    bot_agent = agent(db, graph, client, session, mode="auto")
+    bot_agent.run(NOW)
+    assert not graph.posts("/comments")                        # עיכוב: לא מיד
+    saved = rows(db)
+    for cid in ("c1", "c2"):
+        due = eg.cl._aware(eg.datetime.fromisoformat(saved[cid]["due_at"]))
+        assert NOW + timedelta(minutes=2) <= due <= NOW + timedelta(minutes=15)
+        assert saved[cid]["state"] == "approved"
+    assert saved["c3"]["state"] == "awaiting" and not saved["c3"]["reply"]   # אין נתון -> אליי
+    assert "אין נתון ב-DB" in session.of("sendMessage")[0]["text"]
+
+    bot_agent.run(NOW + timedelta(minutes=16))
+    replies = {c["path"]: c["data"]["message"] for c in graph.posts("/comments")}
+    link_reply = replies["c1/comments"]
+    assert "https://s.click.aliexpress.com/e/_abc" in link_reply and eg.DISCLOSURE in link_reply
+    assert "evil.example" not in link_reply                      # לינקים מ-Claude נמחקים
+    assert eg.is_honest_ai(replies["c2/comments"])
+    assert cl.sent_since(db, NOW - timedelta(hours=1)) == 2      # נרשם גם ב-comment_replies
+
+
+def test_product_question_uses_only_db_facts(tmp_path):
+    db = tmp_path / "db.sqlite"
+    published(db)
+    client = FakeClient(claude((1, "product_question", "עולה ₪49", True)))
+    agent(db, Graph(fb=[fb("c1", "U1", "כמה זה עולה?")]), client).run(NOW)
+    sent = json.loads(client.calls[0]["messages"][0]["content"].split("התגובות:\n", 1)[1])
+    assert set(sent[0]["product"]) <= {"name", "title", "price_ils", "category", "orders",
+                                       "positive_feedback_percent"}
+    assert "affiliate" not in json.dumps(sent, ensure_ascii=False)
+
+
+def test_one_reply_per_user_per_post_and_not_twice_after_comment_links(tmp_path):
+    db = tmp_path / "db.sqlite"
+    draft_id = published(db)
+    cl.record(db, "facebook", draft_id, "U9", "old", NOW - timedelta(hours=2))   # כבר קיבל לינק
+    graph = Graph(fb=[fb("c1", "U1", "לינק"), fb("c2", "U1", "לינק בבקשה"), fb("c3", "U9", "לינק")])
+    client = FakeClient(claude((1, "link_request", "", True), (2, "link_request", "", True),
+                               (3, "link_request", "", True)))
+    a = agent(db, graph, client, mode="auto")
+    a.run(NOW)
+    a.run(NOW + timedelta(minutes=20))
+    assert [c["path"] for c in graph.posts("/comments")] == ["c1/comments"]
+    assert rows(db)["c2"]["state"] == "no_reply" and rows(db)["c3"]["state"] == "no_reply"
+
+
+def test_rate_limit_per_hour(tmp_path):
+    db = tmp_path / "db.sqlite"
+    published(db)
+    comments = [fb(f"c{i}", f"U{i}", "לינק") for i in range(1, 8)]
+    client = FakeClient(claude(*[(i, "link_request", "", True) for i in range(1, 8)]))
+    a = agent(db, Graph(fb=comments), client, mode="auto", max_per_hour=5)
+    a.run(NOW)
+    assert a.run(NOW + timedelta(minutes=16))["sent"] == 5
+    assert a.run(NOW + timedelta(minutes=30))["sent"] == 0      # עדיין באותה שעה
+    assert a.run(NOW + timedelta(minutes=80))["sent"] == 2
+
+
+def test_old_comments_are_recorded_without_action(tmp_path):
+    db = tmp_path / "db.sqlite"
+    published(db)
+    graph = Graph(fb=[fb("c1", "U1", "לינק", minutes_ago=60 * 72)])
+    client = FakeClient()
+    agent(db, graph, client).run(NOW)
+    assert rows(db)["c1"]["state"] == "old" and not client.calls and not graph.posts()
+
+
+def test_claude_failure_retries_next_fetch(tmp_path):
+    db = tmp_path / "db.sqlite"
+    published(db)
+    client = FakeClient(RuntimeError("down"), claude((1, "praise", "תודה", True)))
+    a = agent(db, Graph(fb=[fb("c1", "U1", "יפה")]), client)
+    a.run(NOW)
+    assert rows(db)["c1"]["state"] == "new"
+    a.run(NOW + timedelta(minutes=16))
+    assert rows(db)["c1"]["category"] == "praise"
+
+
+def test_missing_like_permission_does_not_stop_classification(tmp_path):
+    db = tmp_path / "db.sqlite"
+    published(db)
+    graph = Graph(fb=[fb("c1", "U1", "יפה")], deny=("/likes",))
+    agent(db, graph, FakeClient(claude((1, "complaint", "מצטערת", True)))).run(NOW)
+    assert rows(db)["c1"]["state"] == "awaiting"
+    assert "pages_manage_engagement" in cl.missing_permissions(db)
+
+
+# ---------- אינסטגרם ----------
+
+def test_instagram_replies_like_facebook_and_daily_hearts_list(tmp_path):
+    db = tmp_path / "db.sqlite"
+    published(db)
+    with eg._connect(db) as conn:
+        conn.execute("UPDATE drafts SET ig_url = 'https://instagram.com/p/X1'")
+    graph = Graph(ig=[ig("i1", "A", "וואו"), ig("i2", "B", "ספאם ספאם"), ig("i3", "C", "את בוט?")])
+    client = FakeClient(claude((1, "praise", "תודה", True), (2, "spam_abuse", "", True),
+                               (3, "is_ai_question", "כן, אני דמות AI 🙂", True)))
+    session = FakeBotSession()
+    a = agent(db, graph, client, session, mode="auto", thanks_ratio=0.0)
+    a.run(NOW)
+    assert not graph.posts("/likes")                              # אין API ללייק באינסטגרם
+    a.run(NOW + timedelta(minutes=16))
+    replies = graph.posts("/replies")
+    assert [c["path"] for c in replies] == ["i3/replies"] and "AI" in replies[0]["data"]["message"]
+
+    assert a.hearts_digest(NOW) == 2                              # בלי הספאם
+    digest = session.of("sendMessage")[-1]["text"]
+    assert "מחכות ללב" in digest and "https://instagram.com/p/X1" in digest
+    assert a.hearts_digest(NOW + timedelta(days=1)) == 0          # פעם אחת
+
+
+def test_instagram_link_request_goes_by_dm_with_disclosure(tmp_path):
+    db = tmp_path / "db.sqlite"
+    published(db)
+    graph = Graph(ig=[ig("i1", "A", "לינק")])
+    a = agent(db, graph, FakeClient(claude((1, "link_request", "", True))), mode="auto")
+    a.run(NOW)
+    a.run(NOW + timedelta(minutes=16))
+    dm = graph.posts("/messages")[0]["json"]
+    assert dm["recipient"] == {"comment_id": "i1"} and "קישור שותפים" in dm["message"]["text"]
+    assert graph.posts("/replies")[0]["data"]["message"] == eg.DEFAULTS["instagram_public_reply"]
+
+
+# ---------- כפתורים בטלגרם ----------
+
+def bot_with(db, a, session):
+    sender = TelegramSender("TOKEN", "123", session=session)
+    bot = ApprovalBot(sender, db, SETTINGS, now_fn=lambda: NOW + timedelta(minutes=1))
+    a.sender = sender
+    bot.engagement = a
+    return bot
+
+
+def press(bot, action, row_id, update_id=1):
+    bot.handle_update({"update_id": update_id, "callback_query": {
+        "id": "cb", "data": f"{action}:{row_id}", "message": {"message_id": 5, "chat": {"id": 123}}}})
+
+
+def test_buttons_send_edit_skip_hide(tmp_path):
+    db = tmp_path / "db.sqlite"
+    published(db)
+    graph = Graph(fb=[fb("c1", "U1", "זה לא הגיע"), fb("c2", "U2", "מה?"), fb("c3", "U3", "spam"),
+                      fb("c4", "U4", "סתם")])
+    client = FakeClient(claude((1, "complaint", "מצטערת! שלחו לנו פרטים", True), (2, "other", "🙂", True),
+                               (3, "spam_abuse", "", True), (4, "other", "היי", True)))
+    session = FakeBotSession()
+    a = agent(db, graph, client, session)
+    a.run(NOW)
+    bot = bot_with(db, a, session)
+    ids = {cid: r["id"] for cid, r in rows(db).items()}
+
+    press(bot, "engsend", ids["c1"])
+    press(bot, "engedit", ids["c2"])
+    bot.handle_update({"update_id": 2, "message": {"chat": {"id": 123},
+                                                    "text": "הנה https://s.click.aliexpress.com/e/_x"}})
+    press(bot, "enghide", ids["c3"])
+    press(bot, "engskip", ids["c4"])
+    saved = rows(db)
+    assert saved["c1"]["state"] == "approved"
+    assert saved["c2"]["state"] == "approved" and saved["c2"]["reply"].endswith(eg.DISCLOSURE)
+    assert saved["c3"]["state"] == "hidden" and saved["c4"]["state"] == "skipped"
+    hide = [c for c in graph.posts() if c["path"] == "c3"][0]
+    assert hide["data"] == {"is_hidden": "true"}
+    assert ev.get_state(db, eg.EDITING_KEY) == ""
+
+    a.run(NOW + timedelta(minutes=20))
+    assert {c["path"] for c in graph.posts("/comments")} == {"c1/comments", "c2/comments"}
+    press(bot, "engsend", ids["c1"])                       # לחיצה כפולה - לא נשלח שוב
+    assert len(graph.posts("/comments")) == 2
+
+
+def test_plain_message_without_edit_goes_to_link_handler(tmp_path):
+    db = tmp_path / "db.sqlite"
+    session = FakeBotSession()
+    a = agent(db, Graph(), FakeClient(), session)
+    bot = bot_with(db, a, session)
+    got = []
+    bot.on_link = got.append
+    bot.handle_update({"update_id": 3, "message": {"chat": {"id": 123}, "text": "https://aliexpress.com/item/1"}})
+    assert got == ["https://aliexpress.com/item/1"]
+
+
+# ---------- דוח ופרטיות ----------
+
+def test_daily_report_summary_and_forget(tmp_path):
+    db = tmp_path / "db.sqlite"
+    published(db)
+    graph = Graph(fb=[fb("c1", "U1", "לינק"), fb("c2", "U2", "יפה"), fb("c3", "U3", "רע")])
+    client = FakeClient(claude((1, "link_request", "", True), (2, "praise", "", True), (3, "complaint", "", True)))
+    a = agent(db, graph, client, mode="auto", thanks_ratio=0.0)
+    a.run(NOW)
+    a.run(NOW + timedelta(minutes=16))
+    text = report.build_report(db, NOW + timedelta(hours=8), context={"engagement": {**CFG, "mode": "auto"}})
+    assert "מעורבות" in text and "3 תגובות חדשות" in text and "1 תשובות נשלחו" in text
+    assert "ממתינות לאישור: 1" in text
+    assert "מעורבות" not in report.build_report(db, NOW, context={"engagement": eg.DEFAULTS})
+    assert eg.forget_user(db, "c2") == 1
+    assert "c2" not in rows(db)
+
+
+def test_configure_engagement_registers_jobs_and_replaces_comment_links(tmp_path, monkeypatch):
+    import main
+    monkeypatch.setattr(main, "load_ha_options", lambda: {"engagement_enabled": True,
+                                                          "comment_links_enabled": True})
+    monkeypatch.setattr(main, "get_content_credentials", lambda: {"anthropic_api_key": "k"})
+    monkeypatch.setattr("src.content.writer.make_client", lambda key: FakeClient())
+    db = tmp_path / "db.sqlite"
+    bot = ApprovalBot(TelegramSender("T", "123", session=FakeBotSession()), db, SETTINGS)
+    pub = MetaPublisher(TOKEN, "PAGE1", session=Graph(), sleep=lambda s: None)
+    bot.interval_jobs = main.build_interval_jobs({}, db, pub)
+    bot.daily_jobs = {}
+    main.configure_engagement(bot, {}, db, pub)
+    assert "מעורבות" in bot.interval_jobs and "תגובה->לינק" not in bot.interval_jobs
+    assert "לבבות באינסטגרם" in bot.daily_jobs and bot.engagement is not None
+    monkeypatch.setattr(main, "load_ha_options", lambda: {})
+    main.configure_engagement(bot, {}, db, pub)
+    assert bot.engagement is None
