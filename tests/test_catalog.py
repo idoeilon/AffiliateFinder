@@ -78,3 +78,81 @@ def test_catalog_items_without_products_table(tmp_path):
     publish(db, "a", at(12, 9))
     assert catalog.catalog_items(db, cat_cfg())[0]["price_changed"] is False
     assert catalog.catalog_items(tmp_path / "missing.sqlite", cat_cfg()) == []
+
+
+# ---------- דף הבית ודף מוצר ----------
+
+def an_item(pid="1", **kw):
+    base = {"name": "מחבת \"פלא\"", "price_ils": 59, "image": "https://img/1.jpg",
+            "images": ["https://img/1.jpg", "https://img/2.jpg"], "link": "https://s.click/1",
+            "source": "aliexpress", "product_id": pid, "slug": f"aliexpress-{pid}", "store": "AliExpress",
+            "category": "cookware", "category_label": "כלי בישול", "niche": "kitchen", "video": "",
+            "why": "מחבת שלא נדבק לה כלום.", "facts": ["15,000+ הזמנות"], "reel_url": "",
+            "price_changed": False, "published_at": "2026-12-12T09:00:00"}
+    base.update(kw)
+    return base
+
+
+def two_items():
+    return [an_item("1"), an_item("2", name="סל כביסה", category="laundry", category_label="כביסה",
+                                  niche="home", price_changed=True)]
+
+
+SITE = {**bio_page.BIO_DEFAULTS, "catalog": cat_cfg()}
+
+
+def test_home_rtl_mobile_cards_search_and_filters():
+    page = catalog.build_home(two_items(), SITE, at(12, 11))
+    assert '<html lang="he" dir="rtl">' in page and 'name="viewport"' in page
+    assert '<link rel="stylesheet" href="assets/catalog.css">' in page
+    assert '<script src="assets/catalog.js" defer></script>' in page
+    assert "<h1>Shopping time</h1>" in page and 'data-page="home"' in page
+    assert 'data-slug="aliexpress-1" data-niche="kitchen" data-cat="cookware"' in page
+    assert 'data-q="מחבת &quot;פלא&quot; כלי בישול"' in page
+    assert '<div class="controls" hidden><input type="search" id="q"' in page
+    assert 'data-niche="home" aria-pressed="false">🏠 בית</button>' in page
+    assert '<option value="laundry">כביסה</option>' in page
+    assert 'href="p/aliexpress-1.html"' in page
+    assert 'rel="sponsored nofollow noopener">לקנייה ב-AliExpress</a>' in page
+    assert page.count("ייתכן שהמחיר השתנה") == 1
+    assert 'href="favorites.html">❤️ המועדפים שלי' in page
+    footer = page.split("<footer>")[1]
+    assert "#פרסומת" in footer and "קישורי שותפים" in footer and "דמות AI" in footer and "עודכן 12.12.2026" in footer
+    # escape בכל הטקסטים
+    assert 'מחבת "פלא"' not in page
+
+
+def test_home_single_niche_and_empty():
+    page = catalog.build_home([an_item("1")], SITE)
+    assert "chips" not in page and "<select" not in page and 'id="q"' in page
+    assert "המציאות הראשונות בדרך" in catalog.build_home([], SITE)
+
+
+def test_product_page_media_why_buy_and_disclosure():
+    item = an_item("1", video="https://video.example/1.mp4", reel_url="https://www.instagram.com/reel/x",
+                   price_changed=True)
+    page = catalog.build_product(item, SITE)
+    assert '<link rel="stylesheet" href="../assets/catalog.css">' in page and 'data-page="product"' in page
+    assert '<video controls playsinline preload="none" poster="https://img/1.jpg" src="https://video.example/1.mp4">' in page
+    assert '<div class="gallery"><img src="https://img/1.jpg"' in page and 'alt="מחבת &quot;פלא&quot; (2)" loading="lazy"' in page
+    assert '<h1 class="name">מחבת &quot;פלא&quot;</h1>' in page and "₪59" in page
+    assert "<h2>למה נועה בחרה</h2><p>מחבת שלא נדבק לה כלום.</p><ul><li>15,000+ הזמנות</li></ul>" in page
+    assert 'href="https://s.click/1" target="_blank" rel="sponsored nofollow noopener">לקנייה ב-AliExpress</a>' in page
+    assert 'href="https://www.instagram.com/reel/x"' in page and "ייתכן שהמחיר השתנה" in page
+    assert 'class="fav" type="button" data-slug="aliexpress-1"' in page
+    assert 'href="../index.html"' in page and 'href="../favorites.html"' in page
+    assert "#פרסומת" in page and "דמות AI" in page
+
+
+def test_product_page_without_video_or_why():
+    page = catalog.build_product(an_item("1", video="", why="", facts=[], images=[]), SITE)
+    assert "<video" not in page and "gallery" not in page and "למה נועה בחרה" not in page
+
+
+def test_js_favorites_in_try_catch_no_cookies_no_network():
+    js = catalog.JS
+    assert "localStorage.getItem" in js and "localStorage.setItem" in js
+    assert js.count("try {") >= 2 and js.count("catch (e)") >= 2
+    for banned in ("cookie", "fetch(", "XMLHttpRequest", "sendBeacon", "http"):
+        assert banned not in js
+    assert "[hidden]{display:none!important}" in catalog.CSS
