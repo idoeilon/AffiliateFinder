@@ -36,12 +36,13 @@ PAGES = {
 EXTRA_CSS = """
 .doc{background:#fff;border-radius:18px;box-shadow:0 3px 12px rgba(80,40,20,.10);padding:20px 18px;
 line-height:1.7;font-size:15px}
-.doc h2{font-size:18px;font-weight:800;margin:18px 0 6px;color:#e4572e}
+.doc h2{font-size:18px;font-weight:800;margin:18px 0 6px;color:#a8380b}
 .doc h2:first-child{margin-top:0}
 .doc p,.doc li{margin-bottom:6px}
 .doc ul{padding-inline-start:20px}
 .lang{text-align:center;margin-bottom:14px;font-size:14px}
-.lang a,footer a{color:#e4572e}
+.lang a,footer a{color:#a8380b}
+a:focus-visible{outline:3px solid #1b4fd8;outline-offset:2px;border-radius:6px}
 """.strip()
 
 
@@ -261,6 +262,7 @@ def build_page(kind: str, lang: str, cfg: dict, bio_cfg: dict | None = None, ret
     sub = (f"{'בתוקף מ-' if he else 'Effective '}{esc(date)}" if date else "")
     persona = esc(str(cfg["persona"]))
     back = "חזרה למציאות" if he else "Back to the finds"
+    a11y = ' · <a href="accessibility.html">הצהרת נגישות</a>' if catalog else ""   # באתר הקטלוג
     return (
         f'<!DOCTYPE html>\n<html lang="{lang}" dir="{"rtl" if he else "ltr"}">\n<head>\n<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
@@ -269,7 +271,8 @@ def build_page(kind: str, lang: str, cfg: dict, bio_cfg: dict | None = None, ret
         f'<style>{CSS}\n{EXTRA_CSS}</style>\n</head>\n<body>\n<div class="wrap">\n'
         f'<header><h1>{esc(title)}</h1><p class="sub">{persona}{" · " + sub if sub else ""}</p></header>\n'
         f'{switch}<main class="doc">{"".join(parts)}</main>\n'
-        f'<footer><a href="index.html">{back}</a></footer>\n</div>\n</body>\n</html>\n')
+        f'<footer><a href="index.html">{back}</a>'
+        f'{a11y}</footer>\n</div>\n</body>\n</html>\n')
 
 
 def _og(bio_cfg: dict, title: str, kind: str, lang: str) -> str:

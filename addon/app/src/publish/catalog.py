@@ -8,6 +8,13 @@
   assets/catalog.css, assets/catalog.js
   sitemap.xml       - רק כשיש site_url (sitemap צריך כתובות מלאות)
   privacy.html ...  - הדפים המשפטיים, עם סעיף על localStorage (בלי cookies מעקב)
+  accessibility.html - הצהרת נגישות (ת"י 5568 / WCAG AA ככל שאפשר באתר סטטי), קישור בתחתית כל דף
+
+נגישות: alt בעברית לכל תמונה, ניגודיות AA (הצבעים ב-PALETTE, נבדקים בטסט), focus נראה, דילוג לתוכן,
+כותרות בהיררכיה, aria-label לכפתורים, תוויות לחיפוש ולסינון.
+ניווט: כרטיס מוצר (תמונה, שם, מחיר) מוביל לדף המוצר באתר. רק "לקנייה ב-..." יוצא לחנות
+(לשונית חדשה, rel="noopener sponsored nofollow"). בדף המוצר: "חזרה לכל המציאות" למעלה,
+ו"עוד מציאות שאולי תאהבו" - 4 מאותה קטגוריה / נישה.
 
 האתר מתעדכן אחרי כל פרסום (אותו updater של דף הביו). מוצר שהמחיר הנוכחי שלו (מהריצה היומית,
 טבלת products) רחוק מהמחיר בזמן הפרסום ביותר מ-price_change_pct אחוז מסומן "ייתכן שהמחיר השתנה".
@@ -44,6 +51,50 @@ CATEGORY_LABELS = {
 }
 
 _HTTPS = re.compile(r"^https://\S+$")
+
+# צבעי המיתוג אחרי התאמה לניגודיות AA (4.5:1 לטקסט, 3:1 לגבולות של שדות). הכתום המקורי (#ff7a45)
+# עם טקסט לבן היה 2.6:1, והירוק של וואטסאפ 2:1. tests/test_accessibility.py בודק את כל הזוגות.
+PALETTE = {
+    "text": "#2b1d16",          # טקסט רגיל
+    "muted": "#6e4f40",         # טקסט משני
+    "accent": "#a8380b",        # טקסט מודגש (מחיר, קישורים, כותרות) על לבן / אפרסק
+    "accent_bg": "#b93a0d",     # רקע לכפתורים עם טקסט לבן (לקנייה, נישה נבחרת)
+    "telegram_bg": "#1b6f9e",
+    "whatsapp_bg": "#0e7a3a",
+    "warn": "#8a4b00", "warn_bg": "#fff1c2",
+    "field_border": "#8c6a58",  # גבול שדה החיפוש / הרשימה (3:1)
+    "focus": "#1b4fd8",
+    "white": "#ffffff", "page_top": "#fff4ec", "page_bottom": "#ffe1cc", "soft": "#fff7f1",
+}
+# (צבע, רקע, יחס מינימלי, מה)
+CONTRAST_PAIRS = [
+    ("text", "page_bottom", 4.5, "טקסט על הרקע"),
+    ("muted", "page_bottom", 4.5, "טקסט משני על הרקע"),
+    ("muted", "white", 4.5, "קטגוריה בכרטיס"),
+    ("accent", "white", 4.5, "מחיר / קישור על לבן"),
+    ("accent", "page_bottom", 4.5, "קישור בתחתית"),
+    ("accent", "soft", 4.5, "כותרת 'למה נועה בחרה'"),
+    ("white", "accent_bg", 4.5, "כפתור לקנייה"),
+    ("white", "telegram_bg", 4.5, "כפתור טלגרם"),
+    ("white", "whatsapp_bg", 4.5, "כפתור וואטסאפ"),
+    ("warn", "warn_bg", 4.5, "אזהרת מחיר"),
+    ("field_border", "white", 3.0, "גבול שדה"),
+    ("focus", "white", 3.0, "מסגרת focus על לבן"),
+    ("focus", "page_bottom", 3.0, "מסגרת focus על הרקע"),
+]
+
+
+def contrast(fg: str, bg: str) -> float:
+    """יחס ניגודיות לפי WCAG 2.x."""
+    def lum(color: str) -> float:
+        color = color.lstrip("#")
+        channels = [int(color[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+        linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+    hi, lo = sorted((lum(fg), lum(bg)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+NEW_TAB = "נפתח בלשונית חדשה"
 
 
 def catalog_settings(bio_cfg: dict, config: dict | None = None, options: dict | None = None) -> dict:
@@ -166,69 +217,92 @@ def catalog_items(db_path: Path, cfg: dict, niches: dict | None = None) -> list[
 
 # ---------- נכסים משותפים (CSS + JS) ----------
 
-CSS = """
+CSS = ("""
 *{box-sizing:border-box;margin:0;padding:0}
 [hidden]{display:none!important}
 body{font-family:"Heebo","Assistant","Rubik",system-ui,-apple-system,"Segoe UI",Arial,sans-serif;
-background:linear-gradient(180deg,#fff4ec 0%,#ffe1cc 100%);color:#2b1d16;min-height:100vh}
+background:linear-gradient(180deg,%(page_top)s 0%%,%(page_bottom)s 100%%);color:%(text)s;min-height:100vh}
 a{color:inherit}
+.sr{position:absolute!important;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.skip{position:absolute;top:-100px;right:12px;z-index:10;background:%(white)s;color:%(text)s;padding:10px 16px;
+border-radius:10px;font-weight:700;text-decoration:none}
+.skip:focus{top:12px}
+a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,video:focus-visible,
+[tabindex]:focus-visible{outline:3px solid %(focus)s;outline-offset:2px;border-radius:6px}
 .wrap{max-width:960px;margin:0 auto;padding:24px 14px 40px}
 header{text-align:center;margin-bottom:18px}
-.logo{width:88px;height:88px;border-radius:50%;margin:0 auto 10px;display:flex;align-items:center;
-justify-content:center;background:#ff7a45;color:#fff;font-size:40px;box-shadow:0 6px 18px rgba(255,122,69,.35);
+.logo{width:88px;height:88px;border-radius:50%%;margin:0 auto 10px;display:flex;align-items:center;
+justify-content:center;background:%(accent_bg)s;color:%(white)s;font-size:40px;box-shadow:0 6px 18px rgba(185,58,13,.3);
 overflow:hidden;text-decoration:none}
-.logo img{width:100%;height:100%;object-fit:cover}
+.logo img{width:100%%;height:100%%;object-fit:cover}
 h1{font-size:28px;font-weight:800}
-.sub{font-size:15px;color:#7a5a4a;margin-top:4px}
+.sub{font-size:15px;color:%(muted)s;margin-top:4px}
 .top{margin-top:10px;font-weight:700}
-.top a{color:#e4572e;text-decoration:none}
+.top a{color:%(accent)s;text-decoration:underline}
 .join{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:12px}
-.join a{display:inline-block;color:#fff;text-decoration:none;font-weight:700;font-size:15px;padding:9px 16px;
-border-radius:999px}
-.join .tg{background:#229ed9}.join .wa{background:#25d366}
+.join a{display:inline-flex;align-items:center;gap:6px;color:%(white)s;text-decoration:none;font-weight:700;
+font-size:15px;padding:9px 16px;border-radius:999px}
+.join .tg{background:%(telegram_bg)s}.join .wa{background:%(whatsapp_bg)s}
+.ext{vertical-align:-2px;flex:none}
 .controls{display:flex;flex-direction:column;gap:10px;margin-bottom:16px}
 .controls input,.controls select{font:inherit;font-size:16px;padding:10px 14px;border-radius:12px;
-border:1px solid #f0cdb8;background:#fff;color:inherit;width:100%}
+border:1px solid %(field_border)s;background:%(white)s;color:inherit;width:100%%}
 .chips{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
-.chips button{font:inherit;background:#fff;border:0;border-radius:999px;padding:7px 16px;font-weight:700;
-font-size:15px;cursor:pointer;box-shadow:0 2px 8px rgba(80,40,20,.08);color:inherit}
-.chips button[aria-pressed=true]{background:#ff7a45;color:#fff}
+.chips button{font:inherit;background:%(white)s;border:1px solid %(field_border)s;border-radius:999px;padding:7px 16px;
+font-weight:700;font-size:15px;cursor:pointer;color:inherit}
+.chips button[aria-pressed=true]{background:%(accent_bg)s;border-color:%(accent_bg)s;color:%(white)s}
 .grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
-.card{position:relative;background:#fff;border-radius:18px;overflow:hidden;box-shadow:0 3px 12px rgba(80,40,20,.10);
+.card{position:relative;background:%(white)s;border-radius:18px;overflow:hidden;box-shadow:0 3px 12px rgba(80,40,20,.10);
 display:flex;flex-direction:column}
-.card img{width:100%;aspect-ratio:1/1;object-fit:cover;background:#f3e6dc;display:block}
-.open{text-decoration:none;display:block}
+.card img{width:100%%;aspect-ratio:1/1;object-fit:cover;background:#f3e6dc;display:block}
+.open{text-decoration:none;display:flex;flex-direction:column;flex:1;color:inherit}
 .info{padding:10px 10px 12px;display:flex;flex-direction:column;gap:6px;flex:1}
+.info.act{flex:0;padding-top:0}
 .name{font-size:15px;font-weight:700;line-height:1.3}
-.cat{font-size:12px;color:#7a5a4a}
-.price{font-size:18px;font-weight:800;color:#e4572e}
-.warn{font-size:12px;font-weight:700;color:#8a4b00;background:#fff1c2;border-radius:8px;padding:3px 8px;
+.open:hover .name{text-decoration:underline}
+.cat{font-size:12px;color:%(muted)s}
+.price{font-size:18px;font-weight:800;color:%(accent)s}
+.warn{font-size:12px;font-weight:700;color:%(warn)s;background:%(warn_bg)s;border-radius:8px;padding:3px 8px;
 align-self:flex-start}
-.buy{margin-top:auto;display:block;text-align:center;background:#ff7a45;color:#fff;text-decoration:none;
-font-weight:800;font-size:15px;padding:10px 8px;border-radius:12px}
+.buy{margin-top:auto;display:flex;align-items:center;justify-content:center;gap:6px;text-align:center;
+background:%(accent_bg)s;color:%(white)s;text-decoration:none;font-weight:800;font-size:15px;padding:10px 8px;
+border-radius:12px}
 .buy:active{transform:scale(.98)}
-.fav{position:absolute;top:8px;left:8px;width:38px;height:38px;border-radius:50%;border:0;background:#fff;
-font-size:20px;line-height:38px;cursor:pointer;box-shadow:0 2px 8px rgba(80,40,20,.18)}
-.empty{text-align:center;color:#7a5a4a;padding:40px 0}
-.page{position:relative;background:#fff;border-radius:22px;overflow:hidden;box-shadow:0 3px 12px rgba(80,40,20,.10);
+.fav{position:absolute;top:8px;left:8px;width:44px;height:44px;border-radius:50%%;border:0;background:%(white)s;
+font-size:20px;line-height:44px;cursor:pointer;box-shadow:0 2px 8px rgba(80,40,20,.18)}
+.empty{text-align:center;color:%(muted)s;padding:40px 0}
+.page{position:relative;background:%(white)s;border-radius:22px;overflow:hidden;box-shadow:0 3px 12px rgba(80,40,20,.10);
 max-width:560px;margin:0 auto}
-.media video{width:100%;display:block;background:#000;max-height:80vh}
+.media video{width:100%%;display:block;background:#000;max-height:80vh}
 .gallery{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;gap:4px;background:#f3e6dc}
-.gallery img{flex:0 0 100%;width:100%;aspect-ratio:1/1;object-fit:cover;scroll-snap-align:center}
+.gallery img{flex:0 0 100%%;width:100%%;aspect-ratio:1/1;object-fit:cover;scroll-snap-align:center}
 .page .info{padding:16px;gap:10px}
 .page .name{font-size:22px}.page .price{font-size:26px}
-.why{background:#fff7f1;border-radius:14px;padding:12px 14px;line-height:1.7}
-.why h2{font-size:17px;color:#e4572e;margin-bottom:4px}
+.why{background:%(soft)s;border-radius:14px;padding:12px 14px;line-height:1.7}
+.why h2{font-size:17px;color:%(accent)s;margin-bottom:4px}
 .why ul{padding-inline-start:20px;margin-top:6px}
 .reel,.share,.back{display:block;text-align:center;margin-top:12px;font-weight:700;text-decoration:none}
-.reel{color:#e4572e}.back{color:#7a5a4a}
-.share{background:#25d366;color:#fff;border-radius:12px;padding:10px 8px;max-width:560px;margin:12px auto 0}
-footer{margin-top:28px;font-size:12px;line-height:1.7;color:#7a5a4a;text-align:center}
-footer a{color:#e4572e}
+.reel{color:%(accent)s}.back{color:%(muted)s}
+.top-back{display:inline-block;margin-top:6px;color:%(accent)s;text-decoration:underline}
+.share{background:%(whatsapp_bg)s;color:%(white)s;border-radius:12px;padding:10px 8px;max-width:560px;margin:12px auto 0}
+.more{margin-top:24px}
+.more h2{font-size:20px;font-weight:800;text-align:center;margin-bottom:12px}
+.more .name{font-size:15px}
+footer{margin-top:28px;font-size:13px;line-height:1.7;color:%(muted)s;text-align:center}
+footer a{color:%(accent)s}
+.doc{background:%(white)s;border-radius:18px;box-shadow:0 3px 12px rgba(80,40,20,.10);padding:20px 18px;
+line-height:1.7;font-size:15px;max-width:720px;margin:0 auto}
+.doc h2{font-size:18px;font-weight:800;margin:18px 0 6px;color:%(accent)s}
+.doc h2:first-child{margin-top:0}
+.doc p,.doc li{margin-bottom:6px}
+.doc ul{padding-inline-start:20px}
+.doc a{color:%(accent)s}
 @media (min-width:640px){.grid{grid-template-columns:repeat(3,1fr);gap:16px}h1{font-size:32px}
 .controls{flex-direction:row;flex-wrap:wrap;align-items:center}.controls input{flex:2}.controls select{flex:1}}
 @media (min-width:900px){.grid{grid-template-columns:repeat(4,1fr)}}
-""".strip() + "\n"
+@media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}
+.buy:active{transform:none}}
+""" % PALETTE).strip() + "\n"
 
 # JS קטן: חיפוש וסינון בצד הלקוח, ומועדפים ב-localStorage (בתוך try/catch: מצב פרטי / חסום = בלי שמירה).
 # בלי cookies, בלי בקשות רשת ובלי ספריות. בלי JS: כל המוצרים מוצגים, בלי סינון ובלי ❤️.
@@ -352,30 +426,44 @@ def _fav_button(item: dict) -> str:
             'aria-label="שמירה במועדפים" hidden>🤍</button>')
 
 
+def _ext_icon() -> str:
+    """אייקון קטן "נפתח בלשונית חדשה" (מוסתר מקורא מסך - הטקסט ב-aria-label)."""
+    return ('<svg class="ext" aria-hidden="true" focusable="false" viewBox="0 0 16 16" width="14" height="14">'
+            '<path d="M9 2h5v5M14 2 7 9M12 9v4a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h4" '
+            'fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
+            'stroke-linejoin="round"/></svg>')
+
+
 def _buy_button(item: dict) -> str:
-    return (f'<a class="buy" href="{_esc(item["link"])}" target="_blank" rel="sponsored nofollow noopener">'
-            f'לקנייה ב-<bdi>{_esc(item.get("store") or "AliExpress")}</bdi></a>')
+    """הקישור היחיד שיוצא לחנות: לשונית חדשה, קישור שותפים."""
+    store = _esc(item.get("store") or "AliExpress")
+    label = f"לקנייה ב-{store} ({NEW_TAB}, קישור שותפים)"
+    return (f'<a class="buy" href="{_esc(item["link"])}" target="_blank" rel="noopener sponsored nofollow" '
+            f'aria-label="{label}">לקנייה ב-<bdi>{store}</bdi> {_ext_icon()}</a>')
 
 
 def _warn(item: dict) -> str:
     return '<div class="warn">ייתכן שהמחיר השתנה</div>' if item.get("price_changed") else ""
 
 
-def card_html(item: dict, up: str = "") -> str:
-    """כרטיס מוצר בדף הבית ובמועדפים. data-* לחיפוש ולסינון בצד הלקוח."""
+def card_html(item: dict, up: str = "", level: int = 2) -> str:
+    """כרטיס מוצר בדף הבית, במועדפים וב"עוד מציאות". data-* לחיפוש ולסינון בצד הלקוח.
+    תמונה, שם ומחיר = קישור אחד לדף המוצר באתר; רק כפתור הקנייה יוצא לחנות.
+    level = רמת הכותרת של שם המוצר (h2 בדף הבית, h3 מתחת לכותרת "עוד מציאות")."""
     page = up + product_path(item)
     image = (f'<img src="{_esc(item["image"])}" alt="{_esc(item["name"])}" loading="lazy" decoding="async">'
-             if item.get("image") else '<img alt="">')
+             if item.get("image") else "")
     search = " ".join(str(x) for x in (item.get("name"), item.get("category_label")) if x).lower()
     price = _price(item)
+    tag = f"h{level}"
     return (
         f'<article class="card" data-slug="{_esc(item["slug"])}" data-niche="{_esc(item.get("niche"))}" '
         f'data-cat="{_esc(item.get("category"))}" data-q="{_esc(search)}">'
-        f'<a class="open" href="{_esc(page)}">{image}</a>{_fav_button(item)}<div class="info">'
-        f'<a class="open" href="{_esc(page)}"><div class="name">{_esc(item["name"])}</div></a>'
-        + (f'<div class="cat">{_esc(item["category_label"])}</div>' if item.get("category_label") else "")
-        + (f'<div class="price">{_bidi(price)}</div>' if price else "")
-        + f'{_warn(item)}{_buy_button(item)}</div></article>')
+        f'<a class="open" href="{_esc(page)}">{image}<span class="info">'
+        f'<{tag} class="name">{_esc(item["name"])}</{tag}>'
+        + (f'<span class="cat">{_esc(item["category_label"])}</span>' if item.get("category_label") else "")
+        + (f'<span class="price">{_bidi(price)}</span>' if price else "")
+        + f'</span></a>{_fav_button(item)}<div class="info act">{_warn(item)}{_buy_button(item)}</div></article>')
 
 
 def _controls(items: list[dict], cfg: dict) -> str:
@@ -390,14 +478,16 @@ def _controls(items: list[dict], cfg: dict) -> str:
     from src.publish.bio_page import BIO_DEFAULTS
     labels = {**BIO_DEFAULTS["niche_labels"], **(cfg.get("niche_labels") or {})}
     out = '<div class="controls" hidden>'
-    out += '<input type="search" id="q" placeholder="חיפוש מוצר…" aria-label="חיפוש מוצר" autocomplete="off">'
+    out += ('<label class="sr" for="q">חיפוש מוצר</label>'
+            '<input type="search" id="q" placeholder="חיפוש מוצר…" autocomplete="off">')
     if len(niches) > 1:
-        out += ('<div class="chips" role="group" aria-label="נישה">'
+        out += ('<div class="chips" role="group" aria-label="סינון לפי נישה">'
                 '<button type="button" data-niche="" aria-pressed="true">הכול</button>'
                 + "".join(f'<button type="button" data-niche="{_esc(n)}" aria-pressed="false">'
                           f'{_esc(labels.get(n, n))}</button>' for n in niches) + "</div>")
     if len(cats) > 1:
-        out += ('<select id="cat" aria-label="קטגוריה"><option value="">כל הקטגוריות</option>'
+        out += ('<label class="sr" for="cat">סינון לפי קטגוריה</label>'
+                '<select id="cat"><option value="">כל הקטגוריות</option>'
                 + "".join(f'<option value="{_esc(c)}">{_esc(label)}</option>'
                           for c, label in sorted(cats, key=lambda c: c[1])) + "</select>")
     return out + "</div>"
@@ -407,6 +497,9 @@ def _logo(cfg: dict, up: str = "") -> str:
     from src.publish.bio_page import logo_src
     inner = (f'<img src="{_esc(logo_src(cfg, up))}" alt="{_esc(_cat(cfg)["title"])}">'
              if cfg.get("logo_url") else "🛍️")
+    if inner == "🛍️":   # בלי תמונה: תיאור לקורא מסך במקום האימוג'י
+        return (f'<a class="logo" href="{up}index.html" aria-label="{_esc(_cat(cfg)["title"])} - דף הבית">'
+                '<span aria-hidden="true">🛍️</span></a>')
     return f'<a class="logo" href="{up}index.html">{inner}</a>'
 
 
@@ -418,8 +511,10 @@ def join_buttons(cfg: dict) -> str:
     for key, css in (("telegram", "tg"), ("whatsapp", "wa")):
         url = str(cat.get(f"{key}_url") or "").strip()
         if _HTTPS.match(url):
-            links.append(f'<a class="{css}" href="{_esc(url)}" target="_blank" rel="noopener">'
-                         f'{_esc(cat.get(f"{key}_label") or CATALOG_DEFAULTS[f"{key}_label"])}</a>')
+            name = "הטלגרם" if key == "telegram" else "הוואטסאפ"
+            links.append(f'<a class="{css}" href="{_esc(url)}" target="_blank" rel="noopener" '
+                         f'aria-label="הצטרפות לערוץ {name} ({NEW_TAB})">'
+                         f'{_esc(cat.get(f"{key}_label") or CATALOG_DEFAULTS[f"{key}_label"])} {_ext_icon()}</a>')
     return f'<nav class="join" aria-label="הצטרפות">{"".join(links)}</nav>' if links else ""
 
 
@@ -431,6 +526,7 @@ def _footer(items: list[dict], cfg: dict, depth: int = 0) -> str:
     from src.publish.bio_page import _disclosure, footer_links
     up = "../" * depth
     return (f'<footer>{_disclosure(items)}<br><a href="{up}favorites.html">❤️ המועדפים שלי</a>'
+            f' · <a href="{up}{ACCESSIBILITY_PATH}">הצהרת נגישות</a>'
             f'{footer_links({**cfg, "_depth": depth})}</footer>')
 
 
@@ -463,16 +559,17 @@ def _page(title: str, body: str, page: str, depth: int = 0, head: str = "", robo
         + f'{head}<meta name="theme-color" content="#ff7a45">\n'
         f'<link rel="stylesheet" href="{up}{CSS_PATH}">\n'
         f'<script src="{up}{JS_PATH}" defer></script>\n'
-        f'</head>\n<body data-page="{page}">\n<div class="wrap">\n{body}\n</div>\n</body>\n</html>\n')
+        f'</head>\n<body data-page="{page}">\n<a class="skip" href="#main">דילוג לתוכן</a>\n'
+        f'<div class="wrap">\n{body}\n</div>\n</body>\n</html>\n')
 
 
 def build_home(items: list[dict], cfg: dict, now: datetime | None = None) -> str:
     """דף הבית: המוצרים האחרונים, חיפוש וסינון (JS), ❤️ ולינק למועדפים."""
     cat = _cat(cfg)
     cards = "".join(card_html(item) for item in items)
-    main = (f'{_controls(items, cfg)}<main class="grid">{cards}</main>'
-            '<p class="empty" id="none" hidden>לא מצאנו מוצר כזה. אולי מילה אחרת? 🙂</p>') if items else \
-        '<p class="empty">המציאות הראשונות בדרך 🙂</p>'
+    main = (f'<main id="main">{_controls(items, cfg)}<h2 class="sr">המוצרים</h2><div class="grid">{cards}</div>'
+            '<p class="empty" id="none" role="status" hidden>לא מצאנו מוצר כזה. אולי מילה אחרת? 🙂</p></main>'
+            ) if items else '<main id="main"><p class="empty">המציאות הראשונות בדרך 🙂</p></main>'
     updated = f" · עודכן {now.strftime('%d.%m.%Y')}" if now else ""
     header = (f'<header>{_logo(cfg)}<h1>{_esc(cat["title"])}</h1><p class="sub">{_esc(cat["subtitle"])}</p>'
               f'{join_buttons(cfg)}<nav class="top"><a href="favorites.html">❤️ המועדפים שלי</a></nav></header>')
@@ -481,13 +578,24 @@ def build_home(items: list[dict], cfg: dict, now: datetime | None = None) -> str
     return _page(f'{cat["title"]} · {cat["subtitle"]}', f"{header}\n{main}\n{footer}", "home", head=head)
 
 
-def build_product(item: dict, cfg: dict) -> str:
-    """דף מוצר: וידאו (אם יש) ותמונות, שם, מחיר, "למה נועה בחרה", קנייה, ❤️ וגילוי נאות."""
+def related_items(item: dict, items: list[dict], count: int = 4) -> list[dict]:
+    """"עוד מציאות שאולי תאהבו": קודם מאותה קטגוריה, אחר כך מאותה נישה (החדשים קודם)."""
+    others = [i for i in items if i["slug"] != item["slug"]]
+    same_cat = [i for i in others if item.get("category") and i.get("category") == item["category"]]
+    same_niche = [i for i in others if item.get("niche") and i.get("niche") == item["niche"]
+                  and i not in same_cat]
+    return (same_cat + same_niche)[:count]
+
+
+def build_product(item: dict, cfg: dict, related: list[dict] | None = None) -> str:
+    """דף מוצר: חזרה לכל המציאות, וידאו (אם יש) ותמונות, שם, מחיר, "למה נועה בחרה", קנייה, ❤️,
+    "עוד מציאות שאולי תאהבו" וגילוי נאות."""
     cat = _cat(cfg)
     media = ""
     if item.get("video"):
         poster = f' poster="{_esc(item["image"])}"' if item.get("image") else ""
         media += (f'<div class="media"><video controls playsinline preload="none"{poster} '
+                  f'aria-label="סרטון של {_esc(item["name"])} (מהחנות, בלי כתוביות)" '
                   f'src="{_esc(item["video"])}"></video></div>')
     if item.get("images"):
         images = []
@@ -504,15 +612,21 @@ def build_product(item: dict, cfg: dict) -> str:
                + ("<ul>" + "".join(f"<li>{_bidi(f)}</li>" for f in item["facts"]) + "</ul>"
                   if item.get("facts") else "") + "</section>")
     price = _price(item)
-    reel = (f'<a class="reel" href="{_esc(item["reel_url"])}" target="_blank" rel="noopener">'
-            f'▶️ לצפייה בסרטון של {_esc(cat["persona"])}</a>') if item.get("reel_url") else ""
+    reel = (f'<a class="reel" href="{_esc(item["reel_url"])}" target="_blank" rel="noopener" '
+            f'aria-label="לצפייה בסרטון של {_esc(cat["persona"])} ({NEW_TAB})">'
+            f'▶️ לצפייה בסרטון של {_esc(cat["persona"])} {_ext_icon()}</a>') if item.get("reel_url") else ""
+    more = ""
+    if related:
+        more = ('<section class="more" aria-labelledby="more-title"><h2 id="more-title">עוד מציאות שאולי תאהבו</h2>'
+                '<div class="grid">' + "".join(card_html(r, "../", level=3) for r in related) + '</div></section>\n')
     body = (
-        f'<header>{_logo(cfg, "../")}</header>\n'
-        f'<article class="page">{media}{_fav_button(item)}<div class="info">'
+        f'<header>{_logo(cfg, "../")}<nav aria-label="ניווט"><a class="back top-back" href="../index.html">'
+        f'<span aria-hidden="true">→</span> חזרה לכל המציאות</a></nav></header>\n'
+        f'<main id="main"><article class="page">{media}{_fav_button(item)}<div class="info">'
         f'<h1 class="name">{_esc(item["name"])}</h1>'
         + (f'<div class="cat">{_esc(item["category_label"])}</div>' if item.get("category_label") else "")
         + (f'<div class="price">{_bidi(price)}</div>' if price else "")
-        + f'{_warn(item)}{why}{_buy_button(item)}{reel}</div></article>\n'
+        + f'{_warn(item)}{why}{_buy_button(item)}{reel}</div></article>\n{more}</main>\n'
         f'<a class="back" href="../index.html">← לכל המציאות של {_esc(cat["title"])}</a>\n'
         f'{join_buttons(cfg)}{_footer([item], cfg, depth=1)}')
     description = _short(" · ".join(x for x in (price, item.get("why") or cat["title"]) if x))
@@ -529,12 +643,67 @@ def build_favorites(items: list[dict], cfg: dict) -> str:
     body = (f'<header>{_logo(cfg)}<h1>❤️ המועדפים שלי</h1>'
             '<p class="sub">המוצרים שסימנת נשמרים רק בדפדפן הזה</p>'
             f'{join_buttons(cfg)}<nav class="top"><a href="index.html">← לכל המציאות של {_esc(cat["title"])}</a></nav></header>\n'
-            f'<main class="grid">{cards}</main>\n'
-            '<p class="empty" id="none">עוד לא סימנת מוצרים. לוחצים על 🤍 ליד מוצר כדי לשמור אותו כאן.</p>\n'
-            '<noscript><p class="empty">כדי לראות מועדפים צריך להפעיל JavaScript בדפדפן.</p></noscript>\n'
+            f'<main id="main"><div class="grid">{cards}</div>\n'
+            '<p class="empty" id="none" role="status">עוד לא סימנת מוצרים. לוחצים על 🤍 ליד מוצר כדי לשמור אותו כאן.</p>\n'
+            '<noscript><p class="empty">כדי לראות מועדפים צריך להפעיל JavaScript בדפדפן.</p></noscript></main>\n'
             f'{_footer(items, cfg)}')
     head = og_head(cfg, f'המועדפים שלי · {cat["title"]}', cat["subtitle"], "", "favorites.html")
     return _page(f'המועדפים שלי · {cat["title"]}', body, "favorites", head=head, robots="noindex")
+
+
+# ---------- הצהרת נגישות ----------
+
+ACCESSIBILITY_PATH = "accessibility.html"
+
+
+def build_accessibility(cfg: dict, items: list[dict] | None = None) -> str:
+    """הצהרת נגישות בעברית: מה הונגש, מה ידוע כחסר, ודרך ליצור קשר (legal.contact_email)."""
+    from src.publish.legal_pages import legal_settings
+    cat = _cat(cfg)
+    legal = legal_settings(cfg)
+    mail = str(legal.get("contact_email") or "").strip()
+    operator = str(legal.get("operator_name") or "").strip()
+    contact = (f'<a href="mailto:{_esc(mail)}">{_esc(mail)}</a>' if mail
+               else "דרך כתובת הקשר בפרופיל שלנו ברשתות")
+    date = str(legal.get("effective_date") or "").strip()
+    done = [
+        "כל התמונות באתר כוללות טקסט חלופי בעברית (שם המוצר).",
+        "ניגודיות צבעים ברמה AA לכל טקסט וכפתור (לפחות 4.5:1), כולל צבעי הכפתורים של המותג.",
+        "ניווט מלא במקלדת (Tab / Shift+Tab / Enter), עם מסגרת focus בולטת וקישור \"דילוג לתוכן\" בראש כל דף.",
+        "הגדרת שפה וכיווון (עברית, מימין לשמאל), כותרות בהיררכיה נכונה ואזורי דף (header / main / footer).",
+        "תוויות לשדה החיפוש ולסינון, ו-aria-label לכפתור הלב (מועדפים) ולכפתורי ההצטרפות לערוצים.",
+        "קישורים שנפתחים בלשונית חדשה (קנייה בחנות, ערוצים) מסומנים באייקון ובתיאור לקורא מסך.",
+        "האתר מותאם לנייד ולהגדלת טקסט עד 200% בלי לאבד תוכן, ומכבד את ההגדרה \"הפחתת תנועה\".",
+        "האתר סטטי: בלי חלונות קופצים, בלי טפסים ובלי הגבלת זמן.",
+    ]
+    missing = [
+        "סרטוני המוצרים מגיעים מהחנות (המוכרים), בלי כתוביות ובלי תמליל.",
+        "תמונות המוצרים מהחנות עשויות לכלול טקסט (לרוב באנגלית או בסינית) שאין לו חלופה בעברית.",
+        "אתר החנות (למשל AliExpress), שאליו מובילים כפתורי הקנייה, אינו בשליטתנו ואינו מכוסה בהצהרה זו.",
+        "סינון והמועדפים דורשים JavaScript. בלעדיו כל המוצרים מוצגים, בלי סינון ובלי מועדפים.",
+        "הבדיקה נעשתה בכלים אוטומטיים ובמקלדת; עדיין לא נעשתה בדיקה מלאה עם כל קוראי המסך.",
+    ]
+    li = lambda rows: "<ul>" + "".join(f"<li>{_esc(r)}</li>" for r in rows) + "</ul>"  # noqa: E731
+    body = (
+        f'<header>{_logo(cfg)}<h1>הצהרת נגישות</h1><p class="sub">{_esc(cat["title"])}'
+        + (f" · עודכנה {_esc(date)}" if date else "") + '</p></header>\n'
+        '<main id="main" class="doc">'
+        '<h2>המחויבות שלנו</h2>'
+        f'<p>אנחנו רוצים שאתר {_esc(cat["title"])} יהיה נוח לכל אחד ואחת, כולל אנשים עם מוגבלות. '
+        'האתר הונגש לפי התקן הישראלי ת"י 5568 (המבוסס על הנחיות WCAG 2.x), ברמה AA ככל שאפשר '
+        'באתר סטטי שהתוכן שלו מגיע בחלקו מהחנויות.</p>'
+        f'<h2>מה הונגש</h2>{li(done)}'
+        f'<h2>מה ידוע כחסר</h2>{li(missing)}'
+        '<h2>נתקלת בבעיה?</h2>'
+        f'<p>נשמח לשמוע ולתקן. אפשר לכתוב לנו: {contact}'
+        + (f" ({_esc(operator)})" if operator else "")
+        + '. כדאי לציין את הדף ואת הבעיה, ואם אפשר גם את הדפדפן ואת הטכנולוגיה המסייעת. '
+        'נחזור אליך בהקדם.</p>'
+        '</main>\n'
+        f'<a class="back" href="index.html">← לכל המציאות של {_esc(cat["title"])}</a>\n'
+        f'{_footer(items or [], cfg)}')
+    head = og_head(cfg, f'הצהרת נגישות · {cat["title"]}', "הצהרת הנגישות של האתר", "", ACCESSIBILITY_PATH)
+    return _page(f'הצהרת נגישות · {cat["title"]}', body, "accessibility", head=head)
 
 
 # ---------- sitemap ----------
@@ -548,7 +717,7 @@ def build_sitemap(items: list[dict], cfg: dict, legal_pages: list[str] | None = 
     newest = max((str(i.get("published_at") or "")[:10] for i in items), default="")
     entries = [(_page_url(cfg), newest)]
     entries += [(_page_url(cfg, product_path(i)), str(i.get("published_at") or "")[:10]) for i in items]
-    entries += [(_page_url(cfg, name), "") for name in legal_pages or []]
+    entries += [(_page_url(cfg, name), "") for name in [*(legal_pages or []), ACCESSIBILITY_PATH]]
     rows = "".join(f"<url><loc>{_esc(loc)}</loc>" + (f"<lastmod>{day}</lastmod>" if _DAY.match(day) else "")
                    + "</url>\n" for loc, day in entries)
     return ('<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -578,11 +747,13 @@ def site_files(db_path: Path, cfg: dict, now: datetime | None = None, niches: di
     items = catalog_items(db_path, _cat(cfg), niches)
     files = [("index.html", build_home(items, cfg, now), build_home(items, cfg), LAST_HASH_KEY)]
     for item in items:
-        page = build_product(item, cfg)
+        page = build_product(item, cfg, related_items(item, items))
         files.append((product_path(item), page, page, PRODUCT_HASH_PREFIX + item["slug"]))
     favorites = build_favorites(items, cfg)
+    accessibility = build_accessibility(cfg, items)
     files += [("favorites.html", favorites, favorites, SITE_HASH_PREFIX + "favorites.html"),
               (CSS_PATH, CSS, CSS, SITE_HASH_PREFIX + CSS_PATH),
+              (ACCESSIBILITY_PATH, accessibility, accessibility, SITE_HASH_PREFIX + ACCESSIBILITY_PATH),
               (JS_PATH, JS, JS, SITE_HASH_PREFIX + JS_PATH)]
     legal = build_pages(cfg, retention_days)
     files += [(name, page, page, LEGAL_HASH_PREFIX + name) for name, page in legal.items()]

@@ -109,12 +109,14 @@ def test_home_rtl_mobile_cards_search_and_filters():
     assert "<h1>Shopping time</h1>" in page and 'data-page="home"' in page
     assert 'data-slug="aliexpress-1" data-niche="kitchen" data-cat="cookware"' in page
     assert 'data-q="מחבת &quot;פלא&quot; כלי בישול"' in page
-    assert '<div class="controls" hidden><input type="search" id="q"' in page
+    assert ('<div class="controls" hidden><label class="sr" for="q">חיפוש מוצר</label>'
+            '<input type="search" id="q"') in page
     assert 'data-niche="home" aria-pressed="false">🏠 בית</button>' in page
     assert '<option value="laundry">כביסה</option>' in page
     assert 'href="p/aliexpress-1.html"' in page
-    assert 'rel="sponsored nofollow noopener">לקנייה ב-<bdi>AliExpress</bdi></a>' in page
-    assert '<div class="price"><bdi>₪59</bdi></div>' in page
+    assert ('target="_blank" rel="noopener sponsored nofollow" aria-label="לקנייה ב-AliExpress '
+            '(נפתח בלשונית חדשה, קישור שותפים)">לקנייה ב-<bdi>AliExpress</bdi> <svg class="ext"') in page
+    assert '<span class="price"><bdi>₪59</bdi></span>' in page
     assert page.count("ייתכן שהמחיר השתנה") == 1
     assert 'href="favorites.html">❤️ המועדפים שלי' in page
     footer = page.split("<footer>")[1]
@@ -134,12 +136,13 @@ def test_product_page_media_why_buy_and_disclosure():
                    price_changed=True)
     page = catalog.build_product(item, SITE)
     assert '<link rel="stylesheet" href="../assets/catalog.css">' in page and 'data-page="product"' in page
-    assert '<video controls playsinline preload="none" poster="https://img/1.jpg" src="https://video.example/1.mp4">' in page
+    assert ('<video controls playsinline preload="none" poster="https://img/1.jpg" '
+            'aria-label="סרטון של מחבת &quot;פלא&quot; (מהחנות, בלי כתוביות)" '
+            'src="https://video.example/1.mp4">') in page
     assert '<div class="gallery"><img src="https://img/1.jpg"' in page and 'alt="מחבת &quot;פלא&quot; (2)" loading="lazy"' in page
     assert '<h1 class="name">מחבת &quot;פלא&quot;</h1>' in page and "<bdi>₪59</bdi>" in page
     assert "<h2>למה נועה בחרה</h2><p>מחבת שלא נדבק לה כלום.</p><ul><li><bdi>15,000+</bdi> הזמנות</li></ul>" in page
-    assert ('href="https://s.click/1" target="_blank" rel="sponsored nofollow noopener">'
-            "לקנייה ב-<bdi>AliExpress</bdi></a>") in page
+    assert 'href="https://s.click/1" target="_blank" rel="noopener sponsored nofollow"' in page
     assert 'href="https://www.instagram.com/reel/x"' in page and "ייתכן שהמחיר השתנה" in page
     assert 'class="fav" type="button" data-slug="aliexpress-1"' in page
     assert 'href="../index.html"' in page and 'href="../favorites.html"' in page
@@ -164,7 +167,7 @@ def test_favorites_page_hidden_cards_noindex_and_empty_message():
     page = catalog.build_favorites(two_items(), SITE)
     assert 'data-page="favorites"' in page and '<meta name="robots" content="noindex">' in page
     assert page.count('<article class="card" hidden data-slug=') == 2
-    assert 'id="none">עוד לא סימנת מוצרים' in page and "<noscript>" in page
+    assert 'id="none" role="status">עוד לא סימנת מוצרים' in page and "<noscript>" in page
     assert 'href="index.html">← לכל המציאות של Shopping time' in page
     assert "#פרסומת" in page.split("<footer>")[1]
     assert 'if (page === "favorites")' in catalog.JS
@@ -174,8 +177,8 @@ def test_favorites_page_hidden_cards_noindex_and_empty_message():
 
 def test_join_buttons_telegram_default_whatsapp_hidden_when_empty():
     page = catalog.build_home(two_items(), SITE)
-    assert ('<a class="tg" href="https://t.me/shoppingtime_il" target="_blank" rel="noopener">'
-            "✈️ לערוץ הטלגרם</a>") in page
+    assert ('<a class="tg" href="https://t.me/shoppingtime_il" target="_blank" rel="noopener" '
+            'aria-label="הצטרפות לערוץ הטלגרם (נפתח בלשונית חדשה)">✈️ לערוץ הטלגרם <svg') in page
     assert 'class="wa"' not in page and "newsletter" not in page.lower() and "<form" not in page
     with_wa = {**SITE, "catalog": cat_cfg(whatsapp_url="https://whatsapp.com/channel/abc")}
     for page in (catalog.build_home(two_items(), with_wa), catalog.build_product(an_item(), with_wa),
@@ -253,6 +256,7 @@ def test_update_pushes_whole_site_then_only_changes(tmp_path):
     assert bio_page.update_bio_page(db, PUSH, TOKEN, at(12, 11), session=gh, output_dir=tmp_path,
                                     niches=NICHES) == "pushed"
     assert puts(gh) == ["index.html", "p/aliexpress-a.html", "favorites.html", "assets/catalog.css",
+                        "accessibility.html",
                         "assets/catalog.js", "privacy.html", "privacy-en.html", "terms.html", "terms-en.html",
                         "sitemap.xml"]
     assert all(c["json"]["branch"] == "main" for c in gh.calls if c["method"] == "PUT")
@@ -270,7 +274,8 @@ def test_update_pushes_whole_site_then_only_changes(tmp_path):
     publish(db, "b", at(13, 12))
     gh = FakeGitHub()
     assert bio_page.update_bio_page(db, PUSH, TOKEN, at(13, 13), session=gh, niches=NICHES) == "pushed"
-    assert puts(gh) == ["index.html", "p/aliexpress-b.html", "favorites.html", "sitemap.xml"]
+    # גם הדף של a משתנה: b מופיע אצלו ב"עוד מציאות שאולי תאהבו"
+    assert puts(gh) == ["index.html", "p/aliexpress-b.html", "p/aliexpress-a.html", "favorites.html", "sitemap.xml"]
 
 
 def test_update_marks_big_price_change(tmp_path):
@@ -284,7 +289,8 @@ def test_update_marks_big_price_change(tmp_path):
     assert "p/aliexpress-a.html" in puts(gh)
     page = (tmp_path / "bio" / "p" / "aliexpress-a.html").read_text(encoding="utf-8")
     assert "ייתכן שהמחיר השתנה" in page
-    assert "ייתכן שהמחיר השתנה" not in (tmp_path / "bio" / "p" / "aliexpress-b.html").read_text(encoding="utf-8")
+    other = (tmp_path / "bio" / "p" / "aliexpress-b.html").read_text(encoding="utf-8")
+    assert "ייתכן שהמחיר השתנה" not in other.split('<section class="more"')[0]   # רק בכרטיס של a ב"עוד מציאות"
 
 
 def test_catalog_off_keeps_old_bio_page(tmp_path):
