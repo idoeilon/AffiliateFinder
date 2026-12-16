@@ -37,6 +37,8 @@ options:
   avatar_image_path: ""
   fal_key: ""
   comment_links_enabled: false
+  engagement_enabled: false
+  engagement_mode: approve
   tiktok_enabled: false
   tiktok_manual: false
   tiktok_client_key: ""
@@ -88,6 +90,8 @@ schema:
   avatar_image_path: str
   fal_key: password
   comment_links_enabled: bool
+  engagement_enabled: bool
+  engagement_mode: list(approve|auto)
   tiktok_enabled: bool
   tiktok_manual: bool
   tiktok_client_key: password

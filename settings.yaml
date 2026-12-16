@@ -259,6 +259,26 @@ comment_links:
   max_per_hour: 30         # ובשעה
   pause_seconds: 3         # המתנה בין תשובות
 
+engagement:
+  # סוכן מעורבות (src/engage/engagement.py), הרחבה של comment_links. engagement_enabled /
+  # engagement_mode ב-add-on דורסים. פייסבוק: לייק בשם הדף לכל תגובה שאינה ספאם. אינסטגרם: רשימה
+  # יומית "תגובות שמחכות ללב ❤️". סיווג + טיוטה בקול של נועה עם מודל זול, ב-batch.
+  # approve: כל תשובה לאישור בטלגרם (✅ שלח / ✏️ ערוך / ❌ דלג). auto: תודה, לינק ו"האם את AI" לבד.
+  # הרשאות: כמו comment_links (pages_manage_engagement ללייק ולהסתרה, instagram_manage_comments).
+  enabled: false
+  mode: approve
+  model: claude-haiku-5-5
+  batch_size: 25
+  lookback_days: 7
+  max_age_hours: 48        # תגובות ישנות יותר נרשמות בלי טיפול
+  fetch_minutes: 15        # משיכת תגובות מ-Meta
+  interval_minutes: 2      # שליחת תשובות שהגיע זמנן
+  delay_min_minutes: 2     # עיכוב אקראי לפני כל תשובה
+  delay_max_minutes: 15
+  max_per_hour: 20
+  thanks_ratio: 0.3        # חלק המחמאות שמקבלות "תודה"
+  retention_days: 90       # טקסט התגובות ומזהי המשתמשים נמחקים אחרי N ימים
+
 telegram_channel:
   # ערוץ הטלגרם (src/publish/channel.py). options של ה-add-on גוברים; שדה ריק = לא מוסיפים כלום.
   # url: בתגובה הראשונה בפייסבוק אחרי לינק המוצר, ושורה "📢 ערוץ טלגרם – הלינק בביו" באינסטגרם.

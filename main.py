@@ -258,9 +258,12 @@ def configure_bot(bot, config: dict, db_path: Path) -> None:
     bot.tiktok, bot.tiktok_cfg = tiktok, tiktok_cfg or {}
     bot.after_publish = bio_updater
     bot.daily_jobs = build_daily_jobs(config, db_path, publisher)
+    from src.engage.engagement import settings as engagement_settings
     bot.report_context = {"niches": niches, "finance": finance_settings(config),
-                          "comment_links": comment_settings(config, load_ha_options())}
+                          "comment_links": comment_settings(config, load_ha_options()),
+                          "engagement": engagement_settings(config, load_ha_options())}
     bot.interval_jobs = build_interval_jobs(config, db_path, publisher)
+    configure_engagement(bot, config, db_path, publisher)
     if bio_updater:
         # גם בלי פרסום חדש: בהפעלה ופעם ביום (הדפים המשפטיים נדרשים לפני שיש פוסטים). hash = בלי דחיפה מיותרת
         bot.interval_jobs["דף ביו"] = (24 * 60, lambda now: bio_updater())
@@ -270,6 +273,29 @@ def configure_bot(bot, config: dict, db_path: Path) -> None:
     bot.on_link = build_link_handler(config, db_path, bot._notify)
     configure_channel(bot, config)
     configure_render(bot, config, db_path)
+
+
+def configure_engagement(bot, config: dict, db_path: Path, publisher) -> None:
+    """סוכן המעורבות (src/engage/engagement.py): עבודה מחזורית, רשימת לבבות יומית וכפתורים בבוט."""
+    from src.engage.engagement import EngagementAgent, settings as engagement_settings
+    bot.engagement = None
+    cfg = engagement_settings(config, load_ha_options())
+    if not cfg["enabled"]:
+        return
+    if not publisher:
+        log.error("סוכן המעורבות מופעל, אבל אין חיבור ל-Meta - כבוי")
+        return
+    try:
+        from src.content.writer import make_client
+        client = make_client(get_content_credentials().get("anthropic_api_key", ""))
+    except Exception as exc:
+        log.error("סוכן המעורבות כבוי: %s", exc)
+        return
+    agent = EngagementAgent(publisher, db_path, cfg, client, bot.sender, notify=bot._notify)
+    bot.engagement = agent
+    bot.interval_jobs["מעורבות"] = (float(cfg["interval_minutes"]), agent.run)
+    bot.daily_jobs["לבבות באינסטגרם"] = agent.hearts_digest
+    log.info("סוכן המעורבות: פעיל (מצב %s)", cfg["mode"])
 
 
 def configure_channel(bot, config: dict) -> None:
@@ -421,6 +447,7 @@ def feature_states(config: dict) -> dict:
     from src.core.features import FEATURES
     from src.core.settings import runtime_overrides
     from src.engage.comment_links import settings as comment_settings
+    from src.engage.engagement import settings as engagement_settings
     from src.publish import bio_page
     from src.content.examples import settings as examples_settings
     from src.content.render import prerender_active, render_settings
@@ -432,6 +459,7 @@ def feature_states(config: dict) -> dict:
         "content": bool(options.get("content_enabled", False)),
         "publish": bool(options.get("publish_enabled", not options)),
         "comment_links": comment_settings(config, options)["enabled"],
+        "engagement": engagement_settings(config, options)["enabled"],
         "bio": bio_page.bio_settings(config, options)["enabled"],
         "avatar": avatar_settings(config, options)["enabled"],
         "tiktok": tiktok_settings(config, options)["enabled"],
@@ -650,11 +678,17 @@ def build_daily_jobs(config: dict, db_path: Path, publisher) -> dict:
 
 
 def build_interval_jobs(config: dict, db_path: Path, publisher) -> dict:
-    """עבודות מחזוריות בבוט: תגובה->לינק (כל 15 דקות, אם הופעל)."""
+    """עבודות מחזוריות בבוט: תגובה->לינק (כל 15 דקות, אם הופעל).
+
+    כשסוכן המעורבות פועל הוא מטפל גם בבקשות לינק, ולכן תגובה->לינק לא נרשמת (בלי תשובה כפולה)."""
     from src.engage.comment_links import CommentResponder, settings as comment_settings
+    from src.engage.engagement import settings as engagement_settings
     jobs = {}
-    cfg = comment_settings(config, load_ha_options())
-    if cfg["enabled"] and publisher:
+    options = load_ha_options()
+    cfg = comment_settings(config, options)
+    if cfg["enabled"] and publisher and engagement_settings(config, options)["enabled"]:
+        log.info("תגובה->לינק: סוכן המעורבות מטפל בבקשות לינק")
+    elif cfg["enabled"] and publisher:
         responder = CommentResponder(publisher, db_path, cfg)
         jobs["תגובה->לינק"] = (float(cfg["interval_minutes"]), responder.run)
     elif cfg["enabled"]:

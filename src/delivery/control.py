@@ -130,9 +130,10 @@ class Control:
         if not args:
             self.notify("שימוש: /forget &lt;מזהה משתמש או מזהה תגובה&gt;")
             return
-        removed = forget_user(self.db_path, args[0])
+        from src.engage.engagement import forget_user as forget_engagement
+        removed = forget_user(self.db_path, args[0]) + forget_engagement(self.db_path, args[0])
         record_event(self.db_path, "שליטה", f"/forget: נמחקו {removed} רשומות", at=self.now_fn(), level="info")
-        self.notify(f"🗑️ נמחקו {removed} רשומות של תגובה→לינק")
+        self.notify(f"🗑️ נמחקו {removed} רשומות של תגובה→לינק ומעורבות")
 
     def __getattr__(self, name: str):
         # /run /categories /check /supervisor - פעולות ארוכות, ברקע
