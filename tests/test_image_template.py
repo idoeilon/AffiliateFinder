@@ -279,3 +279,45 @@ def test_video_first_without_images_keeps_old_behavior(tmp_path, monkeypatch):
     out = render_reel(draft_with([tmp_path / "none.jpg"], scenes), tmp_path / "r.mp4", FONT,
                       preset="ultrafast", video_ranges=[(0.0, 4.0)], video_file=video, manifest=manifest)
     assert out.exists() and "image_fill" not in manifest
+
+
+# ---------- runner: סבב, שמירה בטיוטה, רינדור מאוחר ----------
+
+def test_runner_rotates_variants_and_keeps_existing(tmp_path, monkeypatch):
+    from src.content import image_prep, runner
+    monkeypatch.setattr(image_prep, "tesseract_boxes", lambda *a, **k: None)
+    db = tmp_path / "a.db"
+    seen = []
+    for _ in range(3):
+        d = draft_with([tmp_path / "x.jpg"])
+        params = runner.choose_template(d, {}, tmp_path, db)
+        assert params["image_variant"] == d.template_variant and d.to_dict()["template_variant"] == d.template_variant
+        seen.append(d.template_variant)
+    assert sorted(seen) == sorted(it.VARIANTS)
+    again = draft_with([tmp_path / "x.jpg"])
+    again.template_variant = "img_details"                     # רינדור חוזר: אותה תבנית
+    assert runner.choose_template(again, {}, tmp_path, db)["image_variant"] == "img_details"
+
+
+def test_runner_passes_ocr_when_tesseract_present(tmp_path, monkeypatch):
+    from src.content import image_prep, runner
+    monkeypatch.setattr(image_prep, "tesseract_boxes", lambda langs="": "OCR")
+    params = runner.choose_template(draft_with([tmp_path / "x.jpg"]), {}, tmp_path, None)
+    assert params["ocr"] == "OCR"
+    off = {"image_template": {"ocr": False}}
+    assert "ocr" not in runner.choose_template(draft_with([tmp_path / "x.jpg"]), off, tmp_path, None)
+
+
+def test_late_render_keeps_variant_and_saves_template(tmp_path):
+    import json
+    from src.content.render import draft_from_data
+    from src.publish import queue
+    d = draft_with([tmp_path / "x.jpg"])
+    d.template, d.template_variant = "images", "img_problem"
+    assert draft_from_data(d.to_dict()).template_variant == "img_problem"
+    db = tmp_path / "q.db"
+    from datetime import datetime
+    draft_id = queue.add_draft(db, d, datetime(2026, 12, 16, 9, 0))
+    queue.set_video(db, draft_id, "v.mp4", "", None, "images", "img_details")
+    data = json.loads(queue.get_draft(db, draft_id)["data"])
+    assert data["template"] == "images" and data["template_variant"] == "img_details"

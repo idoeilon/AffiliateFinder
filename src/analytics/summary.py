@@ -60,6 +60,8 @@ def post_stats(db_path: Path, niches: dict[str, str] | None = None, tz=None) -> 
             "category": category,
             "hook_type": data.get("hook_type", ""),
             "slot_type": data.get("slot_type", ""),   # core / wildcard ("" = לפני הסינון לפי קהל)
+            # תבנית הריל: תבנית המשנה של התמונות, או video_first / images ("" = לפני השמירה)
+            "template": data.get("template_variant") or data.get("template", ""),
         })
     return stats
 

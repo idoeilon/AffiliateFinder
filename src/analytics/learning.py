@@ -8,6 +8,8 @@
   כשיש, אחרת הערכה לפי מוצר + זמן). אם אין כאלה - רק צפיות.
 exploration: 20% מהבחירות נשארות אקראיות (ב-selector), כדי לא להינעל על מה שכבר ידוע.
 hooks: כל טיוטה שומרת את סוג ה-hook שנבחר; הסוג הכי חזק נשלח לקופירייטר כרמז (לא חובה).
+תבניות ריל: כל טיוטה שומרת את התבנית (video_first, או אחת מ-3 תבניות המשנה של התמונות שמתחלפות
+  בסבב); הסיכום השבועי משווה ביניהן (צפיות, הקלקות והזמנות לפוסט) ומסמן מובילה.
 סיכום שבועי בטלגרם ביום ראשון: מה עובד ומה לא, כולל core מול wildcard (צפיות, הזמנות, עמלה).
 """
 
@@ -85,6 +87,27 @@ def slot_comparison(stats: list[dict]) -> dict[str, dict]:
                 "orders": sum(x.get("orders", 0) for x in v) / len(v),
                 "commission": sum(x.get("commission", 0.0) for x in v) / len(v)}
             for k, v in groups.items()}
+
+
+TEMPLATE_NAMES = {"video_first": "וידאו קודם", "images": "תמונות (סצנות רגילות)"}
+
+
+def template_comparison(stats: list[dict]) -> dict[str, dict]:
+    """לכל תבנית ריל: פוסטים, וממוצע לפוסט של צפיות, הקלקות והזמנות."""
+    groups: dict[str, list[dict]] = {}
+    for s in stats:
+        if s.get("template"):
+            groups.setdefault(s["template"], []).append(s)
+    return {k: {"posts": len(v),
+                "views": sum(x["views"] for x in v) / len(v),
+                "clicks": sum(x.get("clicks", 0) for x in v) / len(v),
+                "orders": sum(x.get("orders", 0) for x in v) / len(v)}
+            for k, v in groups.items()}
+
+
+def template_name(key: str) -> str:
+    from src.content.image_template import VARIANTS
+    return VARIANTS.get(key) or TEMPLATE_NAMES.get(key, key)
 
 
 def group_stats(stats: list[dict], key: str) -> dict[str, dict]:
@@ -196,6 +219,20 @@ def weekly_summary(db_path: Path, cfg: dict | None = None, niches: dict | None =
         if len(slots_cmp) == 2:
             better = max(slots_cmp, key=lambda k: (slots_cmp[k]["commission"], slots_cmp[k]["views"]))
             lines.append(f"→ מוביל כרגע: {SLOT_NAMES[better]}")
+
+    templates = template_comparison(stats)
+    if templates:
+        lines.append("\n<b>תבניות ריל</b> (לפוסט: צפיות · הקלקות · הזמנות)")
+        ranked_t = sorted(templates.items(), key=lambda kv: kv[1]["views"], reverse=True)
+        for key, g in ranked_t:
+            lines.append(f"• {html.escape(template_name(key))}: {_fmt(g['views'])} · {g['clicks']:.1f} · "
+                         f"{g['orders']:.2f} ({g['posts']})")
+        ready = {k: g for k, g in templates.items() if g["posts"] >= int(cfg["min_posts"])}
+        if len(ready) >= 2:
+            best = max(ready, key=lambda k: (ready[k]["clicks"] + ready[k]["orders"], ready[k]["views"]))
+            lines.append(f"→ תבנית מובילה: {html.escape(template_name(best))}")
+        else:
+            lines.append(f"→ עוד מוקדם להשוות (צריך {cfg['min_posts']} פוסטים לכל תבנית)")
 
     strong = [n for n, w in weights.items() if w > 1]
     weak = [n for n, w in weights.items() if w < 1]
