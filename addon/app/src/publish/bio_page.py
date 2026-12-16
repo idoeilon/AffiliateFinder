@@ -524,10 +524,15 @@ def cleanup_product_pages(db_path: Path, cfg: dict, items: list[dict], token: st
                           now: datetime | None = None, session=None, output_dir: Path | None = None,
                           folder: str = "") -> int:
     """דפי מוצר (p/) של מוצרים שיצאו מהרשימה יותר מ-PRODUCT_KEEP_DAYS יום - נמחקים מה-repo
-    ומהעותק המקומי. מחזיר כמה נמחקו. דף שנדחף לפני שהיה מעקב: השעון מתחיל היום."""
+    ומהעותק המקומי. מחזיר כמה נמחקו. דף שנדחף לפני שהיה מעקב: השעון מתחיל היום.
+    באתר הקטלוג: מוצר שהוצא (הוסתר / לא בתוכנית / הפוסט נמחק) - הדף נמחק מיד, בלי 30 הימים."""
     from src.core.events import set_state
     today = (now or datetime.now().astimezone()).date()
     current = {product_slug(item) for item in items}
+    blocked = set()
+    if (cfg.get("catalog") or {}).get("enabled"):
+        from src.publish.catalog_status import blocked_slugs
+        blocked = blocked_slugs(db_path) - current
     for slug in current:
         set_state(db_path, PRODUCT_SEEN_PREFIX + slug, today.isoformat())
     seen = _state_keys(db_path, PRODUCT_SEEN_PREFIX)
@@ -536,17 +541,20 @@ def cleanup_product_pages(db_path: Path, cfg: dict, items: list[dict], token: st
     publisher = None
     removed = 0
     for slug in sorted((set(seen) | pushed) - current):
+        now_gone = slug in blocked
         try:
             last = datetime.fromisoformat(seen.get(slug, "")).date()
         except ValueError:
-            set_state(db_path, PRODUCT_SEEN_PREFIX + slug, today.isoformat())
-            continue
-        if (today - last).days <= PRODUCT_KEEP_DAYS:
+            last = today
+            if not now_gone:
+                set_state(db_path, PRODUCT_SEEN_PREFIX + slug, today.isoformat())
+                continue
+        if not now_gone and (today - last).days <= PRODUCT_KEEP_DAYS:
             continue
         path = f"{folder}{products_dir}/{slug}.html"
         publisher = publisher or GitHubPublisher(token, str(cfg.get("repo") or ""),
                                                  str(cfg.get("branch") or "main"), session=session)
-        publisher.delete_file(path, f"מחיקת {path} (יצא מהרשימה)")
+        publisher.delete_file(path, f"מחיקת {path} ({'הוצא מהקטלוג' if now_gone else 'יצא מהרשימה'})")
         if output_dir:
             (output_dir / "bio" / products_dir / f"{slug}.html").unlink(missing_ok=True)
         _delete_state(db_path, PRODUCT_SEEN_PREFIX + slug, PRODUCT_HASH_PREFIX + slug)

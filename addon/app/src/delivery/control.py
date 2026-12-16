@@ -10,6 +10,7 @@
 /check                      בדיקת כל החיבורים ✅/❌
 /supervisor                 סבב של המפקח עכשיו, עם כל הממצאים
 /forget ID                  בקשת מחיקה: רשומות תגובה->לינק לפי מזהה משתמש או תגובה
+/hide ID  /unhide ID         הסתרה ידנית של מוצר מאתר הקטלוג (ודף המוצר נמחק) / החזרה
 /help
 
 כל שינוי נרשם ב-events (kind "שליטה"). פעולות ארוכות רצות ב-thread, אחת בכל פעם.
@@ -32,7 +33,7 @@ HELP = """🎛️ <b>פקודות</b>
 /mode approve|auto
 /features · /enable X · /disable X · /reset X
 /run · /report · /categories · /check · /supervisor
-/forget ID · /help"""
+/forget ID · /hide ID · /unhide ID · /help"""
 
 BACKGROUND = ("run", "categories", "check", "supervisor")
 
@@ -46,7 +47,7 @@ class Control:
                  feature_states: Callable[[], dict] | None = None,
                  reconfigure: Callable[[], None] | None = None,
                  report: Callable[[], str] | None = None,
-                 background: bool = True):
+                 background: bool = True, site_update: Callable[[], object] | None = None):
         self.db_path = db_path
         self.notify = notify
         self.now_fn = now_fn
@@ -55,6 +56,7 @@ class Control:
         self.reconfigure = reconfigure or (lambda: None)
         self.report = report
         self.background = background
+        self.site_update = site_update      # בנייה ודחיפה של האתר (/hide /unhide). None = כבוי
         self._busy = threading.Lock()
         self._running = ""
 
@@ -134,6 +136,33 @@ class Control:
         removed = forget_user(self.db_path, args[0]) + forget_engagement(self.db_path, args[0])
         record_event(self.db_path, "שליטה", f"/forget: נמחקו {removed} רשומות", at=self.now_fn(), level="info")
         self.notify(f"🗑️ נמחקו {removed} רשומות של תגובה→לינק ומעורבות")
+
+    def _catalog(self, args, hidden: bool) -> None:
+        from src.core.events import record_event
+        from src.publish.catalog_status import set_hidden
+        pid = (args[0].strip() if args else "")
+        if not pid.isdigit():
+            self.notify(f"שימוש: /{'hide' if hidden else 'unhide'} &lt;product_id&gt;")
+            return
+        set_hidden(self.db_path, pid, hidden, self.now_fn())
+        record_event(self.db_path, "שליטה", f"/{'hide' if hidden else 'unhide'} {pid}", at=self.now_fn(), level="info")
+        note = ""
+        if self.site_update:
+            try:
+                self.site_update()
+            except Exception as exc:
+                log.error("עדכון האתר אחרי /hide נכשל: %s", type(exc).__name__)
+                note = "\n⚠️ עדכון האתר נכשל - יתעדכן בסבב הבא"
+        else:
+            note = "\n(האתר כבוי - יחול כשיופעל)"
+        self.notify((f"🙈 {pid} הוסתר מהקטלוג ודף המוצר נמחק" if hidden
+                     else f"👀 {pid} חזר לקטלוג (אם העמלה מאומתת והפוסט קיים)") + note)
+
+    def cmd_hide(self, args) -> None:
+        self._catalog(args, True)
+
+    def cmd_unhide(self, args) -> None:
+        self._catalog(args, False)
 
     def __getattr__(self, name: str):
         # /run /categories /check /supervisor - פעולות ארוכות, ברקע

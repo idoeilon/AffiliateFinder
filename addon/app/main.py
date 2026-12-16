@@ -267,6 +267,9 @@ def configure_bot(bot, config: dict, db_path: Path) -> None:
     if bio_updater:
         # גם בלי פרסום חדש: בהפעלה ופעם ביום (הדפים המשפטיים נדרשים לפני שיש פוסטים). hash = בלי דחיפה מיותרת
         bot.interval_jobs["דף ביו"] = (24 * 60, lambda now: bio_updater())
+    catalog_check = build_catalog_check(config, db_path, publisher, bio_updater, bot._notify)
+    if catalog_check:
+        bot.daily_jobs["בדיקת הקטלוג"] = catalog_check
     weekly = build_weekly_summary(config, db_path, bot._notify, niches)
     if weekly:
         bot.daily_jobs["סיכום שבועי"] = weekly
@@ -503,7 +506,8 @@ def build_control(bot, config: dict, db_path: Path, cycle=None):
         actions["run"] = cycle
     return Control(db_path, bot._notify, bot.now_fn, actions=actions,
                    feature_states=lambda: feature_states(config),
-                   reconfigure=lambda: configure_bot(bot, config, db_path), report=report)
+                   reconfigure=lambda: configure_bot(bot, config, db_path), report=report,
+                   site_update=lambda: bot.after_publish() if bot.after_publish else None)
 
 
 def categories_text(config: dict) -> str:
@@ -725,6 +729,25 @@ def build_order_source(config: dict):
     except AliExpressError as exc:
         log.error("משיכת הזמנות כבויה: %s", exc)
         return None
+
+
+def build_catalog_check(config: dict, db_path: Path, publisher, bio_updater, notify):
+    """פעם ביום, כשאתר הקטלוג פעיל: אימות העמלה של כל מה שפורסם ובדיקה שהפוסטים קיימים.
+    מוצר שנכשל / שהפוסטים שלו נמחקו יוצא מהקטלוג, והאתר נבנה מחדש מיד. None = כבוי."""
+    from src.publish import bio_page
+    if not bio_updater or not bio_page.bio_settings(config, load_ha_options())["catalog"]["enabled"]:
+        return None
+    from src.publish.catalog_status import check_catalog, check_text
+    source = build_order_source(config)   # AliExpressSource, או None בלי מפתחות (אז רק בדיקת הפוסטים)
+
+    def job(now):
+        result = check_catalog(db_path, source, publisher, now)
+        text = check_text(result)
+        if text:
+            notify("🛍️ <b>הקטלוג</b>\n" + text)
+            bio_updater()
+        return result
+    return job
 
 
 def build_bio_updater(config: dict, db_path: Path):

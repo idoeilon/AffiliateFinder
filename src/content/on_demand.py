@@ -41,6 +41,7 @@ def fetch_product(text: str, source, session=None) -> Product:
         raise OnDemandError(f"למוצר {pid} אין עמלה בתוכנית השותפים - לא יוצרים טיוטה")
     if not product.price or not (product.image_url or product.image_urls):
         raise OnDemandError(f"למוצר {pid} חסרים מחיר או תמונות")
+    product.commission_verified = True   # productdetail.get החזיר אותו עם עמלה
     return product
 
 

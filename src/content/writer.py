@@ -218,6 +218,8 @@ class Draft:
             "positive_rate": p.positive_rate, "image_url": p.image_url,
             "image_urls": list(p.image_urls), "video_url": p.video_url,   # לרינדור מאוחר
             "affiliate_url": p.affiliate_url or p.product_url,
+            # האם העמלה אומתה מול productdetail.get - הקטלוג מציג רק מוצרים מאומתים
+            "commission_verified": bool(p.commission_verified), "commission_rate": p.commission_rate,
             "short_name": self.short_name,
             "facebook_post": self.facebook_post,
             "facebook_first_comment": self.facebook_first_comment,

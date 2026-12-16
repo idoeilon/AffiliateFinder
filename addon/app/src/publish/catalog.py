@@ -118,16 +118,24 @@ def price_changed(published: float | None, current: float | None, pct: float) ->
 
 def catalog_items(db_path: Path, cfg: dict, niches: dict | None = None) -> list[dict]:
     """המוצרים שפורסמו (החדשים קודם), עם כל מה שהאתר צריך: מדיה, קטגוריה, נישה,
-    "למה נועה בחרה", לינק לריל וסימון שינוי מחיר."""
+    "למה נועה בחרה", לינק לריל וסימון שינוי מחיר. רק מוצרים שהעמלה שלהם אומתה."""
     from src.content.writer import STORE_NAMES
     from src.publish.bio_page import published_items, product_slug
     labels = {**CATEGORY_LABELS, **(cfg.get("category_labels") or {})}
     prices = current_prices(db_path)
     pct = float(cfg.get("price_change_pct") or 0)
+    from src.publish import catalog_status
+    status, verified = catalog_status.statuses(db_path), catalog_status.verified_products(db_path)
+    limit = int(cfg.get("max_items") or CATALOG_DEFAULTS["max_items"])
     items = []
-    for item in published_items(db_path, int(cfg.get("max_items") or CATALOG_DEFAULTS["max_items"]),
-                                raw=True):
+    for item in published_items(db_path, limit * 4, raw=True):
         data, row = item.pop("_data", {}), item.pop("_row", {})
+        # רק עמלה מאומתת; לא מוסתר, לא נכשל באימות ולא פוסט שנמחק (src/publish/catalog_status.py)
+        key = (item["source"], str(item["product_id"]))
+        if not catalog_status.visible(*key, data, status.get(key), verified):
+            continue
+        if len(items) >= limit:
+            break
         store = STORE_NAMES.get(item["source"], item["source"])
         images = []
         for url in [data.get("image_url"), *(data.get("image_urls") or [])]:
