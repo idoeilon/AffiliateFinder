@@ -6,6 +6,7 @@
   ElevenLabs  GET /v1/user/subscription              - המפתח + כמה תווים נשארו
   fal         GET לסטטוס של בקשה שלא קיימת           - 401/403 = המפתח נדחה (בדיקה עקיפה)
   Claude      models.list(limit=1)                   - המפתח, בלי טוקנים
+  GitHub      GET /rate_limit (לא נספר במכסה)        - הטוקן של דף הביו + תאריך התפוגה מה-header
 טקסט שגיאה עובר מיסוך של כל ערכי המפתחות, ושגיאות רשת מדווחות רק בשם הסוג.
 """
 
@@ -16,7 +17,7 @@ import logging
 
 log = logging.getLogger(__name__)
 
-OK, FAIL, OFF = "✅", "❌", "⚪"
+OK, FAIL, OFF, WARN = "✅", "❌", "⚪", "⚠️"
 
 # הרשאות Meta לפי שימוש (לדוח "מה חסר")
 META_NEEDED = {
@@ -92,6 +93,22 @@ def check_claude(key: str, client=None) -> tuple[str, str]:
     page = client.models.list(limit=1)
     first = next(iter(getattr(page, "data", []) or []), None)
     return OK, f"המפתח תקין{' · ' + first.id if first is not None and getattr(first, 'id', '') else ''}"
+
+
+def check_github(token: str, session=None, now=None, warn_days: int = 14) -> tuple[str, str]:
+    """הטוקן של GitHub (דף הביו) ומתי הוא פג. warn_days ימים או פחות = ⚠️."""
+    if not token:
+        return OFF, "אין טוקן (bio_github_token)"
+    from datetime import datetime
+    from src.supervisor.watchdog import days_left, expiry_date, github_token_expiration
+    expiry = github_token_expiration(token, session)
+    if expiry is None:
+        return OK, "הטוקן תקין · בלי תאריך תפוגה"
+    now = now or datetime.now().astimezone()
+    left, date = days_left(expiry, now), expiry_date(expiry, now)
+    if left < 0:
+        return FAIL, f"הטוקן פג ב-{date}"
+    return (WARN if left <= warn_days else OK), f"בתוקף עד {date} (עוד {left} ימים)"
 
 
 def run_checks(checks: dict, secrets: list[str]) -> str:

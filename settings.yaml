@@ -241,6 +241,7 @@ supervisor:
   elevenlabs_min_ratio: 0.2
   token_check_hours: 6
   quota_check_hours: 6
+  github_warn_days: 14    # התראה פעם ביום כשהטוקן של GitHub (דף הביו) פג בעוד N ימים או פחות
   backup_dir: ""          # ריק = <תיקיית הפלט>/backups, ב-add-on: /share/affiliate-finder/backups
   backup_keep: 14
 

@@ -519,18 +519,25 @@ def categories_text(config: dict) -> str:
 
 def check_text(config: dict) -> str:
     """/check: כל החיבורים. הסודות רק לבדיקה ולמיסוך - לא נכנסים להודעה."""
+    from src.publish.bio_page import get_token as github_token
     from src.publish.meta import build_publisher
+    from src.publish.queue import local_now
     from src.supervisor import health
+    from src.supervisor.watchdog import settings as supervisor_settings
     creds = {**get_credentials(), **get_content_credentials()}
+    github = github_token(load_ha_options())
     import os
     meta_token = os.environ.get("META_ACCESS_TOKEN") or str(load_ha_options().get("meta_access_token") or "")
-    secrets = [str(v) for v in creds.values() if v] + [meta_token]
+    secrets = [str(v) for v in creds.values() if v] + [meta_token, github]
     checks = {
         "Meta": lambda: health.check_meta(build_publisher(bot_settings(config), ignore_switch=True)),
         "AliExpress": lambda: health.check_aliexpress(build_order_source(config)),
         "ElevenLabs": lambda: health.check_elevenlabs(creds.get("elevenlabs_api_key", "")),
         "fal": lambda: health.check_fal(creds.get("fal_key", "")),
         "Claude": lambda: health.check_claude(creds.get("anthropic_api_key", "")),
+        "GitHub (דף ביו)": lambda: health.check_github(
+            github, now=local_now(bot_settings(config)["timezone"]),
+            warn_days=int(supervisor_settings(config)["github_warn_days"])),
         "Telegram": lambda: (health.OK, "ההודעה הזאת הגיעה"),
     }
     return health.run_checks(checks, secrets)
@@ -616,9 +623,11 @@ def build_supervisor(config: dict, db_path: Path, content_enabled: bool = True):
     except MetaError as exc:
         log.info("המפקח בלי בדיקת טוקן Meta: %s", exc)
         publisher = None
-    # בלי מפתח ElevenLabs פשוט לא בודקים מכסה
+    # בלי מפתח ElevenLabs פשוט לא בודקים מכסה; בלי טוקן GitHub (דף הביו) לא בודקים תפוגה
+    from src.publish.bio_page import get_token as github_token
     supervisor = Supervisor(db_path, notify, cfg, publisher=publisher,
-                            elevenlabs_key=credentials.get("elevenlabs_api_key", ""))
+                            elevenlabs_key=credentials.get("elevenlabs_api_key", ""),
+                            github_token=github_token(load_ha_options()))
     # בלי מחולל תוכן אין טיוטות לצפות להן. start_supervisor מחליף בבדיקה דינמית
     supervisor.content_on = lambda: content_enabled
     return supervisor
