@@ -164,8 +164,10 @@ class FalAvatar:
 
     # ----- הפקה -----
 
-    def generate(self, audio: Path, out: Path) -> Path:
-        """שולח לתור של fal, מחכה לסיום ומוריד את הקליפ."""
+    def generate(self, audio: Path, out: Path, seconds: float | None = None) -> Path:
+        """שולח לתור של fal, מחכה לסיום ומוריד את הקליפ.
+
+        העלות נרשמת לפי המשך בפועל (duration בתשובה של fal); בלי - לפי seconds (אורך האודיו)."""
         payload = {**(self.cfg.get("extra_input") or {}),
                    self.cfg["image_field"]: data_uri(self.image),
                    self.cfg["audio_field"]: data_uri(audio)}
@@ -192,8 +194,8 @@ class FalAvatar:
             raise AvatarError("fal: בתשובה אין video.url")
         out.parent.mkdir(parents=True, exist_ok=True)
         self._download(url, out)
-        from src.finance.ledger import track_fal
-        track_fal("clip", 1, self.cfg["model"])
+        from src.finance.ledger import track_fal_seconds
+        track_fal_seconds(_duration(result) or seconds, self.cfg["model"])
         log.info("קליפ פתיחה נוצר ב-fal (%s)", self.cfg["model"])
         return out
 
@@ -210,9 +212,21 @@ class FalAvatar:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         audio = cut_audio(voice, seconds, workdir / "opening.mp3")
         tmp = cached.with_suffix(".part.mp4")
-        self.generate(audio, tmp)
+        self.generate(audio, tmp, seconds)
         tmp.replace(cached)
         return cached, seconds
+
+
+def _duration(result: dict) -> float | None:
+    """משך הקליפ בשניות מהתשובה של fal (duration, או video.duration). None = לא הוחזר."""
+    video = result.get("video") if isinstance(result.get("video"), dict) else {}
+    for value in (result.get("duration"), video.get("duration")):
+        try:
+            if value is not None and float(value) > 0:
+                return float(value)
+        except (TypeError, ValueError):
+            continue
+    return None
 
 
 def build_avatar(config: dict, credentials: dict, cache_dir: Path, options: dict | None = None):

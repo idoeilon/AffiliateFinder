@@ -191,22 +191,22 @@ def test_join_buttons_telegram_default_whatsapp_hidden_when_empty():
 
 # ---------- Open Graph, sitemap ופרטיות ----------
 
-SITE_URL = {**SITE, "site_url": "https://noa.github.io/shoppingtime-bio/"}
+SITE_URL = {**SITE, "site_url": "https://shoppingtimeisrael.github.io/"}
 
 
 def test_open_graph_on_every_page():
     home = catalog.build_home(two_items(), SITE_URL)
     assert '<meta property="og:title" content="Shopping time">' in home
     assert '<meta property="og:image" content="https://img/1.jpg">' in home
-    assert '<meta property="og:url" content="https://noa.github.io/shoppingtime-bio/">' in home
-    assert '<link rel="canonical" href="https://noa.github.io/shoppingtime-bio/">' in home
+    assert '<meta property="og:url" content="https://shoppingtimeisrael.github.io/">' in home
+    assert '<link rel="canonical" href="https://shoppingtimeisrael.github.io/">' in home
     assert 'name="robots"' not in home   # הקטלוג פתוח לאינדוקס
     product = catalog.build_product(an_item(), SITE_URL)
     assert '<meta property="og:title" content="מחבת &quot;פלא&quot;">' in product
     assert '<meta property="og:description" content="₪59 · מחבת שלא נדבק לה כלום.">' in product
-    assert 'og:url" content="https://noa.github.io/shoppingtime-bio/p/aliexpress-1.html"' in product
+    assert 'og:url" content="https://shoppingtimeisrael.github.io/p/aliexpress-1.html"' in product
     favorites = catalog.build_favorites(two_items(), SITE_URL)
-    assert 'og:url" content="https://noa.github.io/shoppingtime-bio/favorites.html"' in favorites
+    assert 'og:url" content="https://shoppingtimeisrael.github.io/favorites.html"' in favorites
     # בלי site_url: עדיין og:title, בלי og:url ובלי canonical
     bare = catalog.build_product(an_item(), SITE)
     assert "og:title" in bare and "og:url" not in bare and "canonical" not in bare
@@ -216,9 +216,9 @@ def test_sitemap_absolute_urls_stable_lastmod_and_no_favorites():
     xml = catalog.build_sitemap(two_items(), SITE_URL, ["privacy.html", "terms.html"])
     assert xml.startswith('<?xml version="1.0" encoding="UTF-8"?>')
     assert '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' in xml
-    assert "<url><loc>https://noa.github.io/shoppingtime-bio/</loc><lastmod>2026-12-12</lastmod></url>" in xml
-    assert "<loc>https://noa.github.io/shoppingtime-bio/p/aliexpress-2.html</loc><lastmod>2026-12-12</lastmod>" in xml
-    assert "<url><loc>https://noa.github.io/shoppingtime-bio/privacy.html</loc></url>" in xml
+    assert "<url><loc>https://shoppingtimeisrael.github.io/</loc><lastmod>2026-12-12</lastmod></url>" in xml
+    assert "<loc>https://shoppingtimeisrael.github.io/p/aliexpress-2.html</loc><lastmod>2026-12-12</lastmod>" in xml
+    assert "<url><loc>https://shoppingtimeisrael.github.io/privacy.html</loc></url>" in xml
     assert "favorites" not in xml
     assert catalog.build_sitemap(two_items(), SITE) == ""
 
@@ -229,7 +229,7 @@ def test_privacy_page_mentions_local_storage_and_no_tracking_cookies():
     he = legal_pages.build_page("privacy", "he", legal, SITE_URL)
     assert "localStorage" in he and "בלי עוגיות מעקב" in he and "לא נשלחת אלינו" in he
     assert "חיפוש וסינון" in he
-    assert 'og:url" content="https://noa.github.io/shoppingtime-bio/privacy.html"' in he
+    assert 'og:url" content="https://shoppingtimeisrael.github.io/privacy.html"' in he
     en = legal_pages.build_page("privacy", "en", legal, SITE_URL)
     assert "localStorage" in en and "no tracking cookies" in en
     # בלי הקטלוג - הנוסח הקודם, בלי OG
@@ -241,8 +241,8 @@ def test_privacy_page_mentions_local_storage_and_no_tracking_cookies():
 
 from tests.test_bio_page import TOKEN, FakeGitHub  # noqa: E402
 
-PUSH = {**bio_page.BIO_DEFAULTS, "enabled": True, "repo": "idoeilon/shoppingtime-bio", "branch": "main",
-        "site_url": "https://idoeilon.github.io/shoppingtime-bio/", "catalog": cat_cfg()}
+PUSH = {**bio_page.BIO_DEFAULTS, "enabled": True, "repo": "shoppingtimeisrael/shoppingtimeisrael.github.io", "branch": "main",
+        "site_url": "https://shoppingtimeisrael.github.io/", "catalog": cat_cfg()}
 
 
 def puts(gh):
@@ -260,7 +260,7 @@ def test_update_pushes_whole_site_then_only_changes(tmp_path):
                         "assets/catalog.js", "privacy.html", "privacy-en.html", "terms.html", "terms-en.html",
                         "sitemap.xml"]
     assert all(c["json"]["branch"] == "main" for c in gh.calls if c["method"] == "PUT")
-    assert "github.com/repos/idoeilon/shoppingtime-bio/contents/" in gh.calls[0]["url"]
+    assert "github.com/repos/shoppingtimeisrael/shoppingtimeisrael.github.io/contents/" in gh.calls[0]["url"]
     local = (tmp_path / "bio" / "p" / "aliexpress-a.html").read_text(encoding="utf-8")
     assert "למה נועה בחרה" in local and TOKEN not in local
     assert "localStorage" in (tmp_path / "bio" / "privacy.html").read_text(encoding="utf-8")
@@ -342,7 +342,7 @@ def test_logo_in_header_favicon_and_og_fallback():
     home = catalog.build_home(no_image, cfg)
     assert '<link rel="icon" type="image/png" href="assets/logo.png">' in home
     assert '<a class="logo" href="index.html"><img src="assets/logo.png"' in home
-    assert ('<meta property="og:image" content="https://noa.github.io/shoppingtime-bio/assets/logo_1080.png">'
+    assert ('<meta property="og:image" content="https://shoppingtimeisrael.github.io/assets/logo_1080.png">'
             in home)
     product = catalog.build_product(no_image[0], cfg)
     assert '<link rel="icon" type="image/png" href="../assets/logo.png">' in product

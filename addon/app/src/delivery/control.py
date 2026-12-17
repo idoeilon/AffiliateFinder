@@ -11,6 +11,9 @@
 /supervisor                 סבב של המפקח עכשיו, עם כל הממצאים
 /forget ID                  בקשת מחיקה: רשומות תגובה->לינק לפי מזהה משתמש או תגובה
 /hide ID  /unhide ID         הסתרה ידנית של מוצר מאתר הקטלוג (ודף המוצר נמחק) / החזרה
+/site                       בנייה ודחיפה של האתר עכשיו (ברקע)
+/unpublish ID               הסרת פוסט מפייסבוק, אינסטגרם, הערוץ והאתר - אחרי ✅ (טיוטה או מוצר)
+/cost סכום מטבע תיאור        רישום עלות ידנית (ILS / USD) - "ידני" בדוח הכספים
 /help
 
 כל שינוי נרשם ב-events (kind "שליטה"). פעולות ארוכות רצות ב-thread, אחת בכל פעם.
@@ -33,9 +36,10 @@ HELP = """🎛️ <b>פקודות</b>
 /mode approve|auto
 /features · /enable X · /disable X · /reset X
 /run · /report · /categories · /check · /supervisor
-/forget ID · /hide ID · /unhide ID · /help"""
+/forget ID · /hide ID · /unhide ID · /site
+/unpublish ID · /cost סכום מטבע תיאור · /help"""
 
-BACKGROUND = ("run", "categories", "check", "supervisor")
+BACKGROUND = ("run", "categories", "check", "supervisor", "site")
 
 
 class Control:
@@ -47,16 +51,26 @@ class Control:
                  feature_states: Callable[[], dict] | None = None,
                  reconfigure: Callable[[], None] | None = None,
                  report: Callable[[], str] | None = None,
-                 background: bool = True, site_update: Callable[[], object] | None = None):
+                 background: bool = True, site_update: Callable[[], object] | None = None,
+                 finance: Callable[[], dict] | None = None,
+                 services: Callable[[], tuple] | None = None,
+                 send: Callable | None = None, edit: Callable | None = None):
         self.db_path = db_path
         self.notify = notify
         self.now_fn = now_fn
-        self.actions = actions or {}
+        self.actions = dict(actions or {})
         self.feature_states = feature_states or (lambda: {})
         self.reconfigure = reconfigure or (lambda: None)
         self.report = report
         self.background = background
-        self.site_update = site_update      # בנייה ודחיפה של האתר (/hide /unhide). None = כבוי
+        self.site_update = site_update      # בנייה ודחיפה של האתר (/hide /unhide /site). None = כבוי
+        self.actions.setdefault("site", self._site_text)
+        self.finance = finance or (lambda: {})          # finance_settings (שער הדולר ל-/cost)
+        # /unpublish: () -> (MetaPublisher או None, שולח לערוץ או None); send(text, buttons) -> message_id;
+        # edit(message_id, text, buttons)
+        self.services = services or (lambda: (None, None))
+        self.send = send
+        self.edit = edit
         self._busy = threading.Lock()
         self._running = ""
 
@@ -146,15 +160,14 @@ class Control:
             return
         set_hidden(self.db_path, pid, hidden, self.now_fn())
         record_event(self.db_path, "שליטה", f"/{'hide' if hidden else 'unhide'} {pid}", at=self.now_fn(), level="info")
-        note = ""
+        note = "\n(האתר כבוי - יחול כשיופעל)"
         if self.site_update:
             try:
-                self.site_update()
+                if self.site_update() in ("pushed", "unchanged"):
+                    note = ""
             except Exception as exc:
                 log.error("עדכון האתר אחרי /hide נכשל: %s", type(exc).__name__)
-                note = "\n⚠️ עדכון האתר נכשל - יתעדכן בסבב הבא"
-        else:
-            note = "\n(האתר כבוי - יחול כשיופעל)"
+                note = "\n⚠️ עדכון האתר נכשל - יתעדכן בסבב הבא (או /site)"
         self.notify((f"🙈 {pid} הוסתר מהקטלוג ודף המוצר נמחק" if hidden
                      else f"👀 {pid} חזר לקטלוג (אם העמלה מאומתת והפוסט קיים)") + note)
 
@@ -163,6 +176,112 @@ class Control:
 
     def cmd_unhide(self, args) -> None:
         self._catalog(args, False)
+
+    # ---------- /site ----------
+
+    def _site_text(self) -> str:
+        if not self.site_update:
+            return "🌐 האתר כבוי (bio_enabled / bio_repo / bio_github_token)"
+        result = self.site_update()
+        if result == "pushed":
+            return "🌐 האתר עודכן ונדחף ל-GitHub (GitHub Pages מתעדכן תוך דקה-שתיים)"
+        if result == "unchanged":
+            return "🌐 האתר כבר מעודכן - אין שינויים לדחוף"
+        return f"🌐 האתר: {html.escape(str(result or 'כבוי'))}"
+
+    # ---------- /cost ----------
+
+    def cmd_cost(self, args) -> None:
+        from src.finance.ledger import parse_currency, record_manual
+        usage = "שימוש: /cost &lt;סכום&gt; &lt;מטבע&gt; &lt;תיאור&gt;\nלמשל: /cost 20 USD דומיין לשנה"
+        try:
+            amount = float(args[0].replace(",", "")) if args else 0.0
+        except ValueError:
+            amount = 0.0
+        currency = parse_currency(args[1]) if len(args) > 1 else None
+        description = " ".join(args[2:]).strip()
+        if amount <= 0 or not currency or not description:
+            self.notify(usage + ("\nמטבע: ILS או USD" if len(args) > 1 and not currency else ""))
+            return
+        rate = float((self.finance() or {}).get("usd_to_ils") or 3.3)
+        usd = record_manual(self.db_path, amount, currency, description, rate, self.now_fn())
+        from src.core.events import record_event
+        record_event(self.db_path, "שליטה", f"/cost {amount:g} {currency}", at=self.now_fn(), level="info")
+        shown = f"₪{amount:,.2f}" if currency == "ILS" else f"${amount:,.2f} (₪{usd * rate:,.2f})"
+        self.notify(f"🧾 נרשמה עלות ידנית: {shown} · {html.escape(description)}\nבדוח הכספים תחת \"ידני\"")
+
+    # ---------- /unpublish ----------
+
+    def cmd_unpublish(self, args) -> None:
+        from src.publish import unpublish
+        ident = (args[0].strip() if args else "")
+        kind, rows = unpublish.find(self.db_path, ident)
+        if not rows:
+            self.notify("שימוש: /unpublish &lt;מזהה טיוטה או product_id&gt;" if not ident.isdigit()
+                        else f"לא נמצאה טיוטה או מוצר שפורסם עם המזהה {html.escape(ident)}")
+            return
+        action = "unpd" if kind == "draft" else "unpp"
+        buttons = [[("✅ למחוק מכל מקום", f"{action}:{rows[0]['id']}"), ("❌ ביטול", f"unpx:{rows[0]['id']}")]]
+        text = unpublish.confirm_text(self.db_path, kind, rows)
+        if self.send:
+            self.send(text, buttons)
+        else:
+            self.notify(text)
+
+    def handle_button(self, action: str, draft_id: int, message_id: int | None = None) -> str:
+        """כפתורי /unpublish: unpd (טיוטה) / unpp (כל המוצר של הטיוטה) / unpx (ביטול)."""
+        from src.publish import queue, unpublish
+        row = queue.get_draft(self.db_path, draft_id)
+        if not row:
+            return "הטיוטה לא נמצאה"
+        if action == "unpx":
+            self._edit(message_id, f"↩️ ההסרה בוטלה (#{draft_id}) - לא נמחק כלום")
+            return "בוטל"
+        if action not in ("unpd", "unpp"):
+            return "פעולה לא מוכרת"
+        rows = [row] if action == "unpd" else unpublish.find(self.db_path, str(row["product_id"]))[1] or [row]
+        if all(unpublish.get_state(self.db_path, unpublish.STATE_DONE.format(id=r["id"])) for r in rows):
+            return "כבר הוסר"
+        if not self._busy.acquire(blocking=False):
+            return f"⏳ כבר רץ: /{self._running}. לנסות שוב כשיסתיים"
+        self._running = "unpublish"
+        self._edit(message_id, f"🗑️ מוחק את #{draft_id}...")
+
+        def work():
+            try:
+                publisher, channel_sender = self.services()
+                lines = unpublish.execute(self.db_path, rows, publisher, channel_sender, self.now_fn())
+                note = ""
+                if self.site_update:
+                    try:
+                        self.site_update()
+                    except Exception as exc:
+                        log.error("עדכון האתר אחרי /unpublish נכשל: %s", type(exc).__name__)
+                        note = "\n⚠️ עדכון האתר נכשל - יתעדכן בסבב הבא (או /site)"
+                text = "🗑️ <b>הוסר</b>\n" + "\n".join(lines) + note
+                if not self._edit(message_id, text):
+                    self.notify(text)
+            except Exception as exc:
+                log.exception("/unpublish נכשל")
+                self.notify(f"❌ /unpublish נכשל: {type(exc).__name__}")
+            finally:
+                self._running = ""
+                self._busy.release()
+        if self.background:
+            threading.Thread(target=work, name="telegram-unpublish", daemon=True).start()
+        else:
+            work()
+        return "🗑️ מוחק..."
+
+    def _edit(self, message_id: int | None, text: str) -> bool:
+        if not (self.edit and message_id):
+            return False
+        try:
+            self.edit(message_id, text, None)
+            return True
+        except Exception:
+            log.exception("עדכון הודעת /unpublish נכשל")
+            return False
 
     def __getattr__(self, name: str):
         # /run /categories /check /supervisor - פעולות ארוכות, ברקע

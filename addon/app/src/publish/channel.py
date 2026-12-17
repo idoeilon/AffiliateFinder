@@ -26,6 +26,7 @@ IG_CHANNEL_NOTE = "📢 ערוץ טלגרם – הלינק בביו"
 SHORT_LIMIT = 500        # הכיתוב הקצר בערוץ / בוואטסאפ
 CAPTION_LIMIT = 1024     # מגבלת כיתוב לסרטון בטלגרם
 STATE_POSTED = "channel_post:{id}"
+STATE_MESSAGE = "channel_message:{id}"   # מזהה ההודעה בערוץ (נשמר מ-0.19.0)
 STATE_WHATSAPP = "whatsapp_copy:{id}"
 
 
@@ -124,10 +125,12 @@ def share_after_publish(row: dict, data: dict, cfg: dict, db_path, notify, chann
             try:
                 from pathlib import Path
                 if video and Path(video).exists():
-                    channel_sender.send_video(video, channel_text(data))
+                    message_id = channel_sender.send_video(video, channel_text(data))
                 else:
-                    channel_sender.send_text(html.escape(channel_text(data)))
+                    message_id = channel_sender.send_text(html.escape(channel_text(data)))
                 set_state(db_path, key, (now.isoformat() if now else "1"))
+                if message_id:   # ל-/unpublish (מחיקה מהערוץ)
+                    set_state(db_path, STATE_MESSAGE.format(id=row["id"]), str(message_id))
                 log.info("טיוטה %d נשלחה לערוץ הטלגרם %s", row["id"], cfg["id"])
                 done.append("channel")
             except Exception as exc:

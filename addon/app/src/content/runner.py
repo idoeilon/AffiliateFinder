@@ -263,6 +263,29 @@ def video_bonus(products: list[Product], cfg: dict, db_path: Path, output_dir: P
     return bonus
 
 
+def media_penalty(products: list[Product], cfg: dict, db_path: Path, exclude: set,
+                  video_bonus_map: dict) -> tuple[dict, set]:
+    """מכפילי ציון ומוצרים שנפסלו לפי התמונות השמישות (src/content/image_check.py).
+
+    וידאו שמיש = מה שקיבל בונוס וידאו. כשבדיקת הווידאו כבויה (או בלי בונוס) לא יודעים -
+    מוצר עם סרטון נחשב כבעל וידאו ולא נבדק."""
+    from src.content import image_check, image_prep, video_check
+    icfg = image_check.check_settings(cfg)
+    if not icfg["enabled"]:
+        return {}, set()
+    vcfg = {**video_check.CHECK_DEFAULTS, **(cfg.get("video_check") or {})}
+    if vcfg["enabled"] and float(vcfg["bonus"]) != 1.0:
+        has_video = set(video_bonus_map)
+    else:
+        has_video = {(p.source, p.id) for p in products if p.video_url}
+    ocr = image_prep.make_ocr_boxes(vcfg.get("ocr_langs", "eng+chi_sim"), vcfg.get("ocr_engine", "auto"))
+    try:
+        return image_check.image_quality(products, cfg, db_path, exclude, has_video, ocr)
+    except Exception:   # בדיקה שנכשלה לא עוצרת את התוכן - בוחרים כמו קודם
+        log.exception("בדיקת התמונות נכשלה")
+        return {}, set()
+
+
 def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetime, avatar=None,
                   rcfg: dict | None = None, db_path: Path | None = None, alert=None,
                   client=None) -> None:
@@ -582,6 +605,12 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
             selection["weights"] = combine_weights(selection.get("weights") or {}, season.weights)
         if cfg["video_enabled"]:  # ×1.3 למוצר עם וידאו שמיש ("וידאו קודם")
             bonus = video_bonus(products, cfg, db_path, output_dir, exclude)
+            # בלי וידאו שמיש: פחות מ-3 תמונות שמישות ×0.6, תמונה שמישה אחת = לא נכנס (image_check)
+            penalty, dropped = media_penalty(products, cfg, db_path, exclude, bonus)
+            if dropped:
+                products = [p for p in products if (p.source, p.id) not in dropped]
+            for key, factor in penalty.items():
+                bonus[key] = bonus.get(key, 1.0) * factor
             if bonus:
                 selection["bonus"] = bonus
         chosen = select_for_content(products, int(cfg["posts_per_day"]), exclude,

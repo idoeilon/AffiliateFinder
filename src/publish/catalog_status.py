@@ -137,13 +137,13 @@ def _published_ids(db_path: Path) -> dict[str, str]:
 
 
 def set_hidden(db_path: Path, product_id: str, hidden: bool, now: datetime | None = None,
-               source: str = "") -> str:
+               source: str = "", reason: str = "הוסתר מטלגרם") -> str:
     """מסתיר / מחזיר מוצר בקטלוג. מחזיר את ה-source (גם למוצר שעוד לא פורסם - aliexpress)."""
     product_id = str(product_id).strip()
     source = source or _published_ids(db_path).get(product_id, "aliexpress")
     migrate(db_path, now)
     _set(db_path, source, product_id, now, hidden=1 if hidden else 0,
-         reason="הוסתר מטלגרם" if hidden else None)
+         reason=reason if hidden else None)
     return source
 
 

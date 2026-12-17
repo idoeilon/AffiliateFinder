@@ -260,6 +260,9 @@ class ApprovalBot:
         elif action.startswith("eng"):
             reply = (self.engagement.handle(action, int(raw_id), self.now_fn()) if self.engagement
                      else "סוכן המעורבות כבוי")
+        elif action.startswith("unp"):   # /unpublish: ✅ / ❌ (src/delivery/control.py)
+            reply = (self.control.handle_button(action, int(raw_id), (cq.get("message") or {}).get("message_id"))
+                     if self.control else "השליטה מטלגרם כבויה")
         else:
             reply = self.handle_action(action, int(raw_id))
         self.sender.answer_callback(cq["id"], reply)

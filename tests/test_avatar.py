@@ -172,6 +172,25 @@ def test_generate_submits_polls_downloads_and_records_cost(tmp_path, noa_image):
             "fal", "clips", "fal-ai/test-model")
 
 
+@pytest.mark.parametrize("result, seconds, expected", [
+    ({"video": {"url": "https://fal.media/clip.mp4"}, "duration": 3.04}, 2.9, 3.04),   # המשך מ-fal
+    ({"video": {"url": "https://fal.media/clip.mp4", "duration": "2.5"}}, None, 2.5),
+    ({"video": {"url": "https://fal.media/clip.mp4"}}, 2.9, 2.9),                      # אורך האודיו
+])
+def test_generate_records_fal_cost_by_actual_seconds(tmp_path, noa_image, result, seconds, expected):
+    audio = tmp_path / "a.mp3"
+    audio.write_bytes(b"ID3audio")
+    db = tmp_path / "db.sqlite"
+    ledger.set_ledger(ledger.CostLedger(db))
+    try:
+        make_avatar(tmp_path, noa_image, FakeFal(result=result)).generate(audio, tmp_path / "c.mp4", seconds)
+    finally:
+        ledger.set_ledger(None)
+    with __import__("sqlite3").connect(db) as conn:
+        units, unit, usd = conn.execute("SELECT units, unit, amount_usd FROM costs").fetchone()
+    assert (units, unit) == (expected, "seconds") and usd == pytest.approx(expected * 0.0562)
+
+
 @pytest.mark.parametrize("fal, message", [
     (FakeFal(submit_status=401), "HTTP 401"),
     (FakeFal(statuses=("IN_QUEUE", "FAILED")), "סטטוס לא צפוי"),
