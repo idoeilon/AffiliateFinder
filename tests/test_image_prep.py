@@ -95,6 +95,35 @@ def test_all_text_images_fall_back_to_best_crop(tmp_path):
     assert len(infos) == 1 and infos[0].clean_box
 
 
+def test_small_text_under_8_percent_gets_product_crop_not_rejected(tmp_path):
+    """מידות / חיצים מפוזרים בכל התמונה (פחות מ-8%, בלי כותרת): אין אזור נקי של 22%, אבל
+    יש crop קטן יותר בלי טקסט שמשאיר את המוצר."""
+    path = plain_product(tmp_path / "d.jpg")
+    labels = [(x, y, x + 70, y + 40) for x in (60, 330, 600) for y in (60, 700)] + \
+             [(60, 380, 130, 420), (600, 380, 670, 420)]           # 8 תוויות של 2800 פיקסל = 3.5%
+    info = ip.analyze("image_1", path, tmp_path, lambda p: labels)
+    assert info.big_text and info.usable and 0.03 < info.text_area < 0.08
+    assert all(not ip.intersects(info.clean_box, b) for b in labels)
+    assert ip.overlap(info.clean_box, (250, 200, 550, 650)) > 0
+
+
+def test_infographic_with_headline_stays_rejected(tmp_path):
+    path = plain_product(tmp_path / "i.jpg")
+    boxes = [(40, 40, 760, 100)] + [(x, y, x + 40, y + 20) for x in (100, 400, 700)
+                                    for y in (250, 450, 650)]     # כותרת + 9 תוויות קטנות בכל התמונה
+    info = ip.analyze("image_1", path, tmp_path, lambda p: boxes)
+    assert info.text_area < 0.08 and not ip.small_text(info.size, info.text_boxes)   # כותרת של 6.75%
+    assert not info.usable
+
+
+def test_filter_boxes_drops_tiny_and_giant_false_text():
+    boxes = [(0, 0, 100, 10),       # 1% מגובה 1000 - כתב זעיר
+             (0, 0, 200, 40),       # 4% - טקסט אמיתי
+             (0, 0, 600, 330)]      # 33% - חפץ שזוהה כאותיות (קווי מתקן)
+    assert ip.filter_boxes((1000, 1000), boxes) == [(0, 0, 200, 40)]
+    assert ip.OCR_MIN_CONF == 80
+
+
 def test_ocr_failure_is_not_fatal(tmp_path):
     def broken(path):
         raise RuntimeError("tesseract boom")

@@ -504,10 +504,15 @@ def build_control(bot, config: dict, db_path: Path, cycle=None):
                "supervisor": lambda: supervisor_text(config, db_path)}
     if cycle:
         actions["run"] = cycle
+    from src.finance.summary import finance_settings
+    # site_update: גם /site - None כשהאתר כבוי (ההודעה אומרת למה)
     return Control(db_path, bot._notify, bot.now_fn, actions=actions,
                    feature_states=lambda: feature_states(config),
                    reconfigure=lambda: configure_bot(bot, config, db_path), report=report,
-                   site_update=lambda: bot.after_publish() if bot.after_publish else None)
+                   site_update=lambda: bot.after_publish() if bot.after_publish else "כבוי (bio_enabled / bio_repo)",
+                   finance=lambda: bot.report_context.get("finance") or finance_settings(config),
+                   services=lambda: (bot.publisher, bot.channel_sender),
+                   send=bot.sender.send_text, edit=bot.sender.edit_text)
 
 
 def categories_text(config: dict) -> str:

@@ -61,6 +61,15 @@ content:
     require_ocr: true
     check_top: 10             # בבחירה: כמה מועמדים עם וידאו לבדוק
     bonus: 1.3                # מכפיל ציון למוצר עם וידאו שמיש
+  # איכות לפי התמונות (src/content/image_check.py), למוצר בלי וידאו שמיש: פחות מ-3 תמונות שמישות
+  # = ציון ×0.6; תמונה שמישה אחת בלבד = לא נכנס לטיוטות. שמישה = בלי טקסט גדול, או עם crop נקי
+  # (טקסט קטן מ-8% - מידות, חיצים - לא פוסל). נבדקים check_top המועמדים, התוצאה נשמרת ב-DB.
+  image_check:
+    enabled: true
+    check_top: 12
+    min_images: 3
+    penalty: 0.6
+    min_usable: 2
   # תבנית התמונות (למוצרים בלי וידאו שמיש, src/content/image_template.py): ריל בקצב של יוצרת תוכן -
   # shot כל 1-1.5 שניות בהפסקות של הקריינות, parallax / 2.5D כשאפשר להפריד את המוצר מהרקע
   # (אחרת zoom/pan לכיוון המוצר), תקריבים, "בעיה ← פתרון", מעברי whip / zoom-punch וכרטיס מחיר.
@@ -314,11 +323,16 @@ finance:
   # תקציב שיווק ממומן בשקלים לחודש. 0 = אין הוצאות. כל הוצאה דורשת ✅ בטלגרם.
   # כרגע מודל בלבד: אישור לא מוציא כסף בפועל.
   marketing_budget_monthly_ils: 0
+  # עלויות קבועות חודשיות (מנויים, דומיין...) - בדוח כ"קבוע", יחסית לימים: היום = 1/ימי החודש.
+  # currency: ILS או USD. עלות חד-פעמית: /cost <סכום> <מטבע> <תיאור> בטלגרם ("ידני" בדוח).
+  # דוגמה: - {name: ElevenLabs Starter, amount: 5, currency: USD}
+  fixed_costs: []
   prices:
     claude:                       # דולר למיליון טוקנים
       claude-opus-5-5: {input: 4.0, output: 20.0, cache_read: 0.20, cache_write: 5.0}
     elevenlabs_per_1k_chars: 0.083 # Starter: $5 ל-30K קרדיטים, turbo = 0.5 קרדיט לתו. לעדכן לפי התוכנית
-    fal_per_clip: 0.20            # talking-head 3 שניות - לעדכן לפי המודל ב-fal
+    fal_per_second: 0.0562        # Kling AI Avatar v2 Standard - נרשם לפי משך הקליפ בפועל
+    fal_per_clip: 0.20            # גיבוי, כשהתשובה של fal בלי משך
     fal_per_image: 0.03
 
 bio:
@@ -336,7 +350,7 @@ bio:
   # שיפורים (כבוי כברירת מחדל, bio_extras_enabled ב-add-on): סינון לפי נישה (CSS בלבד, בלי JavaScript),
   # תגי Open Graph לשיתוף, ודף סטטי לכל מוצר ב-p/ (לשיתוף בוואטסאפ). בלי מעקב ובלי cookies.
   extras: false
-  site_url: ""             # https://<user>.github.io/<repo>/ - ל-og:url ולכפתור השיתוף. bio_site_url דורס
+  site_url: "https://shoppingtimeisrael.github.io/"   # האתר החי (repo: shoppingtimeisrael/shoppingtimeisrael.github.io) - ל-og:url, sitemap ולשיתוף. bio_site_url דורס
   niche_labels: {kitchen: "🍳 מטבח", home: "🏠 בית"}
   # כפתור "הצטרפו לערוץ" (placeholder לערוץ טלגרם / וואטסאפ עתידי). ריק = מוסתר. bio_join_url דורס
   join_url: ""

@@ -31,9 +31,18 @@ PLAIN_SHARE = 0.85     # חלק מפיקסלי השוליים שקרובים ל�
 BG_DISTANCE = 34       # מרחק צבע מהרקע (מקסימום על הערוצים) = "מוצר"
 BIG_TEXT_HEIGHT = 0.055   # מילה בגובה כזה מגובה התמונה = טקסט גדול
 BIG_TEXT_AREA = 0.03      # או טקסט שמכסה חלק כזה מהתמונה
-MIN_CLEAN_AREA = 0.22     # אזור נקי קטן מזה = התמונה לא שמישה
+MIN_CLEAN_AREA = 0.22     # אזור נקי קטן מזה = התמונה לא שמישה (כשהטקסט תופס 8% ומעלה)
 TEXT_MARGIN = 0.07        # מרווח סביב כל מילה (מהצלע הקצרה) - גם הבאנר שמאחורי הטקסט
 CROP_ASPECTS = (9 / 16, 4 / 5, 1.0)      # רוחב/גובה של אזור נקי
+# טקסט קטן (מידות, חיצים): פחות מ-8% מהתמונה לא פוסל אותה - רק crop שמשאיר את המוצר
+SMALL_TEXT_SHARE = 0.08
+SMALL_TEXT_BOX = 0.015       # ובלי כותרת: אף תיבה לא מעל 1.5% מהתמונה (כותרת / באנר = אינפוגרפיקה)
+SMALL_TEXT_MIN_AREA = 0.08   # ה-crop במקרה הזה יכול להיות קטן יותר מ-MIN_CLEAN_AREA
+# נגד זיהוי שגוי של טקסט על חפצים (קווי מתקן, דוגמה על בד): ביטחון מינימלי, ותיבה בגובה
+# סביר. תיבה נמוכה מאוד = כתב זעיר שלא קריא בריל; גבוהה מאוד = כמעט תמיד חפץ שזוהה כאותיות
+OCR_MIN_CONF = 80
+MIN_BOX_HEIGHT = 0.015       # חלק מגובה התמונה
+MAX_BOX_HEIGHT = 0.25
 
 
 @dataclass
@@ -48,6 +57,7 @@ class ImageInfo:
     text_boxes: list[Box] = field(default_factory=list)
     big_text: bool = False
     clean_box: Box | None = None          # האזור שמותר להציג (כל התמונה כשאין טקסט גדול)
+    text_area: float = 0.0                # חלק התמונה שהטקסט מכסה
     score: float = 0.0
 
     @property
@@ -82,7 +92,7 @@ def parse_boxes(tsv: str, min_conf: int = 60) -> list[Box]:
 OCR_SIDE = 1600       # התמונה מוגדלת לפני ה-OCR (טקסט באנר בתמונות של 800 פיקסלים)
 
 
-def tesseract_boxes(langs: str = "eng+chi_sim", min_conf: int = 60) -> OcrBoxes | None:
+def tesseract_boxes(langs: str = "eng+chi_sim", min_conf: int = OCR_MIN_CONF) -> OcrBoxes | None:
     """פונקציה שמחזירה מלבני טקסט בתמונה, או None כש-tesseract לא מותקן (אז אין סינון טקסט).
 
     לפני ה-OCR: גווני אפור, מתיחת ניגודיות והגדלה; ופילוח עמוד אוטומטי (psm 3). psm 11 ("טקסט
@@ -117,7 +127,7 @@ def tesseract_boxes(langs: str = "eng+chi_sim", min_conf: int = 60) -> OcrBoxes 
     return ocr
 
 
-def rapidocr_boxes(min_conf: int = 60) -> OcrBoxes | None:
+def rapidocr_boxes(min_conf: int = OCR_MIN_CONF) -> OcrBoxes | None:
     """כמו tesseract_boxes, עם rapidocr-onnxruntime (pip בלבד, סינית + אנגלית). None אם לא מותקן.
     rapidocr מחזיר מרובע לכל שורת טקסט - הופכים למלבן חוסם."""
     try:
@@ -141,7 +151,8 @@ def rapidocr_boxes(min_conf: int = 60) -> OcrBoxes | None:
     return ocr
 
 
-def make_ocr_boxes(langs: str = "eng+chi_sim", engine: str = "auto", min_conf: int = 60) -> OcrBoxes | None:
+def make_ocr_boxes(langs: str = "eng+chi_sim", engine: str = "auto",
+                   min_conf: int = OCR_MIN_CONF) -> OcrBoxes | None:
     """פונקציית ה-OCR לתבנית התמונות, כמו בבדיקת הווידאו: auto = rapidocr אם מותקן, אחרת tesseract."""
     ocr = rapidocr_boxes(min_conf) if engine in ("auto", "rapidocr") else None
     if ocr is None and engine in ("auto", "tesseract"):
@@ -314,6 +325,30 @@ def clean_region(size: tuple[int, int], text_boxes: list[Box], product: Box,
     return best
 
 
+def filter_boxes(size: tuple[int, int], boxes: list[Box], min_height: float = MIN_BOX_HEIGHT,
+                 max_height: float = MAX_BOX_HEIGHT) -> list[Box]:
+    """רק תיבות טקסט בגובה סביר (חלק מגובה התמונה) - נגד זיהוי שגוי על חפצים."""
+    h = size[1] or 1
+    return [b for b in boxes if min_height <= (b[3] - b[1]) / h <= max_height]
+
+
+def small_text(size: tuple[int, int], boxes: list[Box]) -> bool:
+    """טקסט קטן (מידות, חיצים): פחות מ-SMALL_TEXT_SHARE מהתמונה, ובלי כותרת (תיבה גדולה)."""
+    w, h = size
+    areas = [(b[2] - b[0]) * (b[3] - b[1]) / float(w * h) for b in boxes]
+    return sum(areas) < SMALL_TEXT_SHARE and max(areas, default=0.0) < SMALL_TEXT_BOX
+
+
+def product_crop(size: tuple[int, int], text_boxes: list[Box], product: Box) -> Box | None:
+    """לתמונה עם טקסט קטן: crop בלי טקסט, קטן יותר מהרגיל (עד SMALL_TEXT_MIN_AREA), שמכסה לפחות
+    חצי ממלבן המוצר. None = אין crop כזה (התמונה לא שמישה)."""
+    found = clean_region(size, text_boxes, product, min_area=SMALL_TEXT_MIN_AREA)
+    product_area = max(1, (product[2] - product[0]) * (product[3] - product[1]))
+    if found and overlap(found, product) >= 0.5 * min(product_area, (found[2] - found[0]) * (found[3] - found[1])):
+        return found
+    return None
+
+
 def text_stats(size: tuple[int, int], boxes: list[Box]) -> tuple[bool, float]:
     """(האם יש טקסט גדול, חלק השטח שהטקסט מכסה)."""
     w, h = size
@@ -339,11 +374,15 @@ def analyze(key: str, path: Path, workdir: Path, ocr: OcrBoxes | None = None) ->
         info.bbox = edge_bbox(img)
     if ocr:
         try:
-            info.text_boxes = list(ocr(path))
+            info.text_boxes = filter_boxes(img.size, list(ocr(path)))
         except Exception as exc:   # OCR שנכשל לא עוצר את הריל - מתייחסים לתמונה כנקייה
             log.warning("OCR נכשל ל-%s: %s", path.name, str(exc)[:200])
     info.big_text, area = text_stats(img.size, info.text_boxes)
+    info.text_area = round(area, 4)
     info.clean_box = clean_region(img.size, info.text_boxes, info.bbox) if info.big_text else (0, 0, *img.size)
+    if info.big_text and info.clean_box is None and small_text(img.size, info.text_boxes):
+        # טקסט קטן (מידות, חיצים): לא פוסלים - crop בלי הטקסט שמשאיר את המוצר
+        info.clean_box = product_crop(img.size, info.text_boxes, info.bbox)
     if info.big_text and info.clean_box:
         # המוצר מוצג רק בתוך האזור הנקי
         cb = info.clean_box

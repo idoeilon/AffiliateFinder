@@ -163,17 +163,56 @@ def test_report_shows_income_cost_profit_today_and_month(tmp_path):
     assert "💰 <b>כספים</b>" in text
     assert "• היום: הכנסה ₪10.00 (1 הזמנות) · עלות ₪2.00 · רווח ₪8.00" in text
     assert "• מתחילת החודש: הכנסה ₪14.00 (2 הזמנות) · עלות ₪3.00 · רווח ₪11.00" in text
-    assert "עלויות: Claude ₪2.00, ElevenLabs ₪1.00" in text
+    assert "עלויות: שימוש ₪3.00 (Claude ₪2.00, ElevenLabs ₪1.00) · קבוע ₪0.00 · ידני ₪0.00" in text
     assert "שיווק ממומן: אושרו ₪0 מתוך ₪100" in text
 
 
-def test_report_without_finance_context_and_negative_profit(tmp_path):
+def test_report_without_finance_context_and_loss_without_income(tmp_path):
     db = tmp_path / "db.sqlite"
     assert "כספים" not in report.build_report(db, at(12, 21))
     ledger.CostLedger(db, now_fn=lambda: at(12, 9)).record("claude", 1, "tokens", 1.0)
     lines = finance_lines(db, at(12, 21), finance_settings({}))
-    assert any("רווח -₪3.30" in line for line in lines)
+    assert any("📉 הפסד ₪3.30 (אין עדיין הכנסות)" in line for line in lines)
+    assert not any("רווח -" in line for line in lines)
     assert lines[-1] == "• שיווק ממומן: תקציב 0 (כבוי)"
+
+
+def test_fixed_manual_and_usage_split(tmp_path):
+    db = tmp_path / "db.sqlite"
+    cfg = finance_settings({"finance": {"usd_to_ils": 3.3, "fixed_costs": [
+        {"name": "Claude Max", "amount": 31, "currency": "USD"},     # $1 ליום בדצמבר
+        {"name": "דומיין", "amount": 0, "currency": "ILS"},           # 0 = לא נספר
+        {"name": "שבור", "amount": "x", "currency": "ILS"},
+        {"name": "מטבע לא מוכר", "amount": 5, "currency": "EUR"}]}})
+    assert [f["name"] for f in cfg["fixed_costs"]] == ["Claude Max"]
+    ledger.CostLedger(db, now_fn=lambda: at(12, 9)).record("fal", 3.0, "seconds", 0.1686, "kling")
+    usd = ledger.record_manual(db, 33, "ILS", "מיקרופון", 3.3, at(12, 10))
+    assert usd == pytest.approx(10.0)
+    lines = finance_lines(db, at(12, 21), cfg)
+    today = next(line for line in lines if line.startswith("• היום"))
+    # שימוש 0.1686$ + קבוע 1$ + ידני 10$ = 11.1686$ × 3.3
+    assert "עלות ₪36.86" in today and "📉 הפסד ₪36.86 (אין עדיין הכנסות)" in today
+    month = next(line for line in lines if line.startswith("• מתחילת החודש"))
+    assert "עלות ₪73.16" in month          # 0.56 + 12 ימים של קבוע (12$ × 3.3 = 39.60) + 33
+    split = next(line for line in lines if "עלויות:" in line)
+    assert "שימוש ₪0.56 (fal ₪0.56) · קבוע ₪39.60 · ידני ₪33.00" in split
+
+
+def test_currency_parsing_and_fal_seconds(tmp_path):
+    assert ledger.parse_currency("₪") == "ILS" and ledger.parse_currency('ש"ח') == "ILS"
+    assert ledger.parse_currency("usd") == "USD" and ledger.parse_currency("$") == "USD"
+    assert ledger.parse_currency("eur") is None
+    db = tmp_path / "db.sqlite"
+    book = ledger.CostLedger(db, now_fn=lambda: at(12, 9))
+    ledger.set_ledger(book)
+    try:
+        ledger.track_fal_seconds(2.5, "kling")
+        ledger.track_fal_seconds(None, "kling")      # בלי משך: לפי קליפ
+    finally:
+        ledger.set_ledger(None)
+    import sqlite3
+    rows = sqlite3.connect(db).execute("SELECT units, unit, amount_usd FROM costs ORDER BY rowid").fetchall()
+    assert rows == [(2.5, "seconds", pytest.approx(0.1405)), (1.0, "clips", pytest.approx(0.20))]
 
 
 # ---------- תקציב שיווק ממומן ----------

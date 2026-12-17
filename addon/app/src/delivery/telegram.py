@@ -132,12 +132,17 @@ class TelegramSender:
             label = title if len(parts) == 1 else f"{title} ({i}/{len(parts)})"
             self.send_text(f"<b>{html.escape(label)}</b>\n<pre>{html.escape(part)}</pre>")
 
-    def send_video(self, path: str | Path, caption: str) -> None:
-        """מעלה סרטון (עד 50MB לבוט). הכיתוב כטקסט רגיל, בלי HTML."""
+    def send_video(self, path: str | Path, caption: str) -> int | None:
+        """מעלה סרטון (עד 50MB לבוט). הכיתוב כטקסט רגיל, בלי HTML. מחזיר את מזהה ההודעה."""
         with open(path, "rb") as f:
-            self._call("sendVideo", {"chat_id": self.chat_id, "caption": caption[:CAPTION_LIMIT],
-                                     "supports_streaming": "true", "width": "1080", "height": "1920"},
-                       files={"video": (Path(path).name, f, "video/mp4")})
+            data = self._call("sendVideo", {"chat_id": self.chat_id, "caption": caption[:CAPTION_LIMIT],
+                                            "supports_streaming": "true", "width": "1080", "height": "1920"},
+                              files={"video": (Path(path).name, f, "video/mp4")})
+        return (data.get("result") or {}).get("message_id")
+
+    def delete_message(self, message_id: int) -> None:
+        """מוחק הודעה (בערוץ: הבוט צריך להיות מנהל עם הרשאת מחיקה). כשל -> TelegramError."""
+        self._call("deleteMessage", {"chat_id": self.chat_id, "message_id": int(message_id)})
 
     def send_draft(self, draft: Draft, index: int, total: int) -> None:
         p = draft.product

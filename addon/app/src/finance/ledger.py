@@ -2,7 +2,8 @@
 
 - Claude: טוקנים לפי response.usage בכל קריאה (קלט, פלט, קריאה/כתיבה ל-cache)
 - ElevenLabs: מספר התווים שנשלחו לקריינות
-- fal: קליפים / תמונות שנוצרו
+- fal: שניות הווידאו שנוצרו בפועל (duration מהתשובה) × fal_per_second; תמונות לפי יחידה
+- ידני: /cost בטלגרם (service "manual", הסכום במטבע המקורי ב-units, המטבע ב-unit)
 
 הרישום נעשה דרך "יומן פעיל" ברמת המודול (set_ledger), כדי שהקוד שקורא ל-API
 לא יצטרך לקבל את ה-DB כפרמטר. בלי יומן פעיל (בדיקות, dry-run) - לא נרשם כלום.
@@ -40,9 +41,13 @@ PRICE_DEFAULTS = {
         "claude-haiku-5-5": {"input": 0.10, "output": 0.50, "cache_read": 0.01, "cache_write": 0.125},
     },
     "elevenlabs_per_1k_chars": 0.083,   # Starter ($5 ל-30,000 קרדיטים) × 0.5 קרדיט לתו ב-turbo
-    "fal_per_clip": 0.20,       # talking-head של 3 שניות
+    "fal_per_clip": 0.20,       # רק כשהתשובה לא מחזירה משך (גיבוי)
+    "fal_per_second": 0.0562,   # Kling AI Avatar v2 Standard ב-fal (מחירון fal, דצמבר 2026)
     "fal_per_image": 0.03,
 }
+MANUAL = "manual"
+CURRENCIES = {"ILS": ("ils", "nis", "₪", "שח", 'ש"ח', "שקל", "שקלים"),
+              "USD": ("usd", "$", "דולר", "דולרים")}
 
 DEFAULT_RATES_MODEL = "claude-opus-5-5"
 
@@ -111,7 +116,7 @@ class CostLedger:
         cost = characters / 1000 * float(self.prices["elevenlabs_per_1k_chars"])
         self.record("elevenlabs", characters, "chars", cost, detail)
 
-    def fal(self, kind: str = "clip", count: int = 1, detail: str = "") -> None:
+    def fal(self, kind: str = "clip", count: float = 1, detail: str = "") -> None:
         price = float(self.prices.get(f"fal_per_{kind}", 0))
         self.record("fal", count, f"{kind}s", price * count, detail)
 
@@ -142,9 +147,38 @@ def track_elevenlabs(characters: int, detail: str = "") -> None:
         _active.elevenlabs(characters, detail)
 
 
-def track_fal(kind: str = "clip", count: int = 1, detail: str = "") -> None:
+def track_fal(kind: str = "clip", count: float = 1, detail: str = "") -> None:
     if _active is not None:
         _active.fal(kind, count, detail)
+
+
+def track_fal_seconds(seconds: float | None, detail: str = "") -> None:
+    """קליפ מ-fal לפי המשך בפועל. בלי משך (תשובה ישנה / חסרה) - לפי קליפ (fal_per_clip)."""
+    if seconds and seconds > 0:
+        track_fal("second", round(float(seconds), 3), detail)
+    else:
+        track_fal("clip", 1, detail)
+
+
+def parse_currency(text: str) -> str | None:
+    """ILS / USD מתוך מה שנכתב (₪, שח, $, usd...). None = לא מוכר."""
+    word = (text or "").strip().lower()
+    for code, names in CURRENCIES.items():
+        if word == code.lower() or word in names:
+            return code
+    return None
+
+
+def to_usd(amount: float, currency: str, usd_to_ils: float) -> float:
+    return float(amount) if currency == "USD" else float(amount) / float(usd_to_ils or 1)
+
+
+def record_manual(db_path: Path, amount: float, currency: str, description: str, usd_to_ils: float,
+                  now: datetime) -> float:
+    """עלות ידנית (/cost). נשמרת בדולרים כמו שאר העלויות; מחזיר את הסכום בדולרים."""
+    usd = to_usd(amount, currency, usd_to_ils)
+    CostLedger(db_path, now_fn=lambda: now).record(MANUAL, float(amount), currency, usd, description[:200])
+    return usd
 
 
 def costs_between(db_path: Path, start: datetime, end: datetime) -> dict[str, float]:
