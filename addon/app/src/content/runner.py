@@ -369,12 +369,14 @@ def visual_qa(draft: Draft, out: Path, manifest: dict, kwargs: dict, cfg: dict, 
     try:
         result = reel_qa.check(out, manifest, qcfg, workdir, ffmpeg)
         if not result.ok and qcfg["retry"]:
-            layout = reel_qa.layout_fix(result.issues, manifest, result.faces)
+            # התיקון נוסף על הפריסה שכבר הוגדרה (במעבדת התוכן: מיקום / גודל הכתוביות)
+            layout = {**(kwargs.get("layout") or {}),
+                      **reel_qa.layout_fix(result.issues, manifest, result.faces)}
             log.warning("בדיקה ויזואלית נכשלה ל-%s (%s) - רינדור מחדש עם %s", draft.product.id,
                         "; ".join(i.text for i in result.issues[:3]), layout)
             manifest = {}
-            render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"], layout=layout,
-                        manifest=manifest, **kwargs)
+            render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"], manifest=manifest,
+                        **{**kwargs, "layout": layout})
             retried = True
             result = reel_qa.check(out, manifest, qcfg, workdir, ffmpeg)
         vision_ran = False

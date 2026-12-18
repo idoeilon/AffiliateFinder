@@ -1,0 +1,46 @@
+# מעבדת תוכן: python main.py --lab [--products ID,ID] [--count 3] [--variants all|...] [--talk [N]] [--reuse]
+# ריצת lab קוראת מכאן. שום דבר לא נשלח לטלגרם ולא מתפרסם; הפלט ב-output/lab/<תאריך-שעה>/.
+# מה שמאשרים כאן - מעבירים אחר כך ל-settings.yaml / לקבועים בקוד (הערכים כאן = מה שרץ היום).
+
+count: 3                     # כמה מוצרים לבחור (בלי --products)
+variants: [video_first, img_parallax, img_problem, img_details]
+cost_cap_usd: 5.0            # תקרת עלות לריצה. מעבר לה - עוצרים ושואלים
+reuse_vision: false          # --reuse: בלי Claude vision (רק הבדיקה האוטומטית), כדי שתיקון ויזואלי יעלה 0
+estimates:                   # הערכות לבדיקת התקרה לפני כל שלב (העלות בפועל נרשמת מה-usage)
+  claude_per_product: 0.30   # קופירייטר + עורך (כולל שכתוב אפשרי)
+  vision_per_video: 0.01
+
+style:
+  captions:
+    size: 76                 # גודל הפונט
+    color: "#FFD64A"         # המילה שמוקראת עכשיו
+    text_color: "#FFFFFF"    # שאר המילים
+    position: bottom         # bottom / middle / top
+    max_words: 4             # מילים בשורה
+  cuts:                      # קצב החיתוך בתבנית התמונות (שניות לכל shot)
+    shot_min: 1.0
+    shot_target: 1.25
+    shot_max: 1.5
+  transitions: whip_punch    # whip_punch / punch (רק zoom-punch) / cut (חיתוך נקי)
+  music_volume: 0.55         # עוצמת המוזיקה מתחת לקריינות
+  opening_seconds: 3.0       # משך פתיחת נועה לכל היותר (0 = בלי פתיחה)
+  price_card:                # משך כרטיס המחיר בסוף (שניות)
+    min: 1.5
+    max: 2.5
+  speech_speed: 1.1          # מהירות הדיבור של דנית (ElevenLabs speed, 0.7-1.2)
+
+talk:                        # --talk: "נועה מדברת" (ניסיוני)
+  max_clips: 2               # יותר קליפים חדשים בריצה אחת - רק באישור
+  images:                    # תמונת הבסיס: הראשונה שקיימת
+    - assets/avatar/noa9_6.png
+    - assets/avatar/noa9_3.png
+    - output/stage4e_demo/noa9_6.png
+    - output/stage4e_demo/noa9_3.png
+  veo_model: fal-ai/veo3.1/fast/image-to-video
+  veo_seconds: 4             # 4 / 6 / 8
+  resolution: 720p
+  veo_per_second: 0.10       # מחירון fal: Veo 3.1 Fast בלי אודיו
+  lipsync_model: fal-ai/sync-lipsync/v2/pro   # או fal-ai/sync-lipsync/v2 ($0.05 לשנייה), fal-ai/latentsync
+  lipsync_per_second: 0.083  # מחירון fal: lipsync-2 = $3 לדקה, pro ≈ פי 1.67
+  sync_mode: cut_off
+  crossfade: 0.3

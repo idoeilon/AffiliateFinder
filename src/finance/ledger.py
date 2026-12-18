@@ -152,6 +152,12 @@ def track_fal(kind: str = "clip", count: float = 1, detail: str = "") -> None:
         _active.fal(kind, count, detail)
 
 
+def track_fal_usd(units: float, unit: str, amount_usd: float, detail: str = "") -> None:
+    """fal במחיר שחושב מחוץ למחירון (מעבדת התוכן: Veo / lip-sync לפי שנייה)."""
+    if _active is not None:
+        _active.record("fal", float(units), unit, float(amount_usd), detail)
+
+
 def track_fal_seconds(seconds: float | None, detail: str = "") -> None:
     """קליפ מ-fal לפי המשך בפועל. בלי משך (תשובה ישנה / חסרה) - לפי קליפ (fal_per_clip)."""
     if seconds and seconds > 0:

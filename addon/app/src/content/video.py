@@ -353,6 +353,9 @@ def music_filter(offset: float, total: float) -> str:
             f"loudnorm=I=-16:TP=-1.5:LRA=11,aresample=44100[a]")
 
 
+MUSIC_VOLUME = 0.55   # עוצמת המוזיקה מתחת לקריינות (לפני ה-sidechain)
+
+
 def voice_mix_filter(music_offset: float, total: float, has_music: bool, voice_delay: float = 0.0) -> str:
     """קריינות (קלט 2) + מוזיקה (קלט 1, אם יש) שיורדת מתחת לקול.
 
@@ -366,7 +369,7 @@ def voice_mix_filter(music_offset: float, total: float, has_music: bool, voice_d
         return f"{voice},apad=whole_dur={total:.3f}[a]"
     fade_out = max(0.0, total - 1.0)
     return (f"[1:a]atrim=start={music_offset:.2f},asetpts=PTS-STARTPTS,afade=t=in:d=0.3,"
-            f"afade=t=out:st={fade_out:.2f}:d=1,loudnorm=I=-18,volume=0.55,aresample=44100[m];"
+            f"afade=t=out:st={fade_out:.2f}:d=1,loudnorm=I=-18,volume={MUSIC_VOLUME:g},aresample=44100[m];"
             f"{voice},asplit=2[vo][sc];"
             f"[m][sc]sidechaincompress=threshold=0.03:ratio=6:attack=15:release=350[md];"
             f"[md][vo]amix=inputs=2:normalize=0:duration=first,alimiter=limit=0.95[a]")
@@ -456,8 +459,9 @@ def paced_durations(scenes: list[dict], words: list, voice_offset: float = 0.0) 
 CARD_MAX = 2.5      # כרטיס המחיר בסוף "וידאו קודם": לא יותר מזה
 
 
-def card_durations(durations: list[float], card_max: float = CARD_MAX) -> list[float]:
-    """הסצנה האחרונה (כרטיס המחיר) לכל היותר card_max; העודף עובר לסצנה שלפניה."""
+def card_durations(durations: list[float], card_max: float | None = None) -> list[float]:
+    """הסצנה האחרונה (כרטיס המחיר) לכל היותר card_max (ברירת מחדל: CARD_MAX); העודף עובר לסצנה שלפניה."""
+    card_max = CARD_MAX if card_max is None else card_max
     if len(durations) < 2 or durations[-1] <= card_max:
         return list(durations)
     extra = durations[-1] - card_max
@@ -577,7 +581,7 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
     כל הסצנות מהסרטון (בקצב הקריינות, בלי טקסט על המסך - הכתוביות מספרות), וכרטיס מחיר
     בסוף (עד CARD_MAX שניות). video_file = הסרטון כבר הורד; use_video=False = רק תמונות.
     intro_faces = מלבני הפנים של נועה בפתיחה (x0, y0, x1, y1 בפיקסלים של 1080x1920).
-    layout = תיקון פריסה אחרי בדיקה ויזואלית שנכשלה: caption_position ("bottom" / "top"),
+    layout = תיקון פריסה אחרי בדיקה ויזואלית שנכשלה: caption_position ("bottom" / "middle" / "top"),
     caption_scale (הקטנה), drop_text (בלי טקסט בסצנות, גם בלי כתוביות).
     manifest = מתמלא בשכבות הטקסט (סוג, זמנים, מלבן), הפנים ואורך הריל - לבדיקה הוויזואלית.
     image_variant = תבנית התמונות (src/content/image_template.py, למשל img_problem): ריל בקצב
@@ -733,6 +737,8 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
                 cap_bottom = SAFE_BOTTOM
                 if layout.get("caption_position") == "top":
                     cap_bottom = SAFE_TOP + caption_box_height(font_path, scale)
+                elif layout.get("caption_position") == "middle":
+                    cap_bottom = H // 2 + caption_box_height(font_path, scale) // 2
                 if use_intro and intro_faces:
                     chin = max(int(f[3]) for f in intro_faces)
                     if cap_bottom - caption_box_height(font_path, scale) < chin:
