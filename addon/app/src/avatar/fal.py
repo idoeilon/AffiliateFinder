@@ -38,7 +38,7 @@ QUEUE_URL = "https://queue.fal.run"
 STORAGE_INITIATE = "https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3"
 AVATAR_DEFAULTS = {
     "enabled": False,
-    "image_path": "assets/avatar/noa.png",
+    "image_path": "assets/avatar/noa_canonical.png",   # הדמות הקנונית (כמו בלוגו)
     # Kling AI Avatar v2 Standard. הסכמה (image_url, audio_url, prompt -> video.url, duration)
     # נלקחה מהטיפוסים הרשמיים של @fal-ai/client 1.11.0 (src/types/endpoints.d.ts).
     "model": "fal-ai/kling-video/ai-avatar/v2/standard",

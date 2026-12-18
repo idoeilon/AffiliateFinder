@@ -534,7 +534,7 @@ def _talk_intro(d: Draft, words: list, voice: Path | None, ctx: Context, result:
         result["error"] = "דולג - אין משפט פתיחה קצר מספיק בקריינות"
         return None
     cost = "מה-cache, $0" if not clip.cost_usd else f"${clip.cost_usd:.2f}"
-    result["talk"] = f"נועה אומרת: \"{clip.text}\" · {cost}"
+    result["talk"] = f"נועה אומרת: \"{clip.text}\" · {cost}" + (f" · {clip.identity}" if clip.identity else "")
     ctx.talk_lines.append(f"{d.product.id}: \"{clip.text}\" · {clip.seconds:.1f}s · {cost}")
     return clip.intro(float(ctx.lab["talk"]["crossfade"]))
 
