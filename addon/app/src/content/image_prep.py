@@ -45,6 +45,18 @@ MIN_BOX_HEIGHT = 0.015       # חלק מגובה התמונה
 MAX_BOX_HEIGHT = 0.25
 
 
+# פסים אחידים בשולי תמונה (פס לבן מתחת לצילום): נחתכים, כדי שלא ייכנסו לריל
+FLAT_ROW = 0.97         # שורה שכמעט כל הפיקסלים בה באותו גוון = "שטוחה"
+FLAT_TONE = 12          # מרחק גוון (0-255) מהחציון של השורה
+EDGE_BAND = 0.03        # פס בשוליים מעובי כזה (חלק מהצלע) ומעלה נחתך
+# קולאז' (כמה צילומים בתמונה אחת, למשל "לפני / אחרי"): קו הפרדה דק ושטוח באמצע התמונה,
+# עם קצה חד לאורכו ותוכן משני הצדדים. פס רחב (קיר לבן, רקע סטודיו) הוא לא קו הפרדה
+GUTTER_MAX = 0.035      # עובי מקסימלי של קו ההפרדה (חלק מהצלע)
+GUTTER_SIDE = 0.15      # התוכן משני צדי הקו - לפחות כזה (חלק מהצלע)
+SEAM_EDGE = 0.45        # חלק מהשורה שבו יש קפיצת בהירות חדה, בגבול הקו
+SEAM_JUMP = 35
+
+
 @dataclass
 class ImageInfo:
     key: str                              # image_1 ...
@@ -59,10 +71,12 @@ class ImageInfo:
     clean_box: Box | None = None          # האזור שמותר להציג (כל התמונה כשאין טקסט גדול)
     text_area: float = 0.0                # חלק התמונה שהטקסט מכסה
     score: float = 0.0
+    collage: bool = False                 # כמה צילומים בתמונה אחת - לא שמישה
+    trimmed: Box | None = None            # הפסים שנחתכו מהשוליים (מלבן החלק שנשאר במקור)
 
     @property
     def usable(self) -> bool:
-        return self.clean_box is not None
+        return self.clean_box is not None and not self.collage
 
     @property
     def full_frame_ok(self) -> bool:
@@ -278,6 +292,71 @@ def save_cutout(img, mask, bbox: Box, out: Path) -> Path:
     return out
 
 
+# ---------- פסים בשוליים וקולאז'ים ----------
+
+def _line_stats(gray) -> tuple[list[float], list[float]]:
+    """לכל שורה: כמה ממנה "שטוח" (קרוב לחציון), וכמה ממנה קופץ בחדות מהשורה שמעליה."""
+    w, h = gray.size
+    px = gray.load()
+    flat, jump = [], []
+    for y in range(h):
+        row = [px[x, y] for x in range(w)]
+        median = sorted(row)[w // 2]
+        flat.append(sum(1 for v in row if abs(v - median) <= FLAT_TONE) / w)
+        jump.append(sum(1 for x in range(w) if abs(px[x, y] - px[x, y - 1]) > SEAM_JUMP) / w if y else 0.0)
+    return flat, jump
+
+
+def _band(flat: list[float]) -> int:
+    """כמה שורות שטוחות ברצף מהקצה."""
+    count = 0
+    for share in flat:
+        if share < FLAT_ROW:
+            break
+        count += 1
+    return count
+
+
+def _has_gutter(flat: list[float], jump: list[float]) -> bool:
+    """קו הפרדה של קולאז': רצף דק של שורות שטוחות באמצע, עם תוכן לא-שטוח משני הצדדים
+    וקצה חד לאורך הגבול שלו."""
+    n = len(flat)
+    y = 0
+    while y < n:
+        if flat[y] < FLAT_ROW:
+            y += 1
+            continue
+        start = y
+        while y < n and flat[y] >= FLAT_ROW:
+            y += 1
+        end = y                    # [start, end) = רצף שטוח
+        thin = end - start <= max(1, round(n * GUTTER_MAX))
+        inside = start >= n * GUTTER_SIDE and end <= n * (1 - GUTTER_SIDE)
+        # הקצה החד יכול לשבת שורה לפני / אחרי הקו (מעבר רך בהקטנה)
+        seam = max(jump[max(0, start - 1):min(n, start + 2)] + jump[end:min(n, end + 2)]) >= SEAM_EDGE
+        if thin and inside and seam:
+            return True
+    return False
+
+
+def frame_layout(img) -> tuple[Box, bool]:
+    """(המלבן שנשאר אחרי חיתוך פסים אחידים בשוליים, האם זה קולאז'). ברזולוציה נמוכה."""
+    from PIL import Image
+    small = img.convert("L").resize((SMALL, SMALL), Image.BILINEAR)
+    rows, row_jump = _line_stats(small)
+    cols, col_jump = _line_stats(small.transpose(Image.Transpose.TRANSPOSE))
+    top, bottom = _band(rows), _band(rows[::-1])
+    left, right = _band(cols), _band(cols[::-1])
+    cut = [v if v >= SMALL * EDGE_BAND else 0 for v in (left, top, right, bottom)]
+    if cut[0] + cut[2] >= SMALL * 0.8 or cut[1] + cut[3] >= SMALL * 0.8:
+        cut = [0, 0, 0, 0]          # כמעט הכל שטוח - אין מה לחתוך
+    w, h = img.size
+    box = (round(cut[0] * w / SMALL), round(cut[1] * h / SMALL),
+           w - round(cut[2] * w / SMALL), h - round(cut[3] * h / SMALL))
+    collage = _has_gutter(rows, row_jump) or _has_gutter(cols, col_jump)
+    return box, collage
+
+
 # ---------- אזור נקי ----------
 
 def _expand(box: Box, margin: int, size: tuple[int, int]) -> Box:
@@ -364,8 +443,20 @@ def analyze(key: str, path: Path, workdir: Path, ocr: OcrBoxes | None = None) ->
     from PIL import Image
     with Image.open(path) as raw:
         img = raw.convert("RGB")
-    info = ImageInfo(key=key, path=Path(path), size=img.size, bbox=(0, 0, *img.size))
+    box, collage = frame_layout(img)
     found = product_mask(img)
+    trimmed = box != (0, 0, *img.size) and not found
+    if trimmed:
+        # צילום עם פס אחיד בשוליים (בדרך כלל לבן מתחת לתמונה): ממשיכים רק עם הצילום עצמו.
+        # תמונת סטודיו (רקע אחיד) לא נחתכת - הרקע שלה הוא חלק מהתמונה
+        img = img.crop(box)
+        path = workdir / f"{key}.trim.jpg"
+        img.save(path, "JPEG", quality=94)
+        found = product_mask(img)
+        collage = collage or frame_layout(img)[1]   # קו הפרדה שמתגלה רק אחרי חיתוך המסגרת
+    info = ImageInfo(key=key, path=Path(path), size=img.size, bbox=(0, 0, *img.size),
+                     trimmed=box if trimmed else None,
+                     collage=collage and not found)
     if found:
         mask, info.bbox, info.bg_color = found
         info.plain_bg = True
@@ -398,7 +489,8 @@ def analyze(key: str, path: Path, workdir: Path, ocr: OcrBoxes | None = None) ->
 
 def prepare_images(media: dict[str, Path], workdir: Path, ocr: OcrBoxes | None = None) -> list[ImageInfo]:
     """כל התמונות השמישות, מהנקייה לפחות נקייה. אם אף תמונה לא שמישה - הטובה מבין הפסולות
-    (עדיף crop מתמונה עם טקסט מאשר ריל בלי מוצר), עם האזור הנקי הגדול ביותר שנמצא."""
+    (עדיף crop מתמונה עם טקסט מאשר ריל בלי מוצר), עם האזור הנקי הגדול ביותר שנמצא.
+    קולאז' לא נכנס בשום מצב."""
     workdir.mkdir(parents=True, exist_ok=True)
     infos = []
     for key, path in media.items():
@@ -409,12 +501,17 @@ def prepare_images(media: dict[str, Path], workdir: Path, ocr: OcrBoxes | None =
         except Exception as exc:
             log.warning("ניתוח התמונה %s נכשל: %s", key, exc)
     usable = sorted((i for i in infos if i.usable), key=lambda i: -i.score)
-    if usable or not infos:
-        dropped = [i.key for i in infos if not i.usable]
+    collages = [i.key for i in infos if i.collage]
+    if collages:
+        log.info("קולאז'ים - לא בשימוש: %s", ", ".join(collages))
+    singles = [i for i in infos if not i.collage]
+    if usable or not singles:
+        dropped = [i.key for i in singles if not i.usable]
         if dropped:
             log.info("תמונות עם טקסט גדול בלי אזור נקי - לא בשימוש: %s", ", ".join(dropped))
         return usable
-    best = max(infos, key=lambda i: i.score)
+    # אף תמונה לא שמישה: הטובה מבין הפסולות (אבל לא קולאז')
+    best = max(singles, key=lambda i: i.score)
     best.clean_box = clean_region(best.size, best.text_boxes, best.bbox, min_area=0.05) or (0, 0, *best.size)
     return [best]
 

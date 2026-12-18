@@ -481,3 +481,16 @@ def test_identity_unavailable_means_no_clip(talk_maker, tmp_path):
     maker._identity = broken
     with pytest.raises(talk.TalkError, match="בדיקת הזהות לא רצה"):
         maker.clip(words(), tmp_path / "voice.mp3", tmp_path / "w")
+
+
+def test_lab_runs_claude_vision_also_with_reuse():
+    assert style.load_lab(Path("none.yaml"))["reuse_vision"] is True
+    assert style.load_lab(Path(__file__).resolve().parent.parent / "lab.yaml")["reuse_vision"] is True
+
+
+def test_tried_products_lists_products_from_earlier_runs(tmp_path):
+    for run, pid in (("20261201-100000", "111"), ("20261202-100000", "222"), ("20261203-100000", "333")):
+        (tmp_path / run / pid).mkdir(parents=True)
+        (tmp_path / run / pid / "draft.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "20261202-100000" / "empty").mkdir()            # בלי draft.json - לא נחשב
+    assert runner.tried_products(tmp_path, tmp_path / "20261203-100000") == {"111", "222"}

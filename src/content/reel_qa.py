@@ -61,6 +61,7 @@ class QAResult:
     frames: list[tuple[float, Path]] = field(default_factory=list)
     faces: dict = field(default_factory=dict)       # זמן -> מלבני פנים שזוהו בפריים
     vision: dict = field(default_factory=dict)      # {"pass": bool, "reasons": [...]}
+    cuts: list[float] = field(default_factory=list)  # זמני החיתוכים בין shots (מעברי whip מטושטשים)
 
     def reasons(self) -> list[str]:
         out = [i.text for i in self.issues]
@@ -166,7 +167,8 @@ def check(video: Path, manifest: dict, cfg: dict, workdir: Path, ffmpeg: str = "
     frames = sample_frames(video, workdir, interval, ffmpeg)
     detected = detect_faces(frames)
     issues = auto_check(manifest, detected, interval)
-    return QAResult(ok=not issues, issues=issues, frames=frames, faces=detected)
+    cuts = [float(s["start"]) for s in (manifest.get("shots") or [])[1:] if "start" in s]
+    return QAResult(ok=not issues, issues=issues, frames=frames, faces=detected, cuts=cuts)
 
 
 def layout_fix(issues: list[Issue], manifest: dict, detected: dict | None = None) -> dict:
@@ -202,6 +204,9 @@ VISION_SYSTEM = (
     "2. טקסט על פנים: שום טקסט לא מכסה פנים של אדם\n"
     "3. עומס: לכל היותר שכבת טקסט אחת בכל פריים, המסך לא עמוס\n"
     "4. התאמה: הטקסט מתאים למה שרואים בתמונה (אותו מוצר, לא סותר)\n"
+    "5. מסך מלא: התמונה ממלאת את כל הפריים - בלי פס מטושטש, פס לבן / צבע אחיד או פסים שחורים\n"
+    "   (רקע סטודיו אחיד שהוא חלק מצילום המוצר - תקין. גם גוון כהה ודהוי בשלב ה\"בעיה\" ותנועת מעבר - בכוונה)\n"
+    "6. קולאז': אין פריים שמורכב מכמה צילומים (למשל \"לפני / אחרי\" או תמונות זו מעל זו)\n"
     "לכל סעיף תשובת כן/לא. problems = רק בעיות אמיתיות וברורות שצופה היה שם לב אליהן, בעברית,\n"
     "קצרות, עם מספר הפריים. בלי בעיות - רשימה ריקה. פריים בלי טקסט הוא תקין.\n"
     "סימן השקל ₪ ליד המחיר הוא חלק מהעיצוב."
@@ -212,9 +217,12 @@ CHECKLIST = {   # שדה -> הערך התקין
     "text_on_face": False,     # טקסט מכסה פנים
     "cluttered": False,        # עומס / יותר משכבת טקסט אחת
     "text_matches_image": True,
+    "fills_frame": True,       # התמונה על כל המסך
+    "collage": False,          # כמה צילומים בפריים אחד
 }
 CHECK_NAMES = {"readable": "טקסט לא קריא", "text_on_face": "טקסט על פנים", "cluttered": "עומס טקסט",
-               "text_matches_image": "הטקסט לא מתאים לתמונה"}
+               "text_matches_image": "הטקסט לא מתאים לתמונה", "fills_frame": "התמונה לא ממלאת את המסך",
+               "collage": "קולאז' בריל"}
 
 VISION_SCHEMA = {
     "type": "object",
@@ -227,18 +235,29 @@ VISION_SCHEMA = {
 }
 
 
-def pick_frames(frames: list[tuple[float, Path]], count: int = 6) -> list[tuple[float, Path]]:
-    """count פריימים במרווחים שווים, כולל הראשון (הפתיחה) והאחרון (כרטיס המחיר)."""
-    if len(frames) <= count:
-        return list(frames)
-    step = (len(frames) - 1) / (count - 1)
-    return [frames[round(i * step)] for i in range(count)]
+CUT_GAP = 0.25    # פריים קרוב מזה לחיתוך = באמצע מעבר (whip מטושטש בכוונה) - לא נשלח ל-Claude
 
 
-def vision_check(client, frames: list[tuple[float, Path]], cfg: dict, voiceover: str = "") -> dict:
+def pick_frames(frames: list[tuple[float, Path]], count: int = 6,
+                cuts: list[float] | None = None) -> list[tuple[float, Path]]:
+    """count פריימים במרווחים שווים, כולל הראשון (הפתיחה) והאחרון (כרטיס המחיר).
+    פריים שנופל על מעבר בין shots מוחלף בפריים הקרוב אליו שלא על מעבר."""
+    clear = [f for f in frames if all(abs(f[0] - c) > CUT_GAP for c in cuts or [])] or list(frames)
+    if len(clear) <= count:
+        return clear
+    chosen: list[tuple[float, Path]] = []
+    for i in range(count):
+        target = frames[round(i * (len(frames) - 1) / (count - 1))][0]
+        best = min((f for f in clear if f not in chosen), key=lambda f: abs(f[0] - target))
+        chosen.append(best)
+    return sorted(chosen, key=lambda f: f[0])
+
+
+def vision_check(client, frames: list[tuple[float, Path]], cfg: dict, voiceover: str = "",
+                 cuts: list[float] | None = None) -> dict:
     """{"pass": bool, "reasons": [...]} מ-Claude. כשל בקריאה = {} (לא ידוע, לא חוסם)."""
     from src.content.writer import _create
-    chosen = pick_frames(frames, int(cfg.get("vision_frames") or 6))
+    chosen = pick_frames(frames, int(cfg.get("vision_frames") or 6), cuts)
     if not client or not chosen:
         return {}
     content: list[dict] = []

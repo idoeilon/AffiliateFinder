@@ -189,3 +189,63 @@ def test_real_tesseract_finds_sale_banner_and_not_products(tmp_path):
         assert info.big_text and info.clean_box[1] >= 121, name
     for name in ("sponge_1", "spice_1", "spice_2"):
         assert not ip.analyze("image_1", FIXTURES / f"{name}.jpg", tmp_path, ocr).big_text, name
+
+
+# ---------- פסים בשוליים וקולאז'ים ----------
+
+def noisy_photo(size=(800, 800), seed=0) -> Image.Image:
+    """"צילום" עמוס (רעש צבעוני) - אין בו שורות שטוחות."""
+    import random
+    rnd = random.Random(seed)
+    small = Image.new("RGB", (size[0] // 8, size[1] // 8))
+    small.putdata([(rnd.randrange(256), rnd.randrange(256), rnd.randrange(256))
+                   for _ in range(small.width * small.height)])
+    return small.resize(size, Image.NEAREST)
+
+
+def test_white_band_under_photo_is_trimmed(tmp_path):
+    img = Image.new("RGB", (800, 800), (255, 255, 255))
+    img.paste(noisy_photo((800, 680)), (0, 0))          # צילום + פס לבן של 15% למטה
+    img.save(tmp_path / "band.jpg")
+    info = ip.analyze("image_1", tmp_path / "band.jpg", tmp_path)
+    assert info.trimmed is not None and info.trimmed[3] <= 690
+    assert info.path.name == "image_1.trim.jpg" and info.size[1] == info.trimmed[3]
+    assert info.usable and not info.collage
+
+
+def test_studio_background_is_not_trimmed(tmp_path):
+    info = ip.analyze("image_1", plain_product(tmp_path / "p.png"), tmp_path)
+    assert info.trimmed is None and info.plain_bg and not info.collage
+
+
+def test_before_after_collage_is_rejected(tmp_path):
+    img = Image.new("RGB", (800, 800), (255, 255, 255))
+    img.paste(noisy_photo((800, 390), 1), (0, 0))
+    img.paste(noisy_photo((800, 395), 2), (0, 405))      # קו הפרדה לבן דק באמצע
+    img.save(tmp_path / "collage.jpg")
+    info = ip.analyze("image_1", tmp_path / "collage.jpg", tmp_path)
+    assert info.collage and not info.usable
+    side = Image.new("RGB", (800, 800), (255, 255, 255))   # גם צד-לצד
+    side.paste(noisy_photo((392, 800), 3), (0, 0))
+    side.paste(noisy_photo((392, 800), 4), (408, 0))
+    side.save(tmp_path / "side.jpg")
+    assert ip.analyze("image_2", tmp_path / "side.jpg", tmp_path).collage
+
+
+def test_single_photo_with_wide_wall_is_not_a_collage(tmp_path):
+    img = noisy_photo()
+    img.paste(Image.new("RGB", (800, 120), (240, 240, 240)), (0, 300))   # קיר בהיר רחב באמצע
+    img.save(tmp_path / "wall.jpg")
+    assert not ip.analyze("image_1", tmp_path / "wall.jpg", tmp_path).collage
+    assert not ip.analyze("image_2", busy_product(tmp_path / "grid.png"), tmp_path).collage
+
+
+def test_collage_never_used_even_as_fallback(tmp_path):
+    img = Image.new("RGB", (800, 800), (255, 255, 255))
+    img.paste(noisy_photo((800, 390), 1), (0, 0))
+    img.paste(noisy_photo((800, 395), 2), (0, 405))
+    img.save(tmp_path / "collage.jpg")
+    assert ip.prepare_images({"image_1": tmp_path / "collage.jpg"}, tmp_path / "w") == []
+    found = ip.prepare_images({"image_1": tmp_path / "collage.jpg",
+                               "image_2": busy_product(tmp_path / "ok.png")}, tmp_path / "w2")
+    assert [i.key for i in found] == ["image_2"]

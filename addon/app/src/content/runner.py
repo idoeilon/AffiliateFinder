@@ -405,7 +405,8 @@ def visual_qa(draft: Draft, out: Path, manifest: dict, kwargs: dict, cfg: dict, 
         vision_ran = False
         if result.ok and qcfg["vision"]:
             vision_ran = True
-            result.vision = reel_qa.vision_check(client or _qa_client(), result.frames, qcfg, draft.voiceover)
+            result.vision = reel_qa.vision_check(client or _qa_client(), result.frames, qcfg, draft.voiceover,
+                                                  result.cuts)
         draft.visual_qa = reel_qa.summary(result, retried, vision_ran)
     except Exception as exc:
         log.warning("הבדיקה הוויזואלית לא רצה ל-%s: %s", draft.product.id, str(exc)[:200])

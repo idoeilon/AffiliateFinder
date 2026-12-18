@@ -5,7 +5,7 @@
 count: 3                     # כמה מוצרים לבחור (בלי --products)
 variants: [video_first, img_parallax, img_problem, img_details]
 cost_cap_usd: 5.0            # תקרת עלות לריצה. מעבר לה - עוצרים ושואלים
-reuse_vision: false          # --reuse: בלי Claude vision (רק הבדיקה האוטומטית), כדי שתיקון ויזואלי יעלה 0
+reuse_vision: true           # Claude vision גם ב---reuse (כ-$0.01 לסרטון). false = רק הבדיקה האוטומטית, בחינם
 estimates:                   # הערכות לבדיקת התקרה לפני כל שלב (העלות בפועל נרשמת מה-usage)
   claude_per_product: 0.30   # קופירייטר + עורך (כולל שכתוב אפשרי)
   vision_per_video: 0.01

@@ -26,7 +26,7 @@ LAB_DEFAULTS: dict = {
     "cost_cap_usd": 5.0,
     # הערכות לבדיקת התקרה לפני כל שלב (העלות בפועל נרשמת מה-usage של כל קריאה)
     "estimates": {"claude_per_product": 0.30, "vision_per_video": 0.01},
-    "reuse_vision": False,   # --reuse: בלי Claude vision (רק הבדיקה האוטומטית, בחינם)
+    "reuse_vision": True,    # Claude vision גם ב---reuse (כ-$0.01 לסרטון); False = רק הבדיקה האוטומטית
     "style": {
         "captions": {
             "size": 76,                 # גודל הפונט של הכתוביות

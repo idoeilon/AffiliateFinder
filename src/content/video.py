@@ -299,38 +299,32 @@ COLOR_FLAGS = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries",
 
 
 def scene_filter(is_image: bool, duration: float, full_frame: bool = False, pan: int = 0,
-                 fill: bool = False, pad: bool = False) -> str:
-    """רקע מטושטש + המוצר במרכז (+ zoom ו-pan לתמונות) + שכבת הטקסט.
+                 fill: bool = False, pad: bool = False, focus: float = 0.5) -> str:
+    """המדיה ממלאת את כל ה-9:16 (crop סביב המוקד, בלי רקע מטושטש) + zoom ו-pan לתמונות + שכבת הטקסט.
 
-    full_frame = רקע הגיבוי: ממלא את כל המסך, בלי שכבת "מוצר" באמצע.
+    full_frame = רקע הגיבוי (כבר בגודל המסך).
     pan: 0 = zoom למרכז, 1 = נע לאט ימינה, -1 = שמאלה (עד הקצה של ה-zoom, 8% מהרוחב).
-    fill = סרטון אנכי ("וידאו קודם"): ממלא את המסך (crop), בלי רקע מטושטש.
+    fill = סרטון אנכי ("וידאו קודם"): ממלא את המסך (crop), בלי zoom.
     pad = קטע הווידאו קצר מהסצנה: הפריים האחרון קופא עד הסוף (ולא נכנס קטע פסול).
+    focus = מרכז המוצר לרוחב (0-1): חלון ה-crop של מדיה רחבה מתמרכז סביבו.
     """
     frames = max(1, round(duration * FPS))
     head = f"[0:v]tpad=stop_mode=clone:stop_duration={duration:.3f}," if pad else "[0:v]"
+    text = f"[1:v]format=rgba,fade=in:st=0:d=0.3:alpha=1[txt];[base][txt]overlay=0:0,{TO_TV}[out]"
     if fill:
         return (f"{head}fps={FPS},scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1[base];"
-                f"[1:v]format=rgba,fade=in:st=0:d=0.3:alpha=1[txt];"
-                f"[base][txt]overlay=0:0,{TO_TV}[out]")
+                + text)
     crop_x = f"(iw-ow)*(0.5+{0.5 * pan:g}*n/{frames})" if pan else "(iw-ow)/2"
     zoom = (f",scale=w='trunc({W}*(1+{ZOOM}*n/{frames})/2)*2':h=-2:eval=frame,"
             f"crop={W}:{H}:x='{crop_x}':y='(ih-oh)/2'"
             if is_image else "")
     if full_frame:
-        return (f"{head}fps={FPS},scale={W}:{H},setsar=1{zoom}[base];"
-                f"[1:v]format=rgba,fade=in:st=0:d=0.3:alpha=1[txt];"
-                f"[base][txt]overlay=0:0,{TO_TV}[out]")
-    return (
-        f"{head}fps={FPS},split[a][b];"
-        # רקע: מקטינים, מטשטשים ומגדילים בחזרה (זול גם על Raspberry Pi)
-        f"[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
-        f"boxblur=10:2,scale={W}:{H},eq=brightness=-0.10[bg];"
-        f"[b]scale={W - 80}:{H - 520}:force_original_aspect_ratio=decrease[fg];"
-        f"[bg][fg]overlay=(W-w)/2:(H-h)/2-140,setsar=1{zoom}[base];"
-        f"[1:v]format=rgba,fade=in:st=0:d=0.3:alpha=1[txt];"
-        f"[base][txt]overlay=0:0,{TO_TV}[out]"
-    )
+        return f"{head}fps={FPS},scale={W}:{H},setsar=1{zoom}[base];" + text
+    # מדיה ביחס אחר (תמונה ריבועית, סרטון רוחבי): מגדילים עד שהיא מכסה את המסך וחותכים
+    # חלון 9:16 סביב המוקד - בלי פסים ובלי רקע מטושטש
+    fx = min(1.0, max(0.0, focus))
+    return (f"{head}fps={FPS},scale={W}:{H}:force_original_aspect_ratio=increase,"
+            f"crop={W}:{H}:x='(iw-ow)*{fx:.3f}':y='(ih-oh)/2',setsar=1{zoom}[base];" + text)
 
 
 def pick_music(folder: Path, count: int, day) -> list[Path]:
@@ -648,10 +642,15 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
             by_key.update({i.key: i for i in found})
             return found
 
-        if video_first and clips and any(c is None for c in clips):
+        card_source, card_focus = None, 0.5
+        if video_first:
             infos = prepare()
-            if not infos:   # אין תמונות להשלמה: כמו קודם (חזרה על קטעים)
+            if clips and any(c is None for c in clips) and not infos:
+                # אין תמונות להשלמה: כמו קודם (חזרה על קטעים)
                 clips = plan_clips([tuple(r) for r in video_ranges], durations[:-1])
+            if infos:
+                # כרטיס המחיר: התמונה הכי טובה (לא קולאז', בלי פסים), חתוכה סביב המוצר
+                card_source, (card_focus, _), _ = image_template.hero_plate(infos[0], folder / "card_plate.jpg")
         elif image_variant and not video_first:
             infos = prepare()
         if infos and image_variant and not video_first:
@@ -682,6 +681,9 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
                                    "start": round(starts[i], 3), "end": round(starts[i] + duration, 3),
                                    "box": list(box)})
                 source = media[key]
+                focus = 0.5
+                if last and card_source and key != "video":
+                    source, focus = card_source, card_focus
                 pad = False
                 if video_first and key == "video" and not last and clips[i] is None:
                     # הסרטון נגמר: shots מתבנית התמונות של אותו מוצר, במקום לחזור על קטעים
@@ -709,7 +711,8 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
                       "-loop", "1", "-framerate", str(FPS), "-t", f"{duration:.3f}", "-i", str(overlay),
                       "-filter_complex",
                       scene_filter(key != "video", duration, full_frame=source.name == "background.jpg",
-                                   pan=1 if i % 2 else -1, fill=bool(fill and key == "video"), pad=pad),
+                                   pan=1 if i % 2 else -1, fill=bool(fill and key == "video"), pad=pad,
+                                   focus=focus),
                       "-map", "[out]",
                       "-t", f"{duration:.3f}", "-r", str(FPS), "-an",
                       "-c:v", "libx264", "-preset", preset, *encode, "-crf", "22", "-pix_fmt", "yuv420p",

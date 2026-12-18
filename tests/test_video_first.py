@@ -225,8 +225,9 @@ def test_align_puts_first_word_on_finger_and_second_on_point():
 
 
 def test_align_without_trim_when_speech_is_slow():
-    timing = reaction.align(words(("רגע", 0.0, 0.5), ("תראו", 2.0, 2.4)), wait_clip())
-    assert timing["trim"] == 0 and timing["seconds"] == 3.0
+    clip = wait_clip()
+    timing = reaction.align(words(("רגע", 0.0, 0.5), ("תראו", 2.0, 2.4)), clip)
+    assert timing["trim"] == 0 and timing["seconds"] == clip["end"]    # הקליפ כולו (בלי חיתוך)
 
 
 def test_build_clip_is_shorter_by_trim(tmp_path):

@@ -162,6 +162,15 @@ def last_run_products(root: Path, current: Path) -> list[str]:
     return []
 
 
+def tried_products(root: Path, current: Path) -> set[str]:
+    """המוצרים שכבר רצו במעבדה (בכל הריצות הקודמות)."""
+    tried: set[str] = set()
+    for run in run_dirs(root):
+        if run != current:
+            tried |= {d.name for d in run.iterdir() if d.is_dir() and (d / "draft.json").exists()}
+    return tried
+
+
 def load_by_ids(prod_db: Path, ids: list[str]) -> list[Product]:
     """המוצרים לפי מזהה: מהאיתור האחרון, ואם לא שם - מטבלת המוצרים."""
     from src.core.storage import PRODUCT_FIELDS, load_latest_top
@@ -188,8 +197,9 @@ def load_by_ids(prod_db: Path, ids: list[str]) -> list[Product]:
 # ---------- בחירה ----------
 
 def select_products(config: dict, cfg: dict, prod_db: Path, lab_db: Path, work: Path, client,
-                    now: datetime, count: int) -> list[Product]:
-    """כמו מחולל התוכן: עמלה מאומתת, וידאו / תמונות שמישים, התאמה לקהל - בלי cooldown."""
+                    now: datetime, count: int, tried: set[str] | None = None) -> list[Product]:
+    """כמו מחולל התוכן: עמלה מאומתת, וידאו / תמונות שמישים, התאמה לקהל - בלי cooldown.
+    tried = מוצרים שכבר רצו במעבדה: לא נבחרים שוב, כל עוד נשארו מספיק מוצרים חדשים."""
     from src.content.runner import audience_selection, media_penalty, niche_rotation, video_bonus
     from src.content.selector import select_for_content
     from src.core.storage import load_latest_top
@@ -205,9 +215,12 @@ def select_products(config: dict, cfg: dict, prod_db: Path, lab_db: Path, work: 
             bonus[key] = bonus.get(key, 1.0) * factor
         if bonus:
             selection["bonus"] = bonus
-    chosen = select_for_content(products, count, set(), **niche_rotation(config, now), **selection)
+    exclude = {(p.source, p.id) for p in products if p.id in (tried or set())}
+    if len(products) - len(exclude) < count:
+        exclude = set()      # אין מספיק מוצרים חדשים - מותר לחזור על מוצר שכבר נבדק
+    chosen = select_for_content(products, count, exclude, **niche_rotation(config, now), **selection)
     lab_config = {**config, "content": {**(config.get("content") or {}), "posts_per_day": count}}
-    chosen, _ = audience_selection(products, lab_config, lab_db, client, now, set(), selection, chosen)
+    chosen, _ = audience_selection(products, lab_config, lab_db, client, now, exclude, selection, chosen)
     return chosen[:count]
 
 
@@ -310,7 +323,7 @@ def _run(opts: LabOptions, ctx: Context, prod_db: Path, root: Path, credentials:
     else:
         ctx.budget.need(0.05, "הבחירה (סיווג קהל)")
         products = select_products(ctx.config, cfg, prod_db, ctx.db, ctx.work, _client(ctx, credentials), now,
-                                   count)
+                                   count, tried_products(root, ctx.run_dir))
         if not products:
             raise LabError("אף מוצר לא עבר את הסינונים")
     log.info("מעבדה: %s · וריאנטים: %s · נועה מדברת: %d", ", ".join(p.id for p in products),

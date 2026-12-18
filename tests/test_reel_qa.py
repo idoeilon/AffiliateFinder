@@ -229,3 +229,21 @@ def test_validate_rejects_specific_day_in_draft():
     problems = validate(data, 25, CFG)
     assert any("אזכור יום/שעה" in p and "facebook_post" in p for p in problems)
     assert not any("אזכור יום/שעה" in p for p in validate(good_data(), 25, CFG))
+
+
+def test_vision_flags_frames_not_filling_screen_and_collages():
+    ok = {"readable": True, "text_on_face": False, "cluttered": False, "text_matches_image": True,
+          "fills_frame": True, "collage": False, "problems": []}
+    assert reel_qa.vision_verdict(ok) == {"pass": True, "reasons": []}
+    strip = reel_qa.vision_verdict({**ok, "fills_frame": False})
+    assert not strip["pass"] and strip["reasons"] == ["התמונה לא ממלאת את המסך"]
+    assert not reel_qa.vision_verdict({**ok, "collage": True})["pass"]
+    assert "fills_frame" in reel_qa.VISION_SCHEMA["required"] and "קולאז'" in reel_qa.VISION_SYSTEM
+
+
+def test_vision_frames_skip_whip_transitions():
+    frames = [(round(i * 0.5, 1), Path(f"f{i}.jpg")) for i in range(21)]      # 0-10 שניות
+    picked = reel_qa.pick_frames(frames, 6, cuts=[2.0, 4.0, 6.0, 8.0])
+    assert len(picked) == 6 and picked[0][0] == 0.0 and picked[-1][0] == 10.0
+    assert all(abs(t - c) > reel_qa.CUT_GAP for t, _ in picked for c in (2.0, 4.0, 6.0, 8.0))
+    assert reel_qa.pick_frames(frames, 6) == [frames[i] for i in (0, 4, 8, 12, 16, 20)]

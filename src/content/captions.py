@@ -31,6 +31,14 @@ PAD_X, PAD_Y, SPACE = 36, 18, 22
 WHITE = (255, 255, 255)
 BOX = (0, 0, 0, 165)
 SENTENCE_END = re.compile(r"[.?!…:]$")
+CLAUSE_END = re.compile(r"[,;،–—]$")
+# מילים שמתחברות למה שאחריהן (מילות יחס, קישור, כמות): לא מסיימות שורה של כתוביות,
+# כדי ששורה לא תיגמר ב"ארגונית נשלפת עם" או "הזמנות בחודש, ורק"
+CONNECTORS = {
+    "עם", "של", "את", "על", "אל", "מול", "בלי", "לפני", "אחרי", "בין", "כמו", "עד", "אצל", "לכל",
+    "או", "גם", "רק", "אבל", "אם", "כי", "כש", "ש", "אז", "כל", "יותר", "פחות", "הכי", "בתוך", "מתחת",
+    "וגם", "ורק", "אפילו", "בערך", "כמעט", "עוד", "זה", "זאת", "יש", "אין", "לא", "ממש",
+}
 HEBREW = re.compile(r"[֐-׿]")
 LATIN = re.compile(r"[A-Za-z]")
 
@@ -48,8 +56,16 @@ class Chunk:
         return self.words[-1].end
 
 
+def _connector(word: Word) -> bool:
+    """מילה שנשענת על המילה שאחריה (בלי סימני פיסוק אחריה)."""
+    text = word.text.strip()
+    return not SENTENCE_END.search(text) and not CLAUSE_END.search(text) and text in CONNECTORS
+
+
 def chunk_words(words: list[Word], font_path: Path, max_words: int | None = None) -> list[Chunk]:
-    """קטעים קצרים שנכנסים בשורה אחת ברוחב ה-safe zone (עד max_words, ברירת מחדל MAX_WORDS)."""
+    """קטעים קצרים לפי צירופים, שנכנסים בשורה אחת ברוחב ה-safe zone (עד max_words, ברירת מחדל
+    MAX_WORDS). קטע חדש: אחרי סוף משפט, בהפסקה, ואחרי פסיק (כשיש כבר 2 מילים בקטע). כשהשורה
+    מתמלאת, מילת קישור בסוף הקטע עוברת לקטע הבא (יחד עם המילה שהיא שייכת אליה)."""
     max_words = MAX_WORDS if max_words is None else max_words
     font = _font(font_path, CAPTION_SIZE, "Black")
     limit = MAX_BOX_WIDTH - 2 * PAD_X
@@ -59,12 +75,18 @@ def chunk_words(words: list[Word], font_path: Path, max_words: int | None = None
         if current:
             candidate = " ".join(w.text for w in [*current, word])
             prev = current[-1]
-            if word.start - prev.end > PAUSE or SENTENCE_END.search(prev.text):
+            if (word.start - prev.end > PAUSE or SENTENCE_END.search(prev.text)
+                    or (CLAUSE_END.search(prev.text) and len(current) >= 2)):
                 chunks.append(Chunk(current))
                 current = []
             elif len(current) >= max_words or font.getlength(candidate) > limit:
+                carry: list[Word] = []
+                # מילות קישור בסוף הקטע עוברות לקטע הבא (אבל לא מרוקנים את הקטע)
+                while len(current) > 1 and _connector(current[-1]):
+                    carry.insert(0, current.pop())
                 # בלי מילה יתומה: אם המילה הבאה מסיימת משפט, מעבירים איתה גם את האחרונה
-                carry = [current.pop()] if SENTENCE_END.search(word.text) and len(current) >= 3 else []
+                if not carry and SENTENCE_END.search(word.text) and len(current) >= 3:
+                    carry = [current.pop()]
                 chunks.append(Chunk(current))
                 current = carry
         current.append(word)

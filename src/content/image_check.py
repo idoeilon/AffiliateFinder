@@ -47,8 +47,12 @@ def check_settings(cfg: dict) -> dict:
     return {**CHECK_DEFAULTS, **(cfg.get("image_check") or {})}
 
 
+# גרסת הניתוח: שינוי בכללי התמונה השמישה (למשל פסילת קולאז'ים) = בודקים מחדש גם מוצרים שנבדקו
+PREP_VERSION = "2"
+
+
 def _urls_hash(urls: list[str]) -> str:
-    return hashlib.sha256("\n".join(urls).encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha256(("\n".join(urls) + f"\nprep={PREP_VERSION}").encode("utf-8")).hexdigest()[:16]
 
 
 def _connect(db_path: Path) -> sqlite3.Connection:

@@ -208,3 +208,17 @@ def test_render_videos_passes_saved_words(tmp_path, monkeypatch):
 def at_noon():
     from datetime import datetime
     return datetime(2026, 12, 14, 12, 0)
+
+
+def test_chunks_follow_phrases_not_word_count():
+    text = "ארגונית נשלפת עם שתי קומות, למטבח או לאמבטיה. יותר מששת אלפים הזמנות בחודש, ורק שמונים שקלים."
+    chunks = [" ".join(w.text for w in c.words) for c in chunk_words(mock_timings(text), FONT, max_words=3)]
+    assert not any(c.split()[-1] in ("עם", "ורק", "או") for c in chunks)     # לא נגמר במילת קישור
+    assert "הזמנות בחודש," in chunks                                       # פסיק סוגר צירוף
+    assert any(c.startswith("עם ") for c in chunks) and any(c.startswith("ורק ") for c in chunks)
+
+
+def test_scene_filter_fills_screen_without_blurred_background():
+    for f in (scene_filter(True, 5), scene_filter(False, 5), scene_filter(True, 5, focus=0.3)):
+        assert "boxblur" not in f and "force_original_aspect_ratio=increase" in f
+    assert "x='(iw-ow)*0.300'" in scene_filter(True, 5, focus=0.3)
