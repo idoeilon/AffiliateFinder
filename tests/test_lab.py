@@ -167,6 +167,10 @@ class FakeFal:
         self.calls.append((model, payload))
         return {"video": {"url": f"https://v3.fal.media/{len(self.calls)}.mp4"}}
 
+    def upload(self, path):
+        self.calls.append(("upload", path.name))
+        return f"https://v3.fal.media/up/{path.name}"
+
     def save_video(self, result, out):
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(b"mp4")
@@ -201,21 +205,22 @@ def test_talk_clip_veo_then_lipsync_with_cache_and_costs(talk_maker, tmp_path):
         assert maker.estimate(words()) == pytest.approx(0.4 + 1.05 * 0.083, abs=1e-3)
         clip = maker.clip(words(), tmp_path / "voice.mp3", tmp_path / "w")
         assert clip.text == "רגע, תראו!" and clip.seconds == pytest.approx(1.35)
-        veo, sync = fal.calls
+        veo, upload, sync = fal.calls
+        assert upload == ("upload", "talk_hook.mp3")
         assert veo[0] == "fal-ai/veo3.1/fast/image-to-video"
         assert veo[1]["duration"] == "4s" and veo[1]["aspect_ratio"] == "9:16"
         assert veo[1]["generate_audio"] is False and veo[1]["image_url"].startswith("data:image/jpeg;base64,")
         assert sync[0] == "fal-ai/sync-lipsync/v2/pro"
         assert sync[1]["video_url"] == "https://v3.fal.media/1.mp4"   # בלי להעלות שוב
-        assert sync[1]["audio_url"].startswith("data:audio/mpeg;base64,")
+        assert sync[1]["audio_url"] == "https://v3.fal.media/up/talk_hook.mp3"   # לא data URI (422)
         assert clip.cost_usd == pytest.approx(0.4 + 1.05 * 0.083, abs=1e-3)
         assert ledger.totals["fal"][1] == pytest.approx(clip.cost_usd, abs=1e-3)
         # אותו hook: מה-cache, בלי קריאות ובלי עלות
         again = maker.clip(words(), tmp_path / "voice.mp3", tmp_path / "w")
-        assert again.cost_usd == 0 and len(fal.calls) == 2 and maker.estimate(words()) == 0
+        assert again.cost_usd == 0 and len(fal.calls) == 3 and maker.estimate(words()) == 0
         # hook אחר: רק lip-sync (קליפ ה-Veo מה-cache)
         other = maker.clip(words("וואו, מצאתי משהו."), tmp_path / "voice.mp3", tmp_path / "w")
-        assert [c[0] for c in fal.calls[2:]] == ["fal-ai/sync-lipsync/v2/pro"]
+        assert [c[0] for c in fal.calls[3:]] == ["upload", "fal-ai/sync-lipsync/v2/pro"]
         assert other.veo_cached and maker.made == 2
     finally:
         set_ledger(None)
@@ -397,3 +402,32 @@ def test_main_lab_flags(monkeypatch, tmp_path):
 def test_lab_output_is_gitignored():
     assert "output/" in (Path(__file__).resolve().parent.parent / ".gitignore").read_text(encoding="utf-8")
     assert os.path.basename(runner.__file__) == "runner.py"
+
+
+def test_fal_upload_sends_key_only_to_initiate(tmp_path):
+    from types import SimpleNamespace
+
+    from src.avatar.fal import STORAGE_INITIATE, FalAvatar
+    image = tmp_path / "noa.png"
+    image.write_bytes(b"png")
+    audio = tmp_path / "hook.mp3"
+    audio.write_bytes(b"mp3")
+    seen = []
+
+    class Session:
+        def request(self, method, url, headers=None, timeout=None, **kw):
+            seen.append((method, url, headers, kw.get("json")))
+            return SimpleNamespace(status_code=200, json=lambda: {
+                "upload_url": "https://storage.example/put?sig=1", "file_url": "https://v3.fal.media/f/hook.mp3"})
+
+        def put(self, url, data=None, headers=None, timeout=None):
+            seen.append(("PUT", url, headers, data))
+            return SimpleNamespace(status_code=200)
+
+    fal = FalAvatar("secret-key", {"image_path": str(image)}, tmp_path, session=Session())
+    assert fal.upload(audio) == "https://v3.fal.media/f/hook.mp3"
+    (m1, u1, h1, body), (m2, u2, h2, data) = seen
+    assert (m1, u1) == ("POST", STORAGE_INITIATE) and h1["Authorization"] == "Key secret-key"
+    assert body == {"content_type": "audio/mpeg", "file_name": "hook.mp3"}
+    assert (m2, u2, data) == ("PUT", "https://storage.example/put?sig=1", b"mp3")
+    assert "secret-key" not in str(h2)

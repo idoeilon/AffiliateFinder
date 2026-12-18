@@ -33,6 +33,9 @@ import requests
 log = logging.getLogger(__name__)
 
 QUEUE_URL = "https://queue.fal.run"
+# העלאת קובץ לאחסון של fal (כמו storage.upload ב-@fal-ai/client): כתובת ציבורית לקובץ,
+# למודלים שלא מקבלים data URI (למשל sync-lipsync)
+STORAGE_INITIATE = "https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3"
 AVATAR_DEFAULTS = {
     "enabled": False,
     "image_path": "assets/avatar/noa.png",
@@ -184,6 +187,23 @@ class FalAvatar:
                 raise AvatarError("fal: חרגנו מזמן ההמתנה לקליפ")
             self.sleep(float(self.cfg["poll_seconds"]))
         return self._json("GET", response_url)
+
+    def upload(self, path: Path) -> str:
+        """מעלה קובץ לאחסון של fal ומחזיר כתובת https ציבורית אליו.
+
+        המפתח נשלח רק לבקשת ה-initiate (rest.fal.ai); ההעלאה עצמה לכתובת חתומה, בלי המפתח."""
+        mime = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        info = self._json("POST", STORAGE_INITIATE, json={"content_type": mime, "file_name": path.name})
+        upload_url, file_url = info.get("upload_url", ""), info.get("file_url", "")
+        if not upload_url.startswith("https://") or not file_url.startswith("https://"):
+            raise AvatarError("fal: ההעלאה לא החזירה כתובות https")
+        try:
+            resp = self.session.put(upload_url, data=path.read_bytes(), headers={"Content-Type": mime}, timeout=120)
+        except requests.RequestException as exc:
+            raise AvatarError(f"fal: העלאת הקובץ נכשלה ({type(exc).__name__})") from None
+        if resp.status_code >= 400:
+            raise AvatarError(f"fal: העלאת הקובץ נכשלה (HTTP {resp.status_code})")
+        return file_url
 
     def save_video(self, result: dict, out: Path) -> Path:
         """מוריד את video.url מהתשובה של fal ל-out."""
