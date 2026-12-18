@@ -40,6 +40,8 @@ WHIP = 0.15          # אורך ה-whip (בסוף shot ובתחילת הבא)
 PUNCH = 0.22         # אורך ה-zoom-punch בכניסה
 PUNCH_ZOOM = 0.18
 WHIP_ZOOM = 0.25
+# סוג המעברים: whip_punch (ברירת המחדל) / punch (רק zoom-punch) / cut (חיתוך נקי, בלי מעברים)
+TRANSITIONS = "whip_punch"
 
 
 @dataclass
@@ -89,10 +91,14 @@ def word_gaps(words: list, voice_offset: float = 0.0) -> list[float]:
     return [voice_offset + (a.end + b.start) / 2 for a, b in zip(words, words[1:])]
 
 
-def pace_cuts(start: float, end: float, gaps: list[float], lo: float = SHOT_MIN,
-              hi: float = SHOT_MAX, target: float = SHOT_TARGET) -> list[float]:
+def pace_cuts(start: float, end: float, gaps: list[float], lo: float | None = None,
+              hi: float | None = None, target: float | None = None) -> list[float]:
     """נקודות חיתוך בין start ל-end: כל קטע 1-1.5 שניות, נצמד להפסקה בין מילים כשיש.
-    השארית בסוף לא קצרה מ-lo: 1.5-2 שניות = קטע אחרון אחד, 2-2.5 = שני קטעים שווים."""
+    השארית בסוף לא קצרה מ-lo: 1.5-2 שניות = קטע אחרון אחד, 2-2.5 = שני קטעים שווים.
+    בלי lo / hi / target - הערכים של המודול (מעבדת התוכן יכולה לשנות אותם)."""
+    lo = SHOT_MIN if lo is None else lo
+    hi = SHOT_MAX if hi is None else hi
+    target = SHOT_TARGET if target is None else target
     cuts: list[float] = []
     t = start
     while end - t > hi:
@@ -196,11 +202,16 @@ def _kinds(variant: str, count: int, problem_shots: int) -> list[str]:
 
 
 def _transitions(shots: list[Shot]) -> None:
-    """מעבר לכל חיתוך: whip בין shots מאותו סוג "רחב", punch כשנכנסים לתקריב / לפתרון / למחיר."""
+    """מעבר לכל חיתוך: whip בין shots מאותו סוג "רחב", punch כשנכנסים לתקריב / לפתרון / למחיר.
+    TRANSITIONS = punch: רק punch; cut: בלי מעברים בכלל."""
+    if TRANSITIONS == "cut":
+        for shot in shots:
+            shot.enter = shot.exit = ""
+        return
     for prev, cur in zip(shots, shots[1:]):
         if prev.kind == "hidden":
             continue
-        if cur.kind in ("detail", "solution", "card"):
+        if cur.kind in ("detail", "solution", "card") or TRANSITIONS == "punch":
             cur.enter = "punch"
         else:
             prev.exit, cur.enter = "whip", "whip"
@@ -252,7 +263,7 @@ def plan_shots(variant: str, infos: list[ImageInfo], total: float, bounds: list[
     card = max(card, body_start + SHOT_MIN) if with_card else card
     if card - body_start >= SHOT_MIN:
         body = plan_body(body_start, card, gaps, None, picker, bounds, variant)
-        if not hidden:
+        if not hidden and TRANSITIONS != "cut":
             body[0].enter = "punch"    # פתיחה ב-zoom-punch: עוצר את הגלילה
         shots += body
     if with_card:
@@ -269,7 +280,8 @@ def shots_between(start: float, end: float, infos: list[ImageInfo], words: list 
     picker = _Picker(infos)
     shots = plan_body(start, end, word_gaps(words or [], voice_offset), ["detail", "hero"], picker,
                       [0.0], direction=direction)
-    shots[0].enter = "punch"
+    if TRANSITIONS != "cut":
+        shots[0].enter = "punch"
     _transitions(shots)
     return shots
 

@@ -164,14 +164,9 @@ class FalAvatar:
 
     # ----- הפקה -----
 
-    def generate(self, audio: Path, out: Path, seconds: float | None = None) -> Path:
-        """שולח לתור של fal, מחכה לסיום ומוריד את הקליפ.
-
-        העלות נרשמת לפי המשך בפועל (duration בתשובה של fal); בלי - לפי seconds (אורך האודיו)."""
-        payload = {**(self.cfg.get("extra_input") or {}),
-                   self.cfg["image_field"]: data_uri(self.image),
-                   self.cfg["audio_field"]: data_uri(audio)}
-        job = self._json("POST", f"{QUEUE_URL}/{self.cfg['model']}", json=payload)
+    def run(self, model: str, payload: dict) -> dict:
+        """שולח בקשה לתור של fal ומחכה לסיום. מחזיר את התשובה (JSON) - לכל מודל בתור."""
+        job = self._json("POST", f"{QUEUE_URL}/{model}", json=payload)
         status_url, response_url = job.get("status_url"), job.get("response_url")
         if not status_url or not response_url:
             raise AvatarError("fal: התור לא החזיר status_url / response_url")
@@ -188,12 +183,25 @@ class FalAvatar:
             if time.monotonic() > deadline:
                 raise AvatarError("fal: חרגנו מזמן ההמתנה לקליפ")
             self.sleep(float(self.cfg["poll_seconds"]))
-        result = self._json("GET", response_url)
+        return self._json("GET", response_url)
+
+    def save_video(self, result: dict, out: Path) -> Path:
+        """מוריד את video.url מהתשובה של fal ל-out."""
         url = (result.get("video") or {}).get("url") if isinstance(result.get("video"), dict) else None
         if not url:
             raise AvatarError("fal: בתשובה אין video.url")
         out.parent.mkdir(parents=True, exist_ok=True)
-        self._download(url, out)
+        return self._download(url, out)
+
+    def generate(self, audio: Path, out: Path, seconds: float | None = None) -> Path:
+        """שולח לתור של fal, מחכה לסיום ומוריד את הקליפ.
+
+        העלות נרשמת לפי המשך בפועל (duration בתשובה של fal); בלי - לפי seconds (אורך האודיו)."""
+        payload = {**(self.cfg.get("extra_input") or {}),
+                   self.cfg["image_field"]: data_uri(self.image),
+                   self.cfg["audio_field"]: data_uri(audio)}
+        result = self.run(self.cfg["model"], payload)
+        self.save_video(result, out)
         from src.finance.ledger import track_fal_seconds
         track_fal_seconds(_duration(result) or seconds, self.cfg["model"])
         log.info("קליפ פתיחה נוצר ב-fal (%s)", self.cfg["model"])

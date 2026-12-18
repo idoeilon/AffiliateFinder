@@ -48,8 +48,9 @@ class Chunk:
         return self.words[-1].end
 
 
-def chunk_words(words: list[Word], font_path: Path, max_words: int = MAX_WORDS) -> list[Chunk]:
-    """קטעים קצרים שנכנסים בשורה אחת ברוחב ה-safe zone."""
+def chunk_words(words: list[Word], font_path: Path, max_words: int | None = None) -> list[Chunk]:
+    """קטעים קצרים שנכנסים בשורה אחת ברוחב ה-safe zone (עד max_words, ברירת מחדל MAX_WORDS)."""
+    max_words = MAX_WORDS if max_words is None else max_words
     font = _font(font_path, CAPTION_SIZE, "Black")
     limit = MAX_BOX_WIDTH - 2 * PAD_X
     chunks: list[Chunk] = []

@@ -1,0 +1,203 @@
+"""וריאנט ניסיוני "נועה מדברת" (--talk): Veo מ-fal ואז lip-sync עם הקריינות של דנית.
+
+1. Veo (image-to-video, בלי אודיו, 4 שניות, 9:16): נועה מתמונת הבסיס מדברת למצלמה בטבעיות.
+   הקליפ הזה לא תלוי בטקסט, ולכן נשמר ב-cache לפי התמונה וה-prompt ומשמש כמה מוצרים.
+2. lip-sync (ברירת מחדל sync lipsync-2-pro) על הקליפ, עם משפט הפתיחה מתוך הקריינות של
+   המוצר (opening_line - המשפט הראשון, עד אורך הקליפ).
+3. cache לפי טקסט ה-hook (+ התמונה והמודלים): אותו hook = אותו קובץ, בלי עלות.
+
+המודלים והשדות נלקחו מהטיפוסים של @fal-ai/client 1.11.0 (sync-lipsync/v2: video_url,
+audio_url, sync_mode) ומה-OpenAPI של fal-ai/veo3.1/fast/image-to-video (prompt, image_url,
+aspect_ratio, duration "4s"/"6s"/"8s", resolution, generate_audio, negative_prompt).
+העלות נרשמת ביומן העלויות לכל קליפ, לפי השניות ומחירון fal ב-lab.yaml.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import logging
+import shutil
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+from src.avatar.fal import AvatarError, FalAvatar, _duration, cut_audio, opening_line
+
+log = logging.getLogger(__name__)
+
+
+class TalkError(RuntimeError):
+    pass
+
+
+@dataclass
+class TalkClip:
+    path: Path
+    text: str            # מה שנועה אומרת בקליפ
+    seconds: float       # אורך הפתיחה בריל
+    cost_usd: float      # 0 = מה-cache
+    veo_cached: bool = False
+
+    def intro(self, crossfade: float) -> dict:
+        """פרמטרי פתיחה ל-render_reel (הקול מתחיל יחד עם הקליפ)."""
+        return {"intro": self.path, "intro_seconds": self.seconds, "crossfade": crossfade}
+
+
+def find_image(candidates: list[str], root: Path = Path(".")) -> Path:
+    for name in candidates:
+        path = Path(name) if Path(name).is_absolute() else root / name
+        if path.is_file():
+            return path
+    raise TalkError("לא נמצאה תמונת בסיס של נועה (talk.images ב-lab.yaml): " + ", ".join(candidates))
+
+
+def _digest(*parts) -> str:
+    h = hashlib.sha256()
+    for part in parts:
+        h.update(part if isinstance(part, bytes) else str(part).encode("utf-8"))
+        h.update(b"|")
+    return h.hexdigest()[:20]
+
+
+def jpeg_data_uri(image: Path, max_side: int = 1344) -> str:
+    """התמונה כ-JPEG (קטן בהרבה מ-PNG) ב-data URI."""
+    import base64
+
+    from PIL import Image
+    with Image.open(image) as img:
+        img = img.convert("RGB")
+        img.thumbnail((max_side, max_side))
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=92)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def probe_seconds(path: Path, ffmpeg: str = "ffmpeg") -> float:
+    probe = shutil.which("ffprobe") or shutil.which(str(Path(shutil.which(ffmpeg) or ffmpeg).with_name("ffprobe")))
+    if not probe:
+        return 0.0
+    out = subprocess.run([probe, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                         capture_output=True, text=True)
+    try:
+        return float(out.stdout.strip())
+    except ValueError:
+        return 0.0
+
+
+class TalkMaker:
+    """קליפי "נועה מדברת" עם cache ומונה קליפים לריצה."""
+
+    def __init__(self, fal_key: str, cfg: dict, cache_dir: Path, client: FalAvatar | None = None,
+                 ffmpeg: str = "ffmpeg"):
+        self.cfg = cfg
+        self.image = find_image(list(cfg["images"]))
+        self.cache_dir = Path(cache_dir)
+        self.ffmpeg = ffmpeg
+        self.made = 0   # קליפים חדשים בריצה הזו (לא מה-cache)
+        try:
+            self.fal = client or FalAvatar(fal_key, {"image_path": str(self.image), "timeout_seconds": 600,
+                                                     "poll_seconds": 5}, self.cache_dir)
+        except AvatarError as exc:
+            raise TalkError(str(exc)) from None
+        self._image_hash = hashlib.sha256(self.image.read_bytes()).hexdigest()
+
+    # ----- מפתחות cache -----
+
+    def veo_key(self) -> str:
+        c = self.cfg
+        return _digest(self._image_hash, c["veo_model"], c["prompt"], c["negative_prompt"], c["veo_seconds"],
+                       c["resolution"])
+
+    def clip_key(self, text: str) -> str:
+        c = self.cfg
+        return _digest(" ".join(text.split()), self.veo_key(), c["lipsync_model"], c["sync_mode"])
+
+    def hook(self, words: list) -> tuple[str, float]:
+        """משפט הפתיחה מהקריינות, עד אורך קליפ ה-Veo (פחות מרווח קטן)."""
+        return opening_line(words, float(self.cfg["veo_seconds"]) - 0.2)
+
+    def cached(self, words: list) -> Path | None:
+        text, _ = self.hook(words)
+        path = self.cache_dir / f"talk_{self.clip_key(text)}.mp4" if text else None
+        return path if path and path.exists() and path.stat().st_size > 0 else None
+
+    def estimate(self, words: list) -> float:
+        """כמה יעלה קליפ חדש למוצר (0 אם ה-hook כבר ב-cache)."""
+        text, seconds = self.hook(words)
+        if not text or self.cached(words):
+            return 0.0
+        veo = self.cache_dir / f"veo_{self.veo_key()}.mp4"
+        cost = 0.0 if veo.exists() else float(self.cfg["veo_seconds"]) * float(self.cfg["veo_per_second"])
+        return round(cost + seconds * float(self.cfg["lipsync_per_second"]), 4)
+
+    # ----- הפקה -----
+
+    def _veo(self) -> tuple[Path, str, float]:
+        """קליפ הבסיס (Veo, בלי אודיו). מחזיר (קובץ, כתובת ב-fal או "", עלות)."""
+        c = self.cfg
+        out = self.cache_dir / f"veo_{self.veo_key()}.mp4"
+        meta = out.with_suffix(".json")
+        if out.exists() and out.stat().st_size > 0:
+            url = json.loads(meta.read_text(encoding="utf-8")).get("url", "") if meta.exists() else ""
+            return out, url, 0.0
+        seconds = int(c["veo_seconds"])
+        payload = {"prompt": c["prompt"], "image_url": jpeg_data_uri(self.image), "aspect_ratio": "9:16",
+                   "duration": f"{seconds}s", "resolution": c["resolution"], "generate_audio": False,
+                   "negative_prompt": c["negative_prompt"]}
+        log.info("נועה מדברת: Veo (%s, %d שניות)", c["veo_model"], seconds)
+        result = self.fal.run(c["veo_model"], payload)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.fal.save_video(result, out)
+        url = (result.get("video") or {}).get("url", "") if isinstance(result.get("video"), dict) else ""
+        meta.write_text(json.dumps({"url": url, "model": c["veo_model"]}), encoding="utf-8")
+        cost = seconds * float(c["veo_per_second"])
+        from src.finance.ledger import track_fal_usd
+        track_fal_usd(seconds, "seconds", cost, f"{c['veo_model']} (lab talk)")
+        return out, url, cost
+
+    def clip(self, words: list, voice: Path, workdir: Path) -> TalkClip | None:
+        """קליפ "נועה מדברת" למוצר. None = אין משפט פתיחה בקריינות."""
+        c = self.cfg
+        text, seconds = self.hook(words)
+        if not text or seconds < 0.8:
+            return None
+        cached = self.cached(words)
+        if cached:
+            log.info("נועה מדברת מה-cache: \"%s\"", text)
+            return TalkClip(cached, text, self._intro_seconds(cached, seconds), 0.0, True)
+        workdir.mkdir(parents=True, exist_ok=True)
+        try:
+            veo, url, veo_cost = self._veo()
+            audio = cut_audio(voice, seconds, workdir / "talk_hook.mp3", self.ffmpeg)
+            from src.avatar.fal import data_uri
+            payload = {"video_url": url or data_uri(veo), "audio_url": data_uri(audio),
+                       "sync_mode": c["sync_mode"]}
+            log.info("נועה מדברת: lip-sync (%s) - \"%s\"", c["lipsync_model"], text)
+            try:
+                result = self.fal.run(c["lipsync_model"], payload)
+            except AvatarError:
+                if not url:
+                    raise
+                # הכתובת של Veo ב-fal פגה (קליפ ישן מה-cache): שולחים את הקובץ עצמו
+                result = self.fal.run(c["lipsync_model"], {**payload, "video_url": data_uri(veo)})
+            out = self.cache_dir / f"talk_{self.clip_key(text)}.mp4"
+            tmp = out.with_suffix(".part.mp4")
+            self.fal.save_video(result, tmp)
+            tmp.replace(out)
+        except AvatarError as exc:
+            raise TalkError(str(exc)) from None
+        billed = _duration(result) or seconds
+        sync_cost = round(billed * float(c["lipsync_per_second"]), 4)
+        from src.finance.ledger import track_fal_usd
+        track_fal_usd(billed, "seconds", sync_cost, f"{c['lipsync_model']} (lab talk)")
+        self.made += 1
+        return TalkClip(out, text, self._intro_seconds(out, seconds), round(veo_cost + sync_cost, 4),
+                        veo_cost == 0)
+
+    def _intro_seconds(self, clip: Path, spoken: float) -> float:
+        """אורך הפתיחה: עד סוף המשפט (+ רגע), ולא יותר מהקליפ עצמו."""
+        actual = probe_seconds(clip, self.ffmpeg)
+        target = spoken + 0.3
+        return round(min(actual, target) if actual else spoken, 3)

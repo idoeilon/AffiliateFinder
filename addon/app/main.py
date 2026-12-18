@@ -9,6 +9,7 @@
   python main.py --content                 # תוכן מהטופ האחרון ב-DB, שליחה לטלגרם
   python main.py --content --dry-run       # טיוטות ממקור הדמה, מודפסות, בלי שליחה
   python main.py --report                  # הדוח היומי עכשיו (מודפס, ונשלח אם יש טלגרם)
+  python main.py --lab --talk              # מעבדת תוכן: ריל לכל מוצר × וריאנט, בלי שליחה (output/lab/)
 """
 
 from __future__ import annotations
@@ -83,6 +84,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--once", action="store_true", help="עם --supervisor: סבב אחד ויציאה")
     parser.add_argument("--downgrade-db", action="store_true",
                         help="הכנת ה-DB לחזרה ל-0.9.1 (מסיר account_id, עם גיבוי) ויציאה")
+    parser.add_argument("--lab", action="store_true",
+                        help="מעבדת תוכן: כל השרשרת בלי טלגרם ובלי פרסום, פלט ב-output/lab/")
+    parser.add_argument("--products", help="עם --lab: מזהי מוצרים מופרדים בפסיק (בלי = בחירה רגילה)")
+    parser.add_argument("--count", type=int, help="עם --lab: כמה מוצרים לבחור (ברירת מחדל ב-lab.yaml)")
+    parser.add_argument("--variants", help="עם --lab: all או video_first,img_parallax,img_problem,img_details")
+    parser.add_argument("--talk", type=int, nargs="?", const=1, default=0,
+                        help="עם --lab: וריאנט 'נועה מדברת' (Veo + lip-sync) ל-N המוצרים הראשונים (ברירת מחדל 1)")
+    parser.add_argument("--reuse", action="store_true",
+                        help="עם --lab: התסריט והקריינות מהריצה הקודמת, רינדור בלבד")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
@@ -124,6 +134,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_pipeline(sources, run_config, output_dir, top_n)
 
     db_path = output_dir / "affiliate_finder.db"
+    if args.lab:   # לפני כל מה שכותב ל-DB של הייצור: המעבדה רק קוראת ממנו
+        return lab_command(args, config, db_path, output_dir)
     if args.downgrade_db:
         from src.core.migrations import downgrade
         tables = downgrade(db_path)
@@ -903,6 +915,21 @@ def run_content_safely(products: list[Product], config: dict, db_path: Path,
         except Exception:
             log.exception("גם הדיווח לטלגרם נכשל")
         return 0
+
+
+def lab_command(args, config: dict, db_path: Path, output_dir: Path) -> int:
+    """--lab: מעבדת התוכן (src/lab/runner.py). שום דבר לא נשלח ולא נכתב ל-DB של הייצור."""
+    from src.lab.runner import LabError, LabOptions, parse_products, parse_variants, run_lab
+    try:
+        opts = LabOptions(products=parse_products(args.products), count=args.count,
+                          variants=parse_variants(args.variants), talk=max(0, int(args.talk or 0)),
+                          reuse=args.reuse)
+        index = run_lab(opts, config, db_path, output_dir, get_content_credentials())
+    except (LabError, ValueError) as exc:
+        log.error("מעבדה: %s", exc)
+        return 1
+    print(f"מעבדת תוכן: {index.resolve()}")
+    return 0
 
 
 def content_command(dry_run: bool, job, config: dict, db_path: Path, output_dir: Path) -> int:
