@@ -171,8 +171,8 @@ class TalkMaker:
         try:
             veo, url, veo_cost = self._veo()
             audio = cut_audio(voice, seconds, workdir / "talk_hook.mp3", self.ffmpeg)
-            from src.avatar.fal import data_uri
-            payload = {"video_url": url or data_uri(veo), "audio_url": data_uri(audio),
+            # sync-lipsync מקבל רק כתובות https ציבוריות (לא data URI): האודיו מועלה לאחסון של fal
+            payload = {"video_url": url or self.fal.upload(veo), "audio_url": self.fal.upload(audio),
                        "sync_mode": c["sync_mode"]}
             log.info("נועה מדברת: lip-sync (%s) - \"%s\"", c["lipsync_model"], text)
             try:
@@ -180,8 +180,8 @@ class TalkMaker:
             except AvatarError:
                 if not url:
                     raise
-                # הכתובת של Veo ב-fal פגה (קליפ ישן מה-cache): שולחים את הקובץ עצמו
-                result = self.fal.run(c["lipsync_model"], {**payload, "video_url": data_uri(veo)})
+                # הכתובת של Veo ב-fal פגה (קליפ ישן מה-cache): מעלים את הקובץ מחדש
+                result = self.fal.run(c["lipsync_model"], {**payload, "video_url": self.fal.upload(veo)})
             out = self.cache_dir / f"talk_{self.clip_key(text)}.mp4"
             tmp = out.with_suffix(".part.mp4")
             self.fal.save_video(result, tmp)

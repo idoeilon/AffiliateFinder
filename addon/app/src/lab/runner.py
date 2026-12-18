@@ -452,7 +452,7 @@ def render_variant(draft: Draft, variant: str, pdir: Path, ctx: Context, track=N
     from src.content.video import VideoError, find_tool, render_reel
     from src.voice.base import load_words
     cfg = ctx.cfg
-    label = LABELS[variant] + (f" ({LABELS[base]})" if variant == "talk" else "")
+    label = LABELS[variant] + (f" · {LABELS[base]}" if variant == "talk" else "")   # בלי סוגריים (RTL)
     result = {"variant": variant, "label": label}
     d = copy.copy(draft)
     d.warnings, d.visual_qa = list(draft.warnings), {}
