@@ -43,22 +43,27 @@ LAB_DEFAULTS: dict = {
     "talk": {
         "max_clips": 2,                 # יותר קליפים בריצה אחת - רק באישור
         # תמונת הבסיס של נועה: הראשונה שקיימת
-        "images": ["assets/avatar/noa9_6.png", "assets/avatar/noa9_3.png",
-                   "output/stage4e_demo/noa9_6.png", "output/stage4e_demo/noa9_3.png"],
+        "images": ["assets/avatar/noa_canonical.png"],   # הדמות הקנונית (כמו בלוגו)
         "veo_model": "fal-ai/veo3.1/fast/image-to-video",
         "veo_seconds": 4,               # 4 / 6 / 8 (מה ש-Veo 3.1 מקבל)
         "resolution": "720p",
         "veo_per_second": 0.10,         # מחירון fal, Veo 3.1 Fast בלי אודיו
-        "prompt": ("The woman looks into the camera and talks naturally, like a friendly vlogger "
-                   "recommending something. Subtle natural head movements, one gentle hand gesture, "
-                   "calm relaxed facial expressions, soft blinking. Static camera, same kitchen "
-                   "background and lighting. No exaggerated expressions."),
-        "negative_prompt": ("exaggerated expressions, fast movements, shouting, laughing, camera "
-                            "movement, zoom, text, subtitles, watermark, extra fingers, distorted face"),
+        "prompt": ("Keep the woman exactly as in the image: the same face, the same loose shoulder-length "
+                   "wavy hair, the same plain white t-shirt, the same kitchen and lighting. Do not change "
+                   "her identity, hairstyle or clothes. She looks into the camera and talks naturally, "
+                   "like a friendly vlogger recommending something: calm relaxed expressions, soft "
+                   "blinking, subtle natural head movements and one gentle hand gesture. Static camera."),
+        "negative_prompt": ("different person, face change, identity change, different hairstyle, tied hair, "
+                            "ponytail, bun, apron, different clothes, exaggerated expressions, fast movements, "
+                            "shouting, laughing, camera movement, zoom, text, subtitles, watermark, "
+                            "extra fingers, distorted face"),
         "lipsync_model": "fal-ai/sync-lipsync/v2/pro",
         "lipsync_per_second": 0.083,    # מחירון fal: lipsync-2 = $3 לדקה, pro ≈ פי 1.67
         "sync_mode": "cut_off",
         "crossfade": 0.3,
+        # בדיקת זהות (src/lab/identity.py): דמיון פנים SFace מול תמונת הבסיס. כיול: אותה דמות
+        # 0.67-0.88, דורות קודמים של נועה (פנים אחרות) 0.30-0.55
+        "identity": {"enabled": True, "threshold": 0.60, "frames": 8},
     },
 }
 

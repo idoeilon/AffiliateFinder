@@ -174,7 +174,7 @@ avatar:
   # בתחילת הריל, עם crossfade לסצנות. דורש FAL_KEY (fal_key ב-add-on). ברירת מחדל: כבוי.
   # avatar_enabled / avatar_image_path ב-add-on דורסים. משפט פתיחה זהה = מה-cache, בלי לייצר מחדש.
   enabled: false
-  image_path: assets/avatar/noa.png     # תמונת הבסיס של נועה (פנים מול המצלמה, 9:16 או ריבוע)
+  image_path: assets/avatar/noa_canonical.png   # הדמות הקנונית של נועה (כמו בלוגו): שיער פזור, טישירט לבן
   # מודל talking-head ב-fal (ניתן להחלפה). ברירת מחדל: Kling AI Avatar v2 Standard
   model: fal-ai/kling-video/ai-avatar/v2/standard
   image_field: image_url                # שם שדה התמונה בקלט המודל

@@ -31,11 +31,8 @@ style:
 
 talk:                        # --talk: "נועה מדברת" (ניסיוני)
   max_clips: 2               # יותר קליפים חדשים בריצה אחת - רק באישור
-  images:                    # תמונת הבסיס: הראשונה שקיימת
-    - assets/avatar/noa9_6.png
-    - assets/avatar/noa9_3.png
-    - output/stage4e_demo/noa9_6.png
-    - output/stage4e_demo/noa9_3.png
+  images:                    # תמונת הבסיס: הראשונה שקיימת. ברירת המחדל: הדמות הקנונית (כמו בלוגו)
+    - assets/avatar/noa_canonical.png
   veo_model: fal-ai/veo3.1/fast/image-to-video
   veo_seconds: 4             # 4 / 6 / 8
   resolution: 720p
@@ -44,3 +41,7 @@ talk:                        # --talk: "נועה מדברת" (ניסיוני)
   lipsync_per_second: 0.083  # מחירון fal: lipsync-2 = $3 לדקה, pro ≈ פי 1.67
   sync_mode: cut_off
   crossfade: 0.3
+  identity:                  # בדיקת זהות: דמיון פנים (SFace) של הקליפ מול תמונת הבסיס; מתחת לסף - לא בשימוש
+    enabled: true
+    threshold: 0.60          # כיול: אותה דמות 0.67-0.88, דמויות אחרות של נועה 0.30-0.55
+    frames: 8

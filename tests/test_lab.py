@@ -15,7 +15,7 @@ from src.content.writer import Draft
 from src.core.models import Product
 from src.core.storage import save_sqlite
 from src.finance.ledger import CostLedger, get_ledger, set_ledger
-from src.lab import runner, style, talk
+from src.lab import identity, runner, style, talk
 from src.lab.runner import Budget, BudgetStop, LabOptions, draft_from_state, draft_state, run_lab
 from src.voice.base import VoiceResult, Word
 
@@ -194,7 +194,8 @@ def talk_maker(tmp_path, monkeypatch):
     monkeypatch.setattr(talk, "probe_seconds", lambda path, ffmpeg="ffmpeg": 4.0)
     cfg = {**style.LAB_DEFAULTS["talk"], "images": [str(tmp_path / "missing.png"), str(image)]}
     fal = FakeFal()
-    return talk.TalkMaker("k", cfg, tmp_path / "cache", client=fal), fal
+    return talk.TalkMaker("k", cfg, tmp_path / "cache", client=fal,
+                          identity=lambda path: identity.IdentityResult(True, 0.8, 0.7, 8, 8)), fal
 
 
 def test_talk_clip_veo_then_lipsync_with_cache_and_costs(talk_maker, tmp_path):
@@ -431,3 +432,52 @@ def test_fal_upload_sends_key_only_to_initiate(tmp_path):
     assert body == {"content_type": "audio/mpeg", "file_name": "hook.mp3"}
     assert (m2, u2, data) == ("PUT", "https://storage.example/put?sig=1", b"mp3")
     assert "secret-key" not in str(h2)
+
+
+def test_identity_judge():
+    ok = identity.judge([0.7, 0.8, 0.65, None, 0.75, 0.72, 0.9, 0.68], 0.6)
+    assert ok.ok and ok.faces == 7 and ok.median == 0.72 and ok.lowest == 0.65
+    low = identity.judge([0.5, 0.55, 0.58, 0.62], 0.6)
+    assert not low.ok and "0.6" in low.reason and low.median == 0.565
+    few = identity.judge([0.9, None, None, None], 0.6)
+    assert not few.ok and "מחצית" in few.reason
+    assert not identity.judge([], 0.6).ok
+    assert "נכשלה" in low.text() and "מתחת לסף 0.6" in low.text()
+
+
+def test_canonical_image_is_default():
+    from src.avatar.fal import AVATAR_DEFAULTS
+    root = Path(__file__).resolve().parent.parent
+    assert (root / "assets/avatar/noa_canonical.png").exists()
+    assert AVATAR_DEFAULTS["image_path"] == "assets/avatar/noa_canonical.png"
+    assert style.LAB_DEFAULTS["talk"]["images"][0] == "assets/avatar/noa_canonical.png"
+    assert "Do not change her identity" in style.LAB_DEFAULTS["talk"]["prompt"]
+
+
+def test_veo_with_wrong_face_is_rejected_before_lipsync(talk_maker, tmp_path):
+    maker, fal = talk_maker
+    maker._identity = lambda path: identity.judge([0.4] * 8, 0.6)
+    with pytest.raises(talk.TalkError, match="Veo"):
+        maker.clip(words(), tmp_path / "voice.mp3", tmp_path / "w")
+    assert [c[0] for c in fal.calls] == ["fal-ai/veo3.1/fast/image-to-video"]   # בלי lip-sync
+    assert not (tmp_path / "cache" / f"veo_{maker.veo_key()}.mp4").exists()   # לא נשאר ב-cache
+    assert list((tmp_path / "cache").glob("veo_*.rejected.mp4"))
+
+
+def test_lipsync_result_with_wrong_face_is_not_used(talk_maker, tmp_path):
+    maker, fal = talk_maker
+    checks = iter([identity.judge([0.8] * 8, 0.6), identity.judge([0.3] * 8, 0.6)])
+    maker._identity = lambda path: next(checks)
+    with pytest.raises(talk.TalkError, match="lip-sync"):
+        maker.clip(words(), tmp_path / "voice.mp3", tmp_path / "w")
+    assert maker.cached(words()) is None and maker.made == 1
+
+
+def test_identity_unavailable_means_no_clip(talk_maker, tmp_path):
+    maker, fal = talk_maker
+
+    def broken(path):
+        raise identity.IdentityError("אין OpenCV")
+    maker._identity = broken
+    with pytest.raises(talk.TalkError, match="בדיקת הזהות לא רצה"):
+        maker.clip(words(), tmp_path / "voice.mp3", tmp_path / "w")

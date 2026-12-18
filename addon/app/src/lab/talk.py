@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from src.avatar.fal import AvatarError, FalAvatar, _duration, cut_audio, opening_line
+from src.lab.identity import IdentityError, IdentityResult
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +40,7 @@ class TalkClip:
     seconds: float       # אורך הפתיחה בריל
     cost_usd: float      # 0 = מה-cache
     veo_cached: bool = False
+    identity: str = ""   # תוצאת בדיקת הזהות (טקסט לגלריה)
 
     def intro(self, crossfade: float) -> dict:
         """פרמטרי פתיחה ל-render_reel (הקול מתחיל יחד עם הקליפ)."""
@@ -90,8 +92,10 @@ class TalkMaker:
     """קליפי "נועה מדברת" עם cache ומונה קליפים לריצה."""
 
     def __init__(self, fal_key: str, cfg: dict, cache_dir: Path, client: FalAvatar | None = None,
-                 ffmpeg: str = "ffmpeg"):
+                 ffmpeg: str = "ffmpeg", identity=None):
+        """identity(path) -> IdentityResult: בדיקת הזהות (לבדיקות; בלי - SFace מול תמונת הבסיס)."""
         self.cfg = cfg
+        self._identity = identity
         self.image = find_image(list(cfg["images"]))
         self.cache_dir = Path(cache_dir)
         self.ffmpeg = ffmpeg
@@ -132,6 +136,33 @@ class TalkMaker:
         cost = 0.0 if veo.exists() else float(self.cfg["veo_seconds"]) * float(self.cfg["veo_per_second"])
         return round(cost + seconds * float(self.cfg["lipsync_per_second"]), 4)
 
+    # ----- בדיקת זהות -----
+
+    def check_identity(self, clip: Path) -> IdentityResult | None:
+        """None = הבדיקה כבויה. IdentityError (אין OpenCV / מודל) = לא משתמשים בקליפ בלי בדיקה."""
+        icfg = self.cfg.get("identity") or {}
+        if not icfg.get("enabled", True):
+            return None
+        if self._identity is None:
+            from src.lab.identity import FaceMatcher, check_clip
+            matcher = FaceMatcher(self.image)
+            self._identity = lambda path: check_clip(path, matcher, float(icfg.get("threshold", 0.6)),
+                                                     int(icfg.get("frames", 8)), self.ffmpeg)
+        return self._identity(clip)
+
+    def _verify(self, clip: Path, what: str) -> str:
+        """בדיקת הזהות על קליפ; נכשלה = TalkError (הקליפ לא בשימוש). מחזיר טקסט לדיווח."""
+        try:
+            result = self.check_identity(clip)
+        except IdentityError as exc:
+            raise TalkError(f"בדיקת הזהות לא רצה ({exc}) - לא משתמשים בקליפ") from None
+        if result is None:
+            return ""
+        log.info("נועה מדברת (%s): %s", what, result.text())
+        if not result.ok:
+            raise TalkError(f"{what}: {result.text()}")
+        return result.text()
+
     # ----- הפקה -----
 
     def _veo(self) -> tuple[Path, str, float]:
@@ -151,10 +182,17 @@ class TalkMaker:
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.fal.save_video(result, out)
         url = (result.get("video") or {}).get("url", "") if isinstance(result.get("video"), dict) else ""
-        meta.write_text(json.dumps({"url": url, "model": c["veo_model"]}), encoding="utf-8")
         cost = seconds * float(c["veo_per_second"])
         from src.finance.ledger import track_fal_usd
         track_fal_usd(seconds, "seconds", cost, f"{c['veo_model']} (lab talk)")
+        try:
+            # לפני שמשלמים על lip-sync: הפנים בקליפ הן של נועה?
+            self._verify(out, "קליפ Veo")
+        except TalkError:
+            # לא נשאר ב-cache: הריצה הבאה תייצר קליפ חדש (Veo לא דטרמיניסטי)
+            out.replace(out.with_name(out.stem + ".rejected.mp4"))
+            raise
+        meta.write_text(json.dumps({"url": url, "model": c["veo_model"]}), encoding="utf-8")
         return out, url, cost
 
     def clip(self, words: list, voice: Path, workdir: Path) -> TalkClip | None:
@@ -185,7 +223,6 @@ class TalkMaker:
             out = self.cache_dir / f"talk_{self.clip_key(text)}.mp4"
             tmp = out.with_suffix(".part.mp4")
             self.fal.save_video(result, tmp)
-            tmp.replace(out)
         except AvatarError as exc:
             raise TalkError(str(exc)) from None
         billed = _duration(result) or seconds
@@ -193,8 +230,14 @@ class TalkMaker:
         from src.finance.ledger import track_fal_usd
         track_fal_usd(billed, "seconds", sync_cost, f"{c['lipsync_model']} (lab talk)")
         self.made += 1
+        try:   # גם אחרי ה-lip-sync (הפה והפנים משתנים)
+            identity = self._verify(tmp, "אחרי lip-sync")
+        except TalkError:
+            tmp.replace(out.with_name(out.stem + ".rejected.mp4"))
+            raise
+        tmp.replace(out)
         return TalkClip(out, text, self._intro_seconds(out, seconds), round(veo_cost + sync_cost, 4),
-                        veo_cost == 0)
+                        veo_cost == 0, identity)
 
     def _intro_seconds(self, clip: Path, spoken: float) -> float:
         """אורך הפתיחה: עד סוף המשפט (+ רגע), ולא יותר מהקליפ עצמו."""
