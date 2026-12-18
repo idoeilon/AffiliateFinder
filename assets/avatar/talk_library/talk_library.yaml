@@ -1,0 +1,30 @@
+# ספריית "נועה מדברת" (scripts/make_talk_library.py): קליפי Veo מ-noa_neutral.png, בלי אודיו,
+# לפי רגש (problem / curious / fact / excited). כל קליפ עבר בדיקת זהות (SFace מול noa_canonical.png,
+# סף 0.60). בכל ריל: הרגש לפי סוג ה-hook, קליפ אקראי ממנו (לא אותו קליפ פעמיים ברצף) ו-lip-sync
+# רק על ה-hook (src/avatar/talk.py).
+# identity = דמיון חציוני, lowest = הפריים הכי רחוק; face = מיקום הפנים כשבר מהפריים [x0, y0, x1, y1]
+clips:
+- file: talk_problem_1.mp4
+  name: problem_1
+  emotion: problem
+  description: בעיה מוכרת - גבות מתכווצות, "אוף, מכירים?"
+  identity: 0.686
+  lowest: 0.597
+  seconds: 4.0
+  face:
+  - 0.296
+  - 0.1899
+  - 0.7689
+  - 0.5731
+- file: talk_problem_2.mp4
+  name: problem_2
+  emotion: problem
+  description: בעיה מוכרת - אמפתיה, יד קטנה
+  identity: 0.699
+  lowest: 0.657
+  seconds: 4.0
+  face:
+  - 0.3126
+  - 0.1917
+  - 0.7689
+  - 0.5312
