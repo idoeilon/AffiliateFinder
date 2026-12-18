@@ -44,6 +44,8 @@ LAB_DEFAULTS: dict = {
     },
     "talk": {
         "max_clips": 2,                 # יותר קליפים בריצה אחת - רק באישור
+        # library = הספרייה של הייצור (רגש לפי ה-hook + lip-sync); veo = קליפ Veo חדש לריצה
+        "source": "library",
         # תמונת הבסיס של נועה: הראשונה שקיימת
         "images": ["assets/avatar/noa_canonical.png"],   # הדמות הקנונית (כמו בלוגו)
         "veo_model": "fal-ai/veo3.1/fast/image-to-video",

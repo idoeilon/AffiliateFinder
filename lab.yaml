@@ -29,8 +29,11 @@ style:
     max: 2.5
   speech_speed: 1.1          # מהירות הדיבור של דנית (ElevenLabs speed, 0.7-1.2)
 
-talk:                        # --talk: "נועה מדברת" (ניסיוני)
+talk:                        # --talk: "נועה מדברת"
   max_clips: 2               # יותר קליפים חדשים בריצה אחת - רק באישור
+  # library = הספרייה של הייצור (assets/avatar/talk_library): הרגש לפי סוג ה-hook, lip-sync בלבד -
+  # בדיוק מה שירוץ בייצור. veo = קליפ Veo חדש לכל ריצה (השדות למטה: veo_model, resolution...)
+  source: library
   images:                    # תמונת הבסיס: הראשונה שקיימת. ברירת המחדל: הדמות הקנונית (כמו בלוגו)
     - assets/avatar/noa_canonical.png
   veo_model: fal-ai/veo3.1/fast/image-to-video

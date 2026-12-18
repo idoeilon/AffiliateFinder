@@ -317,10 +317,14 @@ python main.py --content             # מהטופ האחרון ב-DB, שליחה
 
 `avatar.mode: talk` (`avatar_mode` ב-add-on). כל ריל נפתח בנועה שאומרת את ה-hook:
 
-- **ספרייה מוכנה** (`assets/avatar/talk_library/`): 6 קליפים של Veo 3.1 Fast מהדמות הקנונית, בלי
-  אודיו, 4 שניות כל אחד, עם תנועה קצת אחרת (חיוך, הרמת גבות, יד, הטיית ראש, הנהון, מבט הצידה).
-  כל קליפ עבר בדיקת זהות. נוצרת פעם אחת: `python scripts/make_talk_library.py library`.
-- **בכל ריל** (`src/avatar/talk.py`): קליפ אקראי מהספרייה (לא אותו קליפ פעמיים ברצף), ו-lip-sync
+- **תמונת בסיס ניטרלית** (`assets/avatar/noa_neutral.png`): אותה נועה (פנים, שיער, טישירט) עם פה סגור
+  ובלי חיוך, מ-image-edit (Nano Banana) של הקנונית, עם בדיקת זהות. כל קליפי Veo מתחילים ממנה.
+- **ספרייה לפי רגש** (`assets/avatar/talk_library/`): 2 קליפים של Veo 3.1 Fast (בלי אודיו, 4 שניות) לכל
+  רגש: problem (גבות מתכווצות, "אוף, מכירים?"), curious ("רגע, תראו"), fact (ניטרלית-חמה), excited
+  (חיוך קטן וטבעי). הבעות מאופקות, בלי חיוך גדול. כל קליפ עבר בדיקת זהות.
+  נוצרת פעם אחת: `python scripts/make_talk_library.py neutral` ואז `... library [--emotions problem]`.
+- **בכל ריל** (`src/avatar/talk.py`): הרגש לפי סוג ה-hook (בעיה מוכרת / POV → problem, שאלה / סקרנות →
+  curious, מספר / עובדה → fact, מחיר → excited), קליפ אקראי ממנו (לא אותו קליפ פעמיים ברצף), ו-lip-sync
   (sync-lipsync v2 pro ב-fal) רק על משפט הפתיחה מהקריינות. בערך 0.15$ לריל. אותו hook = מה-cache.
 - **בדיקת זהות על התוצאה**: SFace מול תמונת הבסיס כשיש OpenCV, ובכל מקרה השוואה לקליפ המקורי
   מהספרייה (החלק העליון של הפנים, Pillow בלבד, עובד גם ב-Pi).

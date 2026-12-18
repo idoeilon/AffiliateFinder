@@ -235,15 +235,15 @@ def talk_for(draft: Draft, talk, words: list, voice: Path | None, workdir: Path)
         return {}
     from src.avatar.talk import TalkError
     try:
-        intro = talk.opening(words, voice, workdir)
+        intro = talk.opening(words, voice, workdir, getattr(draft, "hook_type", ""))
     except (TalkError, OSError, ValueError) as exc:
         log.warning("נועה מדברת נכשלה ל-%s: %s", draft.product.id, exc)
         draft.warnings.append(f"נועה מדברת נכשלה, הפתיחה מקליפ התגובה: {exc}")
         return {}
     info = intro.pop("talk", None)
     if info:
-        log.info("נועה מדברת ל-%s: \"%s\" (%s, $%.2f)", draft.product.id, info["text"], info["clip"],
-                 info["cost_usd"])
+        log.info("נועה מדברת ל-%s: \"%s\" (%s/%s, $%.2f)", draft.product.id, info["text"], info["emotion"],
+                 info["clip"], info["cost_usd"])
     return intro
 
 

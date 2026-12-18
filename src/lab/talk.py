@@ -41,10 +41,15 @@ class TalkClip:
     cost_usd: float      # 0 = מה-cache
     veo_cached: bool = False
     identity: str = ""   # תוצאת בדיקת הזהות (טקסט לגלריה)
+    emotion: str = ""    # הרגש של הקליפ מהספרייה (problem / curious / fact / excited)
+    faces: list | None = None
 
     def intro(self, crossfade: float) -> dict:
         """פרמטרי פתיחה ל-render_reel (הקול מתחיל יחד עם הקליפ)."""
-        return {"intro": self.path, "intro_seconds": self.seconds, "crossfade": crossfade}
+        params = {"intro": self.path, "intro_seconds": self.seconds, "crossfade": crossfade}
+        if self.faces:
+            params["intro_faces"] = self.faces
+        return params
 
 
 def find_image(candidates: list[str], root: Path = Path(".")) -> Path:
@@ -195,8 +200,8 @@ class TalkMaker:
         meta.write_text(json.dumps({"url": url, "model": c["veo_model"]}), encoding="utf-8")
         return out, url, cost
 
-    def clip(self, words: list, voice: Path, workdir: Path) -> TalkClip | None:
-        """קליפ "נועה מדברת" למוצר. None = אין משפט פתיחה בקריינות."""
+    def clip(self, words: list, voice: Path, workdir: Path, hook_type: str = "") -> TalkClip | None:
+        """קליפ "נועה מדברת" למוצר (Veo לכל ריצה; hook_type לא משנה כאן). None = אין משפט פתיחה."""
         c = self.cfg
         text, seconds = self.hook(words)
         if not text or seconds < 0.8:
@@ -244,3 +249,51 @@ class TalkMaker:
         actual = probe_seconds(clip, self.ffmpeg)
         target = spoken + 0.3
         return round(min(actual, target) if actual else spoken, 3)
+
+class LibraryTalk:
+    """--talk מהספרייה של הייצור (src/avatar/talk.py, talk.source: library): הרגש לפי סוג ה-hook,
+    קליפ מהספרייה ו-lip-sync בלבד - בדיוק מה שירוץ בייצור. אותו ממשק כמו TalkMaker."""
+
+    def __init__(self, fal_key: str, cfg: dict, cache_dir: Path, ffmpeg: str = "ffmpeg", opening=None):
+        from src.avatar import talk as prod
+        self.cfg = cfg
+        self.made = 0
+        if opening is None:
+            clips = prod.load_library(cfg.get("library") or prod.TALK_DEFAULTS["library"])
+            if not clips:
+                raise TalkError("ספריית נועה מדברת ריקה (scripts/make_talk_library.py library)")
+            image = find_image(list(cfg["images"]))
+            try:
+                fal = FalAvatar(fal_key, {"image_path": str(image), "timeout_seconds": 600, "poll_seconds": 5},
+                                Path(cache_dir))
+            except AvatarError as exc:
+                raise TalkError(str(exc)) from None
+            settings = {**prod.TALK_DEFAULTS, "lipsync_model": cfg["lipsync_model"],
+                        "lipsync_per_second": cfg["lipsync_per_second"], "sync_mode": cfg["sync_mode"],
+                        "crossfade": cfg["crossfade"]}
+            opening = prod.TalkOpening(fal, settings, clips, image, Path(cache_dir), ffmpeg)
+        self.opening = opening
+
+    def _hook(self, words: list) -> tuple[str, float]:
+        longest = max(c.seconds or 4.0 for c in self.opening.clips)
+        return opening_line(words, longest - 0.2)
+
+    def estimate(self, words: list) -> float:
+        text, seconds = self._hook(words)
+        if not text or self.opening.cached(text):
+            return 0.0
+        return round(seconds * float(self.cfg["lipsync_per_second"]), 4)
+
+    def clip(self, words: list, voice: Path, workdir: Path, hook_type: str = "") -> TalkClip | None:
+        from src.avatar.talk import TalkError as ProdTalkError
+        try:
+            params = self.opening.opening(words, voice, workdir, hook_type)
+        except ProdTalkError as exc:
+            raise TalkError(str(exc)) from None
+        if not params:
+            return None
+        info = params["talk"]
+        if info["cost_usd"]:
+            self.made += 1
+        return TalkClip(params["intro"], info["text"], params["intro_seconds"], info["cost_usd"], True,
+                        info["identity"], info["emotion"] + f" ({info['clip']})", params.get("intro_faces"))

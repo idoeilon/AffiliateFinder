@@ -11,14 +11,14 @@ from src.content import image_template
 from src.voice.base import Word
 
 
-def _library(tmp_path: Path, names=("smile", "nod", "tilt")) -> Path:
+def _library(tmp_path: Path, names=("problem_1", "problem_2", "fact_1")) -> Path:
     folder = tmp_path / "lib"
     folder.mkdir(exist_ok=True)
     rows = []
     for name in names:
         (folder / f"talk_{name}.mp4").write_bytes(b"veo")
-        rows.append(f"  - {{file: talk_{name}.mp4, name: {name}, description: x, identity: 0.8, seconds: 4.0,"
-                    f" face: [0.3, 0.2, 0.7, 0.45]}}")
+        rows.append(f"  - {{file: talk_{name}.mp4, name: {name}, emotion: {name.split('_')[0]}, description: x,"
+                    f" identity: 0.8, seconds: 4.0, face: [0.3, 0.2, 0.7, 0.45]}}")
     (folder / "talk_library.yaml").write_text("clips:\n" + "\n".join(rows) + "\n", encoding="utf-8")
     return folder / "talk_library.yaml"
 
@@ -67,9 +67,9 @@ def maker(tmp_path, monkeypatch):
 
 def test_library_loads_only_existing_files(tmp_path):
     path = _library(tmp_path)
-    (path.parent / "talk_nod.mp4").unlink()
+    (path.parent / "talk_problem_2.mp4").unlink()
     clips = talk.load_library(path)
-    assert [c.name for c in clips] == ["smile", "tilt"]
+    assert [c.name for c in clips] == ["problem_1", "fact_1"]
     assert clips[0].face_box() == (324, 384, 756, 864)
     assert talk.load_library(tmp_path / "missing.yaml") == []
 
@@ -108,7 +108,7 @@ def test_consecutive_reels_use_different_clips(maker, tmp_path):
     used = []
     for i in range(6):
         words = [Word(f"מילה{i}", 0.0, 0.5), Word("שנייה.", 0.6, 1.2)]
-        used.append(m.opening(words, tmp_path / "voice.mp3", tmp_path / "work")["talk"]["clip"])
+        used.append(m.opening(words, tmp_path / "voice.mp3", tmp_path / "work", "problem")["talk"]["clip"])
     assert all(a != b for a, b in zip(used, used[1:]))
 
 
@@ -183,3 +183,39 @@ def test_fill_window_always_fills_and_widens_for_wide_products():
     assert wide[3] - wide[1] == 1000 and (wide[2] - wide[0]) / (w[2] - w[0]) == pytest.approx(1.35, abs=0.01)
     narrow = image_template.wide_window((0, 0, 1000, 1000), (400, 300, 600, 700), w)
     assert narrow == w
+
+
+def test_emotion_follows_hook_type(maker, tmp_path):
+    assert talk.emotion_for("problem") == "problem" and talk.emotion_for("number") == "fact"
+    assert talk.emotion_for("question") == "curious" and talk.emotion_for("price") == "excited"
+    assert talk.emotion_for("") == "fact"
+    m = maker()
+    seen = set()
+    for i in range(4):
+        words = [Word(f"בעיה{i}", 0.0, 0.5), Word("מוכרת?", 0.6, 1.2)]
+        info = m.opening(words, tmp_path / "v.mp3", tmp_path / "w", "problem")["talk"]
+        assert info["emotion"] == "problem"
+        seen.add(info["clip"])
+    assert seen == {"problem_1", "problem_2"}        # שני הקליפים, בלי חזרה ברצף
+    fact = m.opening([Word("עובדה.", 0.0, 1.0)], tmp_path / "v.mp3", tmp_path / "w", "number")["talk"]
+    assert fact["clip"] == "fact_1"
+    # אין קליפ לרגש (curious) = מכל הספרייה
+    other = m.opening([Word("רגע,", 0.0, 0.5), Word("תראו.", 0.6, 1.1)], tmp_path / "v.mp3", tmp_path / "w",
+                      "question")["talk"]
+    assert other["clip"] in {"problem_1", "problem_2", "fact_1"}
+
+
+def test_lab_library_talk_adapter(maker, tmp_path):
+    from src.lab.talk import LibraryTalk
+    lab = LibraryTalk("", {"lipsync_per_second": 0.083}, tmp_path, opening=maker())
+    assert lab.estimate(WORDS) == pytest.approx(1.55 * 0.083, abs=1e-3)
+    clip = lab.clip(WORDS, tmp_path / "v.mp3", tmp_path / "w", "problem")
+    assert clip.emotion.startswith("problem") and lab.made == 1 and clip.faces
+    assert lab.estimate(WORDS) == 0.0                 # אותו hook - מה-cache
+    assert "intro_faces" in clip.intro(0.3)
+
+
+def test_prompts_are_understated():
+    assert "understated expressions" in talk.VEO_PROMPT
+    for bad in ("big grin", "exaggerated smile", "squinting eyes", "over-acting", "constant smiling"):
+        assert bad in talk.VEO_NEGATIVE

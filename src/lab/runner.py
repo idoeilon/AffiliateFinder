@@ -321,10 +321,15 @@ def _run(opts: LabOptions, ctx: Context, prod_db: Path, root: Path, credentials:
 
     drafts = _write_all(products, ctx, credentials, now, rate, voice, reused)
     if talk_n and drafts:
-        from src.lab.talk import TalkError, TalkMaker
+        from src.lab.talk import LibraryTalk, TalkError, TalkMaker
         try:
-            ctx.talk = talk_maker or TalkMaker(credentials.get("fal_key", ""), lab["talk"], ctx.work / "talk",
-                                               ffmpeg=cfg["ffmpeg"])
+            if talk_maker:
+                ctx.talk = talk_maker
+            elif lab["talk"].get("source", "library") == "library":   # הספרייה של הייצור, לפי רגש
+                ctx.talk = LibraryTalk(credentials.get("fal_key", ""), lab["talk"], ctx.work / "talk", cfg["ffmpeg"])
+            else:                                                       # veo: קליפ Veo חדש לריצה
+                ctx.talk = TalkMaker(credentials.get("fal_key", ""), lab["talk"], ctx.work / "talk",
+                                     ffmpeg=cfg["ffmpeg"])
         except TalkError as exc:
             log.error("נועה מדברת כבויה: %s", exc)
     from src.content.video import pick_music
@@ -525,7 +530,7 @@ def _talk_intro(d: Draft, words: list, voice: Path | None, ctx: Context, result:
     if estimate:
         ctx.budget.need(estimate, f"קליפ נועה מדברת ל-{d.product.id}")
     try:
-        clip = talk.clip(words, voice, ctx.work / "talk" / d.product.id)
+        clip = talk.clip(words, voice, ctx.work / "talk" / d.product.id, d.hook_type)
     except TalkError as exc:
         log.warning("נועה מדברת נכשלה ל-%s: %s", d.product.id, exc)
         result["error"] = f"נועה מדברת נכשלה: {str(exc)[:200]}"
@@ -534,7 +539,8 @@ def _talk_intro(d: Draft, words: list, voice: Path | None, ctx: Context, result:
         result["error"] = "דולג - אין משפט פתיחה קצר מספיק בקריינות"
         return None
     cost = "מה-cache, $0" if not clip.cost_usd else f"${clip.cost_usd:.2f}"
-    result["talk"] = f"נועה אומרת: \"{clip.text}\" · {cost}" + (f" · {clip.identity}" if clip.identity else "")
+    result["talk"] = (f"נועה אומרת: \"{clip.text}\"" + (f" · רגש: {clip.emotion}" if clip.emotion else "")
+                      + f" · {cost}" + (f" · {clip.identity}" if clip.identity else ""))
     ctx.talk_lines.append(f"{d.product.id}: \"{clip.text}\" · {clip.seconds:.1f}s · {cost}")
     return clip.intro(float(ctx.lab["talk"]["crossfade"]))
 

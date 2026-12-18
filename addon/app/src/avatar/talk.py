@@ -1,9 +1,11 @@
 """פתיחת "נועה מדברת" לכל ריל: קליפ מספריית Veo מוכנה + lip-sync על ה-hook.
 
 הספרייה (assets/avatar/talk_library/talk_library.yaml) נוצרת פעם אחת
-(scripts/make_talk_library.py): קליפים של Veo מתמונת הבסיס הקנונית, בלי אודיו, שכל אחד מהם
-עבר בדיקת זהות (SFace) לפני שנשמר. בכל ריל:
-1. קליפ אקראי מהספרייה, לא אותו קליפ פעמיים ברצף (הקודם נשמר ב-talk_last.json ב-cache).
+(scripts/make_talk_library.py): קליפים של Veo מתמונת הבסיס הניטרלית (noa_neutral.png - אותה נועה,
+פה סגור, בלי חיוך), בלי אודיו, לפי רגש (problem / curious / fact / excited). כל קליפ עבר בדיקת
+זהות (SFace מול noa_canonical.png) לפני שנשמר. בכל ריל:
+1. הרגש לפי סוג ה-hook (EMOTION_FOR), וקליפ אקראי מהרגש הזה - לא אותו קליפ פעמיים ברצף
+   (הקודם נשמר ב-talk_last.json ב-cache). אין קליפ לרגש = מכל הספרייה.
 2. lip-sync (sync-lipsync v2 pro ב-fal) עם משפט הפתיחה מהקריינות - בערך 0.15$.
 3. בדיקת זהות על התוצאה: SFace מול תמונת הבסיס כשיש OpenCV (במחשב הפיתוח), ובכל מקרה
    השוואה לקליפ המקורי מהספרייה (Pillow בלבד, עובד גם ב-Pi).
@@ -29,17 +31,25 @@ from src.avatar.identity import IdentityError, IdentityResult
 log = logging.getLogger(__name__)
 
 MODES = ("talk", "reactions")
+EMOTIONS = ("problem", "curious", "fact", "excited")
+# סוג ה-hook (src/content/writer.py HOOK_TYPES) -> הרגש של הקליפ
+EMOTION_FOR = {"problem": "problem", "pov": "problem", "question": "curious", "curiosity": "curious",
+               "number": "fact", "price": "excited"}
 
-# הפרומפט של Veo לכל קליפ בספרייה (+ תנועה לכל וריאציה). משותף גם למעבדה (src/lab/style.py).
+# הפרומפט של Veo לכל קליפ בספרייה (+ הרגש והתנועה של כל קליפ). משותף גם למעבדה (src/lab/style.py).
 VEO_PROMPT = ("Keep the woman exactly as in the image: the same face, the same loose shoulder-length "
               "wavy hair, the same plain white t-shirt, the same kitchen and lighting. Do not change "
-              "her identity, hairstyle or clothes. She looks into the camera and talks naturally, "
-              "like a friendly vlogger recommending something: calm relaxed expressions, soft "
-              "blinking, subtle natural head movements and one gentle hand gesture. Static camera.")
+              "her identity, hairstyle or clothes. She looks into the camera and talks naturally. "
+              "Subtle, natural, understated expressions, like a real person talking to a phone camera: "
+              "soft blinking and small natural head movements. Static camera.")
 VEO_NEGATIVE = ("different person, face change, identity change, different hairstyle, tied hair, "
-                "ponytail, bun, apron, different clothes, exaggerated expressions, fast movements, "
-                "shouting, laughing, camera movement, zoom, text, subtitles, watermark, "
-                "extra fingers, distorted face")
+                "ponytail, bun, apron, different clothes, big grin, exaggerated smile, squinting eyes, "
+                "over-acting, constant smiling, exaggerated expressions, fast movements, shouting, "
+                "laughing, camera movement, zoom, text, subtitles, watermark, extra fingers, distorted face")
+
+
+def emotion_for(hook_type: str) -> str:
+    return EMOTION_FOR.get(str(hook_type or "").strip(), "fact")
 
 TALK_DEFAULTS = {
     "library": "assets/avatar/talk_library/talk_library.yaml",
@@ -83,6 +93,7 @@ class LibraryClip:
     identity: float
     seconds: float
     face: list[float]      # [x0, y0, x1, y1] כשבר מהפריים (איחוד הפנים בכל הקליפ)
+    emotion: str = ""      # problem / curious / fact / excited
 
     def face_box(self, w: int = 1080, h: int = 1920) -> tuple[int, int, int, int]:
         x0, y0, x1, y1 = self.face
@@ -101,12 +112,15 @@ def load_library(path: str | Path) -> list[LibraryClip]:
         if row.get("file") and clip.is_file():
             clips.append(LibraryClip(clip, str(row.get("name") or clip.stem), str(row.get("description") or ""),
                                      float(row.get("identity") or 0), float(row.get("seconds") or 0),
-                                     [float(v) for v in (row.get("face") or [0.25, 0.15, 0.75, 0.5])]))
+                                     [float(v) for v in (row.get("face") or [0.25, 0.15, 0.75, 0.5])],
+                                     str(row.get("emotion") or "")))
     return clips
 
 
-def pick(clips: list[LibraryClip], last: str = "", rng=random) -> LibraryClip:
-    """קליפ אקראי, לא אותו קליפ פעמיים ברצף (אם יש יותר מאחד)."""
+def pick(clips: list[LibraryClip], last: str = "", rng=random, emotion: str = "") -> LibraryClip:
+    """קליפ אקראי מהרגש (אין קליפ לרגש = מכולם), לא אותו קליפ פעמיים ברצף (אם יש יותר מאחד)."""
+    if emotion:
+        clips = [c for c in clips if c.emotion == emotion] or clips
     options = [c for c in clips if c.name != last] or clips
     return rng.choice(options)
 
@@ -193,8 +207,9 @@ class TalkOpening:
 
     # ----- הפקה -----
 
-    def opening(self, words: list, voice: Path, workdir: Path) -> dict:
-        """פרמטרי הפתיחה ל-render_reel. {} = אין משפט פתיחה. TalkError = נכשל (fallback לתגובה)."""
+    def opening(self, words: list, voice: Path, workdir: Path, hook_type: str = "") -> dict:
+        """פרמטרי הפתיחה ל-render_reel. {} = אין משפט פתיחה. TalkError = נכשל (fallback לתגובה).
+        hook_type = סוג ה-hook של הטיוטה: קובע את הרגש של הקליפ."""
         longest = max(c.seconds or 4.0 for c in self.clips)
         text, seconds = opening_line(words, longest - 0.2)
         if not text or seconds < 0.8:
@@ -207,12 +222,13 @@ class TalkOpening:
             log.info("נועה מדברת מה-cache: \"%s\" (%s)", text, clip.name)
         else:
             fitting = [c for c in self.clips if (c.seconds or 4.0) - 0.2 >= seconds] or self.clips
-            clip = pick(fitting, self.last(), self.rng)
+            clip = pick(fitting, self.last(), self.rng, emotion_for(hook_type))
             out, cost, identity_text = self._make(clip, text, seconds, voice, workdir)
         self._remember(clip)
         return {"intro": out, "intro_seconds": round(min(clip.seconds or seconds + 0.3, seconds + 0.3), 3),
                 "crossfade": float(self.cfg["crossfade"]), "intro_faces": [clip.face_box()],
-                "talk": {"clip": clip.name, "text": text, "cost_usd": cost, "identity": identity_text}}
+                "talk": {"clip": clip.name, "emotion": clip.emotion, "text": text, "cost_usd": cost,
+                         "identity": identity_text}}
 
     def _make(self, clip: LibraryClip, text: str, seconds: float, voice: Path,
               workdir: Path) -> tuple[Path, float, str]:
