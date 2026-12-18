@@ -229,6 +229,24 @@ def _choose_template(draft: Draft, cfg: dict, output_dir: Path, db_path: Path | 
     return {"use_video": False}
 
 
+def talk_for(draft: Draft, talk, words: list, voice: Path | None, workdir: Path) -> dict:
+    """פתיחת "נועה מדברת" (src/avatar/talk.py). נכשל = {} ואזהרה, והריל נפתח בקליפ התגובה."""
+    if not talk or not voice or not words:
+        return {}
+    from src.avatar.talk import TalkError
+    try:
+        intro = talk.opening(words, voice, workdir)
+    except (TalkError, OSError, ValueError) as exc:
+        log.warning("נועה מדברת נכשלה ל-%s: %s", draft.product.id, exc)
+        draft.warnings.append(f"נועה מדברת נכשלה, הפתיחה מקליפ התגובה: {exc}")
+        return {}
+    info = intro.pop("talk", None)
+    if info:
+        log.info("נועה מדברת ל-%s: \"%s\" (%s, $%.2f)", draft.product.id, info["text"], info["clip"],
+                 info["cost_usd"])
+    return intro
+
+
 def opening_for(draft: Draft, cfg: dict, words: list, voice: Path | None, workdir: Path) -> dict:
     """פתיחת נועה מקליפ התגובה (בשתי התבניות), עם קריינות מיושרת למחוות. כשל = בלי, עם לוג."""
     from src.avatar.reaction import ReactionError, opening, reaction_settings
@@ -288,10 +306,10 @@ def media_penalty(products: list[Product], cfg: dict, db_path: Path, exclude: se
 
 def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetime, avatar=None,
                   rcfg: dict | None = None, db_path: Path | None = None, alert=None,
-                  client=None) -> None:
+                  client=None, talk=None) -> None:
     """מרנדר ריל לכל טיוטה. כשל ברינדור לא מפיל את התוכן: הטיוטה נשלחת בלי סרטון.
 
-    avatar = FalAvatar (פתיחה עם נועה) או None. rcfg = הגדרות הרינדור (src/content/render.py):
+    avatar = FalAvatar (פתיחה עם נועה) או None. talk = TalkOpening (נועה מדברת) או None. rcfg = הגדרות הרינדור (src/content/render.py):
     preset / threads, ומדידה + התראה (alert(text)) על רינדור שנכשל או איטי.
     """
     from src.content.video import cleanup_videos, pick_music
@@ -306,12 +324,12 @@ def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetim
         log.info("אין שירים ב-%s - הריל ייצא בלי אודיו", cfg.get("music_dir"))
     for i, draft in enumerate(drafts):
         render_one(draft, cfg, output_dir, now, avatar, tracks[i] if tracks else None,
-                   float(((now.toordinal() + i) * 7) % 20), rcfg, db_path, alert, client=client)
+                   float(((now.toordinal() + i) * 7) % 20), rcfg, db_path, alert, client=client, talk=talk)
 
 
 def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=None, track=None,
                offset: float = 0.0, rcfg: dict | None = None, db_path: Path | None = None,
-               alert=None, client=None) -> str:
+               alert=None, client=None, talk=None) -> str:
     """ריל לטיוטה אחת, עם מדידת זמנים ובדיקה ויזואלית. מחזיר את הנתיב ("" בכשל).
 
     offset = מאיזו שנייה בשיר (כל ריל מתחיל מנקודה אחרת בקטע של 45 שניות).
@@ -330,7 +348,12 @@ def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=
         words = load_words(voice) if voice else []
         video = choose_template(draft, cfg, output_dir, db_path, alert)
         started = time.monotonic()
-        intro = opening_for(draft, cfg, words, voice, output_dir / "content" / "avatar")
+        # פתיחה: נועה מדברת (avatar.mode talk) -> קליפ התגובה -> talking-head של fal (אם מוגדר)
+        intro = talk_for(draft, talk, words, voice, output_dir / "content" / "avatar")
+        if intro:
+            timings["avatar"] = round(time.monotonic() - started, 1)
+        else:
+            intro = opening_for(draft, cfg, words, voice, output_dir / "content" / "avatar")
         if not intro:   # בלי קליפ התגובה: talking-head מ-fal (אם מוגדר)
             intro = intro_for(draft, avatar, words, voice, output_dir / "content" / "avatar")
             if avatar and voice:
@@ -692,9 +715,12 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
             log.info("רינדור מראש פעיל: %d טיוטות נשלחות בלי ריל", len(drafts))
         else:
             from src.avatar.fal import build_avatar
-            avatar = build_avatar(config, credentials, output_dir / "content" / "avatar", load_ha_options())
+            from src.avatar.talk import build_talk
+            options = load_ha_options()
+            avatar = build_avatar(config, credentials, output_dir / "content" / "avatar", options)
+            talk = build_talk(config, credentials, output_dir / "content" / "avatar", options, cfg["ffmpeg"])
             render_videos(drafts, cfg, output_dir, now, avatar, rcfg, db_path,
-                          sender.send_text if send else None, client=client)
+                          sender.send_text if send else None, client=client, talk=talk)
 
     if drafts:
         path = save_drafts(drafts, output_dir, now, rate, rate_source)

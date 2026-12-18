@@ -1,0 +1,185 @@
+"""נועה מדברת בייצור (src/avatar/talk.py): ספרייה, בחירה בלי חזרה, lip-sync, בדיקת זהות ו-fallback."""
+
+import random
+from pathlib import Path
+
+import pytest
+
+from src.avatar import identity, talk
+from src.avatar.fal import AvatarError
+from src.content import image_template
+from src.voice.base import Word
+
+
+def _library(tmp_path: Path, names=("smile", "nod", "tilt")) -> Path:
+    folder = tmp_path / "lib"
+    folder.mkdir(exist_ok=True)
+    rows = []
+    for name in names:
+        (folder / f"talk_{name}.mp4").write_bytes(b"veo")
+        rows.append(f"  - {{file: talk_{name}.mp4, name: {name}, description: x, identity: 0.8, seconds: 4.0,"
+                    f" face: [0.3, 0.2, 0.7, 0.45]}}")
+    (folder / "talk_library.yaml").write_text("clips:\n" + "\n".join(rows) + "\n", encoding="utf-8")
+    return folder / "talk_library.yaml"
+
+
+class FakeFal:
+    def __init__(self, fail=False):
+        self.fail = fail
+        self.runs = []
+        self.uploads = []
+
+    def upload(self, path):
+        self.uploads.append(Path(path).name)
+        return f"https://fal.media/{Path(path).name}"
+
+    def run(self, model, payload):
+        if self.fail:
+            raise AvatarError("fal: HTTP 500")
+        self.runs.append((model, payload))
+        return {"video": {"url": "https://fal.media/out.mp4", "duration": 1.6}}
+
+    def save_video(self, result, out):
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+        Path(out).write_bytes(b"synced")
+        return out
+
+
+WORDS = [Word("ארון", 0.0, 0.4), Word("שכולו", 0.45, 0.9), Word("בלגן?", 0.95, 1.4), Word("יש", 1.6, 1.8)]
+
+
+@pytest.fixture
+def maker(tmp_path, monkeypatch):
+    monkeypatch.setattr(talk, "cut_audio", lambda voice, s, out, ffmpeg="ffmpeg": (out.write_bytes(b"a"), out)[1])
+    spent = []
+    monkeypatch.setattr("src.finance.ledger.track_fal_usd", lambda *a, **k: spent.append(a[2]))
+    ok = identity.IdentityResult(True, 0.9, 0.85, 8, 8, method="השוואה לקליפ המאומת")
+
+    def build(fal=None, check=ok, rng=None):
+        clips = talk.load_library(_library(tmp_path))
+        m = talk.TalkOpening(fal or FakeFal(), talk.talk_settings({}), clips, tmp_path / "noa.png",
+                             tmp_path / "cache", rng=rng or random.Random(1), sface=lambda p: ok,
+                             consistency=lambda p, c: check)
+        m.spent = spent
+        return m
+    return build
+
+
+def test_library_loads_only_existing_files(tmp_path):
+    path = _library(tmp_path)
+    (path.parent / "talk_nod.mp4").unlink()
+    clips = talk.load_library(path)
+    assert [c.name for c in clips] == ["smile", "tilt"]
+    assert clips[0].face_box() == (324, 384, 756, 864)
+    assert talk.load_library(tmp_path / "missing.yaml") == []
+
+
+def test_pick_never_repeats_last():
+    clips = [talk.LibraryClip(Path(n), n, "", 0.8, 4, [0, 0, 1, 1]) for n in ("a", "b", "c")]
+    rng = random.Random(0)
+    last = ""
+    for _ in range(50):
+        clip = talk.pick(clips, last, rng)
+        assert clip.name != last
+        last = clip.name
+    single = clips[:1]
+    assert talk.pick(single, "a", rng).name == "a"
+
+
+def test_opening_lipsyncs_hook_and_caches(maker, tmp_path):
+    m = maker()
+    intro = m.opening(WORDS, tmp_path / "voice.mp3", tmp_path / "work")
+    assert intro["intro"].exists() and intro["talk"]["text"] == "ארון שכולו בלגן?"
+    assert intro["intro_seconds"] == pytest.approx(1.55 + 0.3, abs=0.01)
+    assert intro["intro_faces"] == [(324, 384, 756, 864)]
+    model, payload = m.fal.runs[0]
+    assert model == "fal-ai/sync-lipsync/v2/pro" and payload["video_url"].startswith("https://")
+    assert m.spent == [pytest.approx(1.6 * 0.083, abs=1e-3)]
+    first = intro["talk"]["clip"]
+    # אותו hook שוב: מה-cache, בלי fal ובלי עלות
+    again = m.opening(WORDS, tmp_path / "voice.mp3", tmp_path / "work")
+    assert again["intro"] == intro["intro"] and again["talk"]["cost_usd"] == 0
+    assert len(m.fal.runs) == 1
+    assert m.last() == first
+
+
+def test_consecutive_reels_use_different_clips(maker, tmp_path):
+    m = maker()
+    used = []
+    for i in range(6):
+        words = [Word(f"מילה{i}", 0.0, 0.5), Word("שנייה.", 0.6, 1.2)]
+        used.append(m.opening(words, tmp_path / "voice.mp3", tmp_path / "work")["talk"]["clip"])
+    assert all(a != b for a, b in zip(used, used[1:]))
+
+
+def test_identity_fail_rejects_clip(maker, tmp_path):
+    bad = identity.IdentityResult(False, 0.5, 0.4, 8, 8, reason="מתחת לסף", method="השוואה לקליפ המאומת")
+    m = maker(check=bad)
+    with pytest.raises(talk.TalkError, match="בדיקת הזהות נכשלה"):
+        m.opening(WORDS, tmp_path / "voice.mp3", tmp_path / "work")
+    assert not list((tmp_path / "cache").glob("talk_*[!d].mp4"))   # רק .rejected.mp4
+    assert list((tmp_path / "cache").glob("*.rejected.mp4"))
+    assert m.cached("ארון שכולו בלגן?") is None
+
+
+def test_fal_failure_is_talk_error(maker, tmp_path):
+    with pytest.raises(talk.TalkError):
+        maker(fal=FakeFal(fail=True)).opening(WORDS, tmp_path / "voice.mp3", tmp_path / "work")
+
+
+def test_render_falls_back_to_reaction(maker, tmp_path):
+    from src.content.runner import talk_for
+
+    class D:
+        class product:
+            id = "p1"
+        warnings: list = []
+    d = D()
+    d.warnings = []
+    bad = identity.IdentityResult(False, 0.5, 0.4, 8, 8, reason="מתחת לסף")
+    assert talk_for(d, maker(check=bad), WORDS, tmp_path / "v.mp3", tmp_path / "w") == {}
+    assert "נועה מדברת נכשלה" in d.warnings[0]
+    ok = talk_for(d, maker(), WORDS, tmp_path / "v.mp3", tmp_path / "w")
+    assert "talk" not in ok and ok["intro"].exists()
+
+
+def test_build_talk_modes(tmp_path, monkeypatch):
+    lib = _library(tmp_path)
+    img = tmp_path / "noa.png"
+    img.write_bytes(b"png")
+    cfg = {"avatar": {"image_path": str(img), "talk": {"library": str(lib)}}}
+    assert isinstance(talk.build_talk(cfg, {"fal_key": "k"}, tmp_path / "c"), talk.TalkOpening)
+    assert talk.build_talk(cfg, {}, tmp_path / "c") is None                       # בלי מפתח
+    assert talk.build_talk(cfg, {"fal_key": "k"}, tmp_path / "c", {"avatar_mode": "reactions"}) is None
+    empty = {"avatar": {"image_path": str(img), "talk": {"library": str(tmp_path / "none.yaml")}}}
+    assert talk.build_talk(empty, {"fal_key": "k"}, tmp_path / "c") is None
+    assert talk.avatar_mode({}) == "talk" and talk.avatar_mode({"mode": "weird"}) == "talk"
+
+
+def test_repo_settings_default_to_talk():
+    import yaml
+    config = yaml.safe_load(Path("settings.yaml").read_text(encoding="utf-8"))
+    assert config["avatar"]["mode"] == "talk"
+    assert config["avatar"]["talk"]["identity"]["threshold"] == 0.60
+
+
+def test_consistency_similarity(tmp_path):
+    from PIL import Image
+    a, b, c = tmp_path / "a.png", tmp_path / "b.png", tmp_path / "c.png"
+    Image.new("RGB", (90, 160), (200, 150, 120)).save(a)
+    img = Image.new("RGB", (90, 160), (200, 150, 120))
+    img.paste((20, 20, 20), (30, 60, 60, 70))   # "הפה" משתנה - מתחת לחלק העליון
+    img.save(b)
+    Image.new("RGB", (90, 160), (40, 60, 200)).save(c)
+    box = [0.2, 0.15, 0.8, 0.5]
+    assert identity.frame_similarity(a, b, box) == 1.0
+    assert identity.frame_similarity(a, c, box) < 0.5
+
+
+def test_fill_window_always_fills_and_widens_for_wide_products():
+    w = image_template.fill_window((0, 0, 1000, 1000), (100, 300, 900, 700), 9 / 16)
+    assert (w[2] - w[0], w[3] - w[1]) == (562, 1000)       # 9:16 מלא, בלי רקע מטושטש
+    wide = image_template.wide_window((0, 0, 1000, 1000), (100, 300, 900, 700), w)
+    assert wide[3] - wide[1] == 1000 and (wide[2] - wide[0]) / (w[2] - w[0]) == pytest.approx(1.35, abs=0.01)
+    narrow = image_template.wide_window((0, 0, 1000, 1000), (400, 300, 600, 700), w)
+    assert narrow == w

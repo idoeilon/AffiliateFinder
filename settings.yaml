@@ -182,6 +182,17 @@ avatar:
   extra_input: {prompt: "."}            # פרמטרים נוספים למודל
   max_seconds: 3
   crossfade: 0.4
+  # פתיחת הריל: talk = "נועה מדברת" (ברירת מחדל): קליפ אקראי מהספרייה (assets/avatar/talk_library,
+  # לא אותו קליפ פעמיים ברצף) + lip-sync רק על ה-hook (~0.15$ לריל, fal) + בדיקת זהות על התוצאה.
+  # נכשל / אין FAL_KEY / ספרייה ריקה = reactions: קליפ התגובה (content.reaction), בלי עלות.
+  # avatar_mode ב-add-on דורס.
+  mode: talk
+  talk:
+    library: assets/avatar/talk_library/talk_library.yaml
+    lipsync_model: fal-ai/sync-lipsync/v2/pro
+    crossfade: 0.3
+    # SFace מול תמונת הבסיס (כשיש OpenCV) + השוואה לקליפ המקורי מהספרייה (גם ב-Pi)
+    identity: {threshold: 0.60, frames: 8, consistency: 0.92}   # כיול: מול המקור 0.96+, קליפ אחר עד 0.85
 
 # ריבוי חשבונות (תשתית): חשבון = פרסונה, נישות, שפה, פלטפורמות ו-credentials, על אותו מנוע.
 # החשבון "default" נבנה אוטומטית מההגדרות למעלה (content / pipeline / publish), כך שאין שינוי

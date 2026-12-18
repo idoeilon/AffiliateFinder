@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from src.avatar.fal import AvatarError, FalAvatar, _duration, cut_audio, opening_line
-from src.lab.identity import IdentityError, IdentityResult
+from src.avatar.identity import IdentityError, IdentityResult
 
 log = logging.getLogger(__name__)
 
@@ -144,7 +144,7 @@ class TalkMaker:
         if not icfg.get("enabled", True):
             return None
         if self._identity is None:
-            from src.lab.identity import FaceMatcher, check_clip
+            from src.avatar.identity import FaceMatcher, check_clip
             matcher = FaceMatcher(self.image)
             self._identity = lambda path: check_clip(path, matcher, float(icfg.get("threshold", 0.6)),
                                                      int(icfg.get("frames", 8)), self.ffmpeg)

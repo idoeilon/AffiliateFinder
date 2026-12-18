@@ -1,0 +1,71 @@
+# ספריית "נועה מדברת" (scripts/make_talk_library.py): קליפי Veo מ-noa_canonical.png, בלי אודיו.
+# כל קליפ עבר בדיקת זהות (SFace מול תמונת הבסיס, סף 0.60). בכל ריל נבחר קליפ אקראי
+# (לא אותו קליפ פעמיים ברצף) ו-lip-sync רק על ה-hook (src/avatar/talk.py).
+# identity = דמיון חציוני, lowest = הפריים הכי רחוק; face = מיקום הפנים כשבר מהפריים [x0, y0, x1, y1]
+clips:
+- file: talk_smile.mp4
+  name: smile
+  description: מבט ישר למצלמה וחיוך
+  identity: 0.802
+  lowest: 0.708
+  seconds: 4.0
+  face:
+  - 0.2892
+  - 0.199
+  - 0.7497
+  - 0.5391
+- file: talk_eyebrows.mp4
+  name: eyebrows
+  description: הרמת גבות
+  identity: 0.764
+  lowest: 0.667
+  seconds: 4.0
+  face:
+  - 0.2834
+  - 0.202
+  - 0.749
+  - 0.5438
+- file: talk_hand.mp4
+  name: hand
+  description: תנועת יד קטנה
+  identity: 0.76
+  lowest: 0.706
+  seconds: 4.0
+  face:
+  - 0.3002
+  - 0.1919
+  - 0.7451
+  - 0.5384
+- file: talk_tilt.mp4
+  name: tilt
+  description: הטיית ראש
+  identity: 0.747
+  lowest: 0.721
+  seconds: 4.0
+  face:
+  - 0.2848
+  - 0.1916
+  - 0.7587
+  - 0.5532
+- file: talk_nod.mp4
+  name: nod
+  description: הנהון
+  identity: 0.717
+  lowest: 0.598
+  seconds: 4.0
+  face:
+  - 0.2943
+  - 0.1865
+  - 0.7641
+  - 0.5354
+- file: talk_glance.mp4
+  name: glance
+  description: מבט הצידה וחזרה למצלמה
+  identity: 0.721
+  lowest: 0.684
+  seconds: 4.0
+  face:
+  - 0.2794
+  - 0.1891
+  - 0.7502
+  - 0.5391

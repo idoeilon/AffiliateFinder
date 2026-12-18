@@ -38,6 +38,7 @@ QUEUE_URL = "https://queue.fal.run"
 STORAGE_INITIATE = "https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3"
 AVATAR_DEFAULTS = {
     "enabled": False,
+    "mode": "talk",            # פתיחת הריל: talk (נועה מדברת, src/avatar/talk.py) / reactions
     "image_path": "assets/avatar/noa_canonical.png",   # הדמות הקנונית (כמו בלוגו)
     # Kling AI Avatar v2 Standard. הסכמה (image_url, audio_url, prompt -> video.url, duration)
     # נלקחה מהטיפוסים הרשמיים של @fal-ai/client 1.11.0 (src/types/endpoints.d.ts).
@@ -59,13 +60,15 @@ class AvatarError(RuntimeError):
 
 
 def avatar_settings(config: dict, options: dict | None = None) -> dict:
-    """הגדרות avatar מ-settings.yaml; avatar_enabled / avatar_image_path ב-add-on דורסים."""
+    """הגדרות avatar מ-settings.yaml; avatar_enabled / avatar_image_path / avatar_mode ב-add-on דורסים."""
     cfg = {**AVATAR_DEFAULTS, **(config.get("avatar") or {})}
     options = options or {}
     if "avatar_enabled" in options:
         cfg["enabled"] = bool(options["avatar_enabled"])
     if options.get("avatar_image_path"):
         cfg["image_path"] = options["avatar_image_path"]
+    if options.get("avatar_mode"):
+        cfg["mode"] = str(options["avatar_mode"])
     return cfg
 
 

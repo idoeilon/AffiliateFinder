@@ -13,6 +13,8 @@ from pathlib import Path
 
 import yaml
 
+from src.avatar.talk import VEO_NEGATIVE, VEO_PROMPT
+
 IMAGE_VARIANTS = ["img_parallax", "img_problem", "img_details"]
 ALL_VARIANTS = ["video_first", *IMAGE_VARIANTS]
 POSITIONS = ("bottom", "middle", "top")
@@ -48,15 +50,8 @@ LAB_DEFAULTS: dict = {
         "veo_seconds": 4,               # 4 / 6 / 8 (מה ש-Veo 3.1 מקבל)
         "resolution": "720p",
         "veo_per_second": 0.10,         # מחירון fal, Veo 3.1 Fast בלי אודיו
-        "prompt": ("Keep the woman exactly as in the image: the same face, the same loose shoulder-length "
-                   "wavy hair, the same plain white t-shirt, the same kitchen and lighting. Do not change "
-                   "her identity, hairstyle or clothes. She looks into the camera and talks naturally, "
-                   "like a friendly vlogger recommending something: calm relaxed expressions, soft "
-                   "blinking, subtle natural head movements and one gentle hand gesture. Static camera."),
-        "negative_prompt": ("different person, face change, identity change, different hairstyle, tied hair, "
-                            "ponytail, bun, apron, different clothes, exaggerated expressions, fast movements, "
-                            "shouting, laughing, camera movement, zoom, text, subtitles, watermark, "
-                            "extra fingers, distorted face"),
+        "prompt": VEO_PROMPT,           # src/avatar/talk.py (משותף לספרייה של הייצור)
+        "negative_prompt": VEO_NEGATIVE,
         "lipsync_model": "fal-ai/sync-lipsync/v2/pro",
         "lipsync_per_second": 0.083,    # מחירון fal: lipsync-2 = $3 לדקה, pro ≈ פי 1.67
         "sync_mode": "cut_off",

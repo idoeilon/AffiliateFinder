@@ -288,59 +288,63 @@ def shots_between(start: float, end: float, infos: list[ImageInfo], words: list 
 
 # ---------- לוחות (Pillow) ----------
 
-def _cover_window(region: Box, focus: Box, aspect: float) -> Box | None:
-    """חלון ביחס המסך בתוך region, ממורכז על focus. None = המוצר רחב מהחלון (ייחתך)."""
+def fill_window(region: Box, product: Box, aspect: float) -> Box:
+    """crop חכם: החלון הגדול ביותר ביחס המסך (9:16) בתוך region, ממורכז על המוצר.
+
+    התמונה ממלאת תמיד את כל המסך (בלי פסים ובלי רקע מטושטש). מוצר רחב מהחלון - ראו wide_window."""
     rx0, ry0, rx1, ry1 = region
     rw, rh = rx1 - rx0, ry1 - ry0
     h = rh
     w = h * aspect
     if w > rw:
         w, h = rw, rw / aspect
-    fx0, fy0, fx1, fy1 = focus
-    if fx1 - fx0 > w * 1.05:
-        return None
+    fx0, fy0, fx1, fy1 = product
     cx, cy = (fx0 + fx1) / 2, (fy0 + fy1) / 2
     x0 = min(max(rx0, cx - w / 2), rx1 - w)
     y0 = min(max(ry0, cy - h / 2), ry1 - h)
     return round(x0), round(y0), round(x0 + w), round(y0 + h)
 
 
-def _blur_bg(img, W: int, H: int):
-    from PIL import ImageEnhance, ImageFilter, ImageOps
-    small = ImageOps.fit(img, (W // 8, H // 8))
-    return ImageEnhance.Brightness(small.filter(ImageFilter.GaussianBlur(6))).enhance(0.88).resize((W, H))
+MAX_WIDE = 1.35    # לוח רחב לכל היותר פי 1.35 מהמסך (pan של Ken Burns על מוצר רחב)
 
 
-def hero_plate(info: ImageInfo, out: Path, problem: bool = False) -> tuple[Path, tuple[float, float]]:
-    """לוח 1080x1920 לתמונה (או לאזור הנקי שלה) ונקודת המוקד (מרכז המוצר, 0-1).
-    המוצר נכנס במלואו: cover כשהוא צר מספיק, אחרת על רקע מטושטש של אותה תמונה.
+def wide_window(region: Box, product: Box, window: Box, max_wide: float = MAX_WIDE) -> Box:
+    """מוצר רחב מחלון ה-9:16: מרחיבים את החלון (עד max_wide, באותו גובה) כדי שהמוצר ייכנס,
+    וה-Ken Burns עובר עליו מצד לצד. מוצר שנכנס - אותו חלון."""
+    x0, y0, x1, y1 = window
+    w = x1 - x0
+    need = min(max_wide, (product[2] - product[0]) * 1.06 / w)
+    if need <= 1.0:
+        return window
+    rx0, _, rx1, _ = region
+    nw = min(w * need, rx1 - rx0)
+    cx = (product[0] + product[2]) / 2
+    nx0 = min(max(rx0, cx - nw / 2), rx1 - nw)
+    return round(nx0), y0, round(nx0 + nw), y1
+
+
+def hero_plate(info: ImageInfo, out: Path, problem: bool = False) -> tuple[Path, tuple[float, float], bool]:
+    """לוח שהתמונה ממלאת (crop חכם סביב המוצר), נקודת המוקד (מרכז המוצר, 0-1), והאם הלוח רחב
+    מהמסך (מוצר רחב: pan מצד לצד). גובה הלוח תמיד 1920; רוחב 1080 עד 1080*MAX_WIDE.
     problem = דהוי, כהה וקר יותר (שלב ה"בעיה")."""
     from PIL import Image, ImageEnhance
     from src.content.video import H, W
     with Image.open(info.path) as raw:
         img = raw.convert("RGB")
     region = info.clean_box or (0, 0, *img.size)
-    window = _cover_window(region, info.bbox, W / H)
+    window = fill_window(region, info.bbox, W / H)
+    window = wide_window(region, info.bbox, window)
     bx0, by0, bx1, by1 = info.bbox
-    if window:
-        plate = img.crop(window).resize((W, H), Image.LANCZOS)
-        sx = W / (window[2] - window[0])
-        focus = (((bx0 + bx1) / 2 - window[0]) * sx / W, ((by0 + by1) / 2 - window[1]) * sx / H)
-    else:
-        part = img.crop(region)
-        plate = _blur_bg(part, W, H)
-        scale = min((W - 80) / part.width, (H - 520) / part.height)
-        fg = part.resize((round(part.width * scale), round(part.height * scale)), Image.LANCZOS)
-        x, y = (W - fg.width) // 2, (H - fg.height) // 2 - 140
-        plate.paste(fg, (x, y))
-        focus = ((x + ((bx0 + bx1) / 2 - region[0]) * scale) / W,
-                 (y + ((by0 + by1) / 2 - region[1]) * scale) / H)
+    sx = H / (window[3] - window[1])
+    pw = max(W, round((window[2] - window[0]) * sx / 2) * 2)
+    plate = img.crop(window).resize((pw, H), Image.LANCZOS)
+    focus = (((bx0 + bx1) / 2 - window[0]) * sx / pw, ((by0 + by1) / 2 - window[1]) * sx / H)
     if problem:
         plate = ImageEnhance.Brightness(ImageEnhance.Color(plate).enhance(0.25)).enhance(0.82)
         r, g, b = plate.split()
         plate = Image.merge("RGB", (r.point(lambda v: v * 0.94), g, b.point(lambda v: min(255, v * 1.06 + 6))))
     plate.save(out, "JPEG", quality=92)
-    return out, (min(1.0, max(0.0, focus[0])), min(1.0, max(0.0, focus[1])))
+    return out, (min(1.0, max(0.0, focus[0])), min(1.0, max(0.0, focus[1]))), pw > W + 2
 
 
 def detail_plate(info: ImageInfo, box: Box, out: Path) -> Path:
@@ -397,7 +401,7 @@ def _num(x: float) -> str:
 
 def motion(duration: float, z0: float, z1: float, fx: tuple[float, float], fy: tuple[float, float],
            enter: str = "", exit: str = "", direction: int = 1) -> str:
-    """scale+crop על לוח 1080x1920: zoom מ-z0 ל-z1 ותנועה ממוקד (fx[0], fy[0]) ל-(fx[1], fy[1]),
+    """scale+crop על לוח בגובה 1920 (ברוחב 1080 או יותר): zoom מ-z0 ל-z1 ותנועה ממוקד (fx[0], fy[0]) ל-(fx[1], fy[1]),
     עם zoom-punch / whip בכניסה ו-whip ביציאה (+ טשטוש תנועה אופקי בזמן ה-whip)."""
     from src.content.video import FPS, H, W
     d = max(duration, 0.1)
@@ -419,7 +423,8 @@ def motion(duration: float, z0: float, z1: float, fx: tuple[float, float], fy: t
     edge_out, edge_in = (1, 0) if direction > 0 else (0, 1)
     x = f"(iw-ow)*({px}*(1-{win})*(1-{wout})+{edge_in}*{win}+{edge_out}*{wout})"
     y = f"(ih-oh)*{py}"
-    parts = [f"scale=w='trunc({W}*{zoom}/2)*2':h=-2:eval=frame", f"crop={W}:{H}:x='{x}':y='{y}'"]
+    # לפי הגובה: לוח 9:16 - כמו קודם; לוח רחב - נשאר רחב, וה-pan עובר לאורכו
+    parts = [f"scale=w=-2:h='trunc({H}*{zoom}/2)*2':eval=frame", f"crop={W}:{H}:x='{x}':y='{y}'"]
     blur = []
     if enter == "whip":
         blur.append(f"lt(t,{_num(WHIP)})")
@@ -431,7 +436,7 @@ def motion(duration: float, z0: float, z1: float, fx: tuple[float, float], fy: t
 
 
 def shot_graph(shot: Shot, focus: tuple[float, float] = (0.5, 0.5), parallax_pos: tuple[int, int] | None = None,
-               text_fade: bool = True) -> str:
+               text_fade: bool = True, wide: bool = False) -> str:
     """filter_complex ל-shot אחד. קלטים: [0] לוח/רקע, ([1] המוצר ב-parallax), ואחרון - שכבת הטקסט."""
     from src.content.video import FPS, H, TO_TV, W
     d = shot.duration
@@ -456,10 +461,17 @@ def shot_graph(shot: Shot, focus: tuple[float, float] = (0.5, 0.5), parallax_pos
         txt = 2
     else:
         zooms = {"detail": (1.0, 1.08), "problem": (1.04, 1.12), "card": (1.0, 1.05)}
-        z0, z1 = zooms.get(shot.kind, (1.0, 1.14))
+        z0, z1 = zooms.get(shot.kind, (1.0, 1.16))
         fx, fy = focus
-        # zoom/pan חכם: מתחילים מהמרכז ומתקרבים אל מרכז המוצר
-        move = motion(d, z0, z1, (0.5, fx), (0.5, fy), shot.enter, shot.exit, shot.direction)
+        # Ken Burns: zoom איטי + pan לרוחב. לוח רחב (מוצר רחב) - מצד לצד לאורך כל המוצר;
+        # אחרת מצד אחד (לפי כיוון ה-shot) אל מרכז המוצר
+        if wide:
+            fxs = (0.05, 0.95) if shot.direction > 0 else (0.95, 0.05)
+        elif shot.kind in ("detail", "card"):
+            fxs = (0.5, fx)
+        else:
+            fxs = (min(1.0, max(0.0, 0.5 - 0.3 * shot.direction)), fx)
+        move = motion(d, z0, z1, fxs, (0.5, fy), shot.enter, shot.exit, shot.direction)
         base = f"[0:v]fps={FPS},setsar=1,{move}[base]"
         txt = 1
     return (f"{base};[{txt}:v]format=rgba,{fade}null[txt];"
@@ -476,6 +488,7 @@ def render_shot(shot: Shot, info: ImageInfo, overlay: Path, out: Path, ffmpeg: s
     still = ["-loop", "1", "-framerate", str(FPS), "-t", d, "-i"]
     pos = None
     focus = (0.5, 0.5)
+    wide = False
     if shot.kind == "parallax" or (shot.kind in ("card", "solution") and info.cutout):
         key = ("parallax", info.key)
         if key not in cache:
@@ -492,10 +505,10 @@ def render_shot(shot: Shot, info: ImageInfo, overlay: Path, out: Path, ffmpeg: s
         key = ("hero", info.key, problem)
         if key not in cache:
             cache[key] = hero_plate(info, folder / f"{info.key}.{'problem' if problem else 'hero'}.jpg", problem)
-        plate, focus = cache[key]
+        plate, focus, wide = cache[key]
         inputs = [*still, str(plate)]
     _run([ffmpeg, "-y", "-v", "error", *inputs, *still, str(overlay),
-          "-filter_complex", shot_graph(shot, focus, pos, text_fade), "-map", "[out]",
+          "-filter_complex", shot_graph(shot, focus, pos, text_fade, wide), "-map", "[out]",
           "-t", d, "-r", str(FPS), "-an",
           "-c:v", "libx264", "-preset", "ultrafast" if shot.kind == "hidden" else preset, *(encode or []),
           "-crf", "22", "-pix_fmt", "yuv420p", *COLOR_FLAGS, str(out)])

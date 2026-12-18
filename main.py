@@ -366,10 +366,12 @@ def configure_render(bot, config: dict, db_path: Path) -> None:
         cfg = {**CONTENT_DEFAULTS, **(config.get("content") or {})}
         now = bot.now_fn()
         tracks = pick_music(Path(cfg["music_dir"]) if cfg.get("music_dir") else None, 1, now)
-        avatar = build_avatar(config, get_content_credentials(), db_path.parent / "content" / "avatar",
-                              load_ha_options())
+        from src.avatar.talk import build_talk
+        credentials, options = get_content_credentials(), load_ha_options()
+        avatar = build_avatar(config, credentials, db_path.parent / "content" / "avatar", options)
+        talk = build_talk(config, credentials, db_path.parent / "content" / "avatar", options, cfg["ffmpeg"])
         path = render_one(draft, cfg, db_path.parent, now, avatar, tracks[0] if tracks else None,
-                          float((now.toordinal() * 7) % 20), rcfg, db_path, bot._notify)
+                          float((now.toordinal() * 7) % 20), rcfg, db_path, bot._notify, talk=talk)
         if path and draft.visual_qa and not draft.visual_qa.get("ok"):
             # הטיוטה כבר נשלחה (רינדור מראש): הבדיקה שנכשלה מגיעה כהודעה נפרדת
             from src.content.reel_qa import qa_line

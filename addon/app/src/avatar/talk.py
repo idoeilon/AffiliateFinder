@@ -1,0 +1,270 @@
+"""פתיחת "נועה מדברת" לכל ריל: קליפ מספריית Veo מוכנה + lip-sync על ה-hook.
+
+הספרייה (assets/avatar/talk_library/talk_library.yaml) נוצרת פעם אחת
+(scripts/make_talk_library.py): קליפים של Veo מתמונת הבסיס הקנונית, בלי אודיו, שכל אחד מהם
+עבר בדיקת זהות (SFace) לפני שנשמר. בכל ריל:
+1. קליפ אקראי מהספרייה, לא אותו קליפ פעמיים ברצף (הקודם נשמר ב-talk_last.json ב-cache).
+2. lip-sync (sync-lipsync v2 pro ב-fal) עם משפט הפתיחה מהקריינות - בערך 0.15$.
+3. בדיקת זהות על התוצאה: SFace מול תמונת הבסיס כשיש OpenCV (במחשב הפיתוח), ובכל מקרה
+   השוואה לקליפ המקורי מהספרייה (Pillow בלבד, עובד גם ב-Pi).
+4. נכשל (fal, בדיקת זהות) = הפתיחה הרגילה מקליפ התגובה (avatar.mode: reactions).
+
+cache לפי טקסט ה-hook: אותו hook (למשל רינדור חוזר של אותה טיוטה) = אותו קובץ, בלי עלות.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import random
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+from src.avatar.fal import AvatarError, FalAvatar, _duration, cut_audio, opening_line
+from src.avatar.identity import IdentityError, IdentityResult
+
+log = logging.getLogger(__name__)
+
+MODES = ("talk", "reactions")
+
+# הפרומפט של Veo לכל קליפ בספרייה (+ תנועה לכל וריאציה). משותף גם למעבדה (src/lab/style.py).
+VEO_PROMPT = ("Keep the woman exactly as in the image: the same face, the same loose shoulder-length "
+              "wavy hair, the same plain white t-shirt, the same kitchen and lighting. Do not change "
+              "her identity, hairstyle or clothes. She looks into the camera and talks naturally, "
+              "like a friendly vlogger recommending something: calm relaxed expressions, soft "
+              "blinking, subtle natural head movements and one gentle hand gesture. Static camera.")
+VEO_NEGATIVE = ("different person, face change, identity change, different hairstyle, tied hair, "
+                "ponytail, bun, apron, different clothes, exaggerated expressions, fast movements, "
+                "shouting, laughing, camera movement, zoom, text, subtitles, watermark, "
+                "extra fingers, distorted face")
+
+TALK_DEFAULTS = {
+    "library": "assets/avatar/talk_library/talk_library.yaml",
+    "lipsync_model": "fal-ai/sync-lipsync/v2/pro",
+    "lipsync_per_second": 0.083,   # מחירון fal: lipsync-2 = $3 לדקה, pro ≈ פי 1.67
+    "sync_mode": "cut_off",
+    "crossfade": 0.3,
+    "timeout_seconds": 600,
+    "poll_seconds": 5,
+    # בדיקת זהות: SFace מול תמונת הבסיס (כיול: אותה דמות 0.67-0.88, אחרות 0.30-0.55),
+    # והשוואה לקליפ המקורי (החלק העליון של הפנים כמעט זהה אחרי lip-sync). כיול על lip-sync אמיתי:
+    # מול הקליפ המקורי 0.96-0.97, מול קליפים אחרים של נועה מהספרייה 0.73-0.85
+    "identity": {"threshold": 0.60, "frames": 8, "consistency": 0.92},
+}
+
+
+class TalkError(RuntimeError):
+    pass
+
+
+def talk_settings(avatar_cfg: dict) -> dict:
+    """avatar.talk ב-settings.yaml מעל ברירות המחדל."""
+    cfg = {**TALK_DEFAULTS, **(avatar_cfg.get("talk") or {})}
+    cfg["identity"] = {**TALK_DEFAULTS["identity"], **((avatar_cfg.get("talk") or {}).get("identity") or {})}
+    return cfg
+
+
+def avatar_mode(avatar_cfg: dict) -> str:
+    mode = str(avatar_cfg.get("mode") or "talk").strip().lower()
+    if mode not in MODES:
+        log.warning("avatar.mode לא מוכר (%s) - talk", mode)
+        mode = "talk"
+    return mode
+
+
+@dataclass
+class LibraryClip:
+    path: Path
+    name: str
+    description: str
+    identity: float
+    seconds: float
+    face: list[float]      # [x0, y0, x1, y1] כשבר מהפריים (איחוד הפנים בכל הקליפ)
+
+    def face_box(self, w: int = 1080, h: int = 1920) -> tuple[int, int, int, int]:
+        x0, y0, x1, y1 = self.face
+        return (round(x0 * w), round(y0 * h), round(x1 * w), round(y1 * h))
+
+
+def load_library(path: str | Path) -> list[LibraryClip]:
+    """הקליפים בספרייה (רק מה שקיים בדיסק)."""
+    path = Path(path)
+    if not path.is_file():
+        return []
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    clips = []
+    for row in data.get("clips") or []:
+        clip = path.parent / str(row.get("file", ""))
+        if row.get("file") and clip.is_file():
+            clips.append(LibraryClip(clip, str(row.get("name") or clip.stem), str(row.get("description") or ""),
+                                     float(row.get("identity") or 0), float(row.get("seconds") or 0),
+                                     [float(v) for v in (row.get("face") or [0.25, 0.15, 0.75, 0.5])]))
+    return clips
+
+
+def pick(clips: list[LibraryClip], last: str = "", rng=random) -> LibraryClip:
+    """קליפ אקראי, לא אותו קליפ פעמיים ברצף (אם יש יותר מאחד)."""
+    options = [c for c in clips if c.name != last] or clips
+    return rng.choice(options)
+
+
+def _digest(*parts) -> str:
+    h = hashlib.sha256()
+    for part in parts:
+        h.update(str(part).encode("utf-8"))
+        h.update(b"|")
+    return h.hexdigest()[:16]
+
+
+class TalkOpening:
+    """פתיחת "נועה מדברת" לריל: בחירה מהספרייה, lip-sync, בדיקת זהות, cache."""
+
+    def __init__(self, fal: FalAvatar, cfg: dict, clips: list[LibraryClip], reference: Path, cache_dir: Path,
+                 ffmpeg: str = "ffmpeg", rng=random, sface=None, consistency=None):
+        """sface(path) / consistency(path, clip) -> IdentityResult: לבדיקות (ברירת מחדל: האמיתיות)."""
+        if not clips:
+            raise TalkError("ספריית נועה מדברת ריקה")
+        self.fal = fal
+        self.cfg = cfg
+        self.clips = clips
+        self.reference = Path(reference)
+        self.cache_dir = Path(cache_dir)
+        self.ffmpeg = ffmpeg
+        self.rng = rng
+        self._sface = sface
+        self._consistency = consistency
+
+    # ----- cache ו"לא פעמיים ברצף" -----
+
+    def _hook_key(self, text: str) -> str:
+        return _digest(" ".join(text.split()), self.cfg["lipsync_model"], self.cfg["sync_mode"])
+
+    def cached(self, text: str) -> tuple[Path, LibraryClip] | None:
+        """קליפ שכבר נוצר לאותו hook (מכל קליפ בספרייה)."""
+        by_name = {c.name: c for c in self.clips}
+        for path in sorted(self.cache_dir.glob(f"talk_{self._hook_key(text)}_*.mp4")):
+            name = path.stem.split("_", 2)[-1]
+            if name in by_name and path.stat().st_size > 0:
+                return path, by_name[name]
+        return None
+
+    def _last_file(self) -> Path:
+        return self.cache_dir / "talk_last.json"
+
+    def last(self) -> str:
+        try:
+            return str(json.loads(self._last_file().read_text(encoding="utf-8")).get("clip", ""))
+        except (OSError, ValueError):
+            return ""
+
+    def _remember(self, clip: LibraryClip) -> None:
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self._last_file().write_text(json.dumps({"clip": clip.name}), encoding="utf-8")
+
+    # ----- בדיקת זהות -----
+
+    def verify(self, video: Path, clip: LibraryClip) -> str:
+        """SFace (אם יש OpenCV) + השוואה לקליפ המקורי. נכשל = TalkError. מחזיר טקסט לדיווח."""
+        from src.avatar import identity
+        icfg = self.cfg["identity"]
+        checks: list[IdentityResult] = []
+        sface = self._sface
+        if sface is None and identity.sface_available():
+            try:
+                matcher = identity.FaceMatcher(self.reference)
+                sface = lambda path: identity.check_clip(path, matcher, float(icfg["threshold"]),  # noqa: E731
+                                                         int(icfg["frames"]), self.ffmpeg)
+            except IdentityError as exc:
+                log.info("SFace לא זמין (%s) - רק השוואה לקליפ המקורי", exc)
+        if sface:
+            checks.append(sface(video))
+        consistency = self._consistency or (
+            lambda path, c: identity.check_against_source(path, c.path, c.face, float(icfg["consistency"]),
+                                                          int(icfg["frames"]), self.ffmpeg))
+        checks.append(consistency(video, clip))
+        text = " · ".join(r.text() for r in checks)
+        log.info("נועה מדברת: %s", text)
+        if not all(r.ok for r in checks):
+            raise TalkError(text)
+        return text
+
+    # ----- הפקה -----
+
+    def opening(self, words: list, voice: Path, workdir: Path) -> dict:
+        """פרמטרי הפתיחה ל-render_reel. {} = אין משפט פתיחה. TalkError = נכשל (fallback לתגובה)."""
+        longest = max(c.seconds or 4.0 for c in self.clips)
+        text, seconds = opening_line(words, longest - 0.2)
+        if not text or seconds < 0.8:
+            return {}
+        found = self.cached(text)
+        cost = 0.0
+        identity_text = ""
+        if found:
+            out, clip = found
+            log.info("נועה מדברת מה-cache: \"%s\" (%s)", text, clip.name)
+        else:
+            fitting = [c for c in self.clips if (c.seconds or 4.0) - 0.2 >= seconds] or self.clips
+            clip = pick(fitting, self.last(), self.rng)
+            out, cost, identity_text = self._make(clip, text, seconds, voice, workdir)
+        self._remember(clip)
+        return {"intro": out, "intro_seconds": round(min(clip.seconds or seconds + 0.3, seconds + 0.3), 3),
+                "crossfade": float(self.cfg["crossfade"]), "intro_faces": [clip.face_box()],
+                "talk": {"clip": clip.name, "text": text, "cost_usd": cost, "identity": identity_text}}
+
+    def _make(self, clip: LibraryClip, text: str, seconds: float, voice: Path,
+              workdir: Path) -> tuple[Path, float, str]:
+        c = self.cfg
+        workdir.mkdir(parents=True, exist_ok=True)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        out = self.cache_dir / f"talk_{self._hook_key(text)}_{clip.name}.mp4"
+        tmp = out.with_suffix(".part.mp4")
+        try:
+            audio = cut_audio(voice, seconds, workdir / "talk_hook.mp3", self.ffmpeg)
+            # sync-lipsync מקבל רק כתובות https ציבוריות: שני הקבצים מועלים לאחסון של fal
+            payload = {"video_url": self.fal.upload(clip.path), "audio_url": self.fal.upload(audio),
+                       "sync_mode": c["sync_mode"]}
+            log.info("נועה מדברת: lip-sync (%s, %s) - \"%s\"", c["lipsync_model"], clip.name, text)
+            result = self.fal.run(c["lipsync_model"], payload)
+            self.fal.save_video(result, tmp)
+        except AvatarError as exc:
+            tmp.unlink(missing_ok=True)
+            raise TalkError(str(exc)) from None
+        billed = _duration(result) or seconds
+        cost = round(billed * float(c["lipsync_per_second"]), 4)
+        from src.finance.ledger import track_fal_usd
+        track_fal_usd(billed, "seconds", cost, f"{c['lipsync_model']} (נועה מדברת)")
+        try:
+            identity_text = self.verify(tmp, clip)
+        except (TalkError, IdentityError, OSError) as exc:
+            tmp.replace(out.with_name(out.stem + ".rejected.mp4"))   # לא נשאר ב-cache
+            raise TalkError(f"בדיקת הזהות נכשלה: {exc}") from None
+        tmp.replace(out)
+        return out, cost, identity_text
+
+
+def build_talk(config: dict, credentials: dict, cache_dir: Path, options: dict | None = None,
+               ffmpeg: str = "ffmpeg") -> TalkOpening | None:
+    """TalkOpening כש-avatar.mode הוא talk ויש FAL_KEY וספרייה; אחרת None (= קליפ התגובה)."""
+    from src.avatar.fal import avatar_settings
+    acfg = avatar_settings(config, options)
+    if avatar_mode(acfg) != "talk":
+        return None
+    cfg = talk_settings(acfg)
+    clips = load_library(cfg["library"])
+    if not clips:
+        log.warning("נועה מדברת: הספרייה ריקה או חסרה (%s) - פתיחה מקליפ התגובה", cfg["library"])
+        return None
+    key = credentials.get("fal_key", "")
+    if not key:
+        log.info("נועה מדברת: אין FAL_KEY - פתיחה מקליפ התגובה")
+        return None
+    try:
+        fal = FalAvatar(key, {**acfg, "timeout_seconds": cfg["timeout_seconds"], "poll_seconds": cfg["poll_seconds"]},
+                        cache_dir)
+    except AvatarError as exc:
+        log.warning("נועה מדברת כבויה: %s", exc)
+        return None
+    return TalkOpening(fal, cfg, clips, Path(acfg["image_path"]), cache_dir, ffmpeg)
