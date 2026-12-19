@@ -486,14 +486,26 @@ def _box01(value) -> tuple[float, float, float, float] | None:
     return (x0, y0, x1, y1) if x1 > x0 and y1 > y0 else None
 
 
-def croppable_logo(box) -> bool:
-    """לוגו קטן שצמוד לאחד השוליים - אפשר לחתוך את הפס שלו במקום לפסול את התמונה."""
+def edge_logo(box) -> bool:
+    """כל המלבן בתוך פס LOGO_EDGE לאורך אחד השוליים (בלי קשר לגודל)."""
     box = _box01(box)
     if not box:
         return False
     x0, y0, x1, y1 = box
-    small = (x1 - x0) * (y1 - y0) <= LOGO_MAX_AREA
-    return small and (y1 <= LOGO_EDGE or y0 >= 1 - LOGO_EDGE or x1 <= LOGO_EDGE or x0 >= 1 - LOGO_EDGE)
+    return y1 <= LOGO_EDGE or y0 >= 1 - LOGO_EDGE or x1 <= LOGO_EDGE or x0 >= 1 - LOGO_EDGE
+
+
+def croppable_logo(box) -> bool:
+    """לוגו קטן שצמוד לאחד השוליים - אפשר לחתוך את הפס שלו במקום לפסול את התמונה."""
+    box = _box01(box)
+    return bool(box) and (box[2] - box[0]) * (box[3] - box[1]) <= LOGO_MAX_AREA and edge_logo(box)
+
+
+def _needs_logo_recheck(row: dict) -> bool:
+    """לוגו בלי מלבן, או מלבן רחוק מהשוליים (לוגו במרכז נדיר - לרוב טעות של ה-vision): שואלים שוב."""
+    box = _box01(row.get("logo_box"))
+    is_logo = row.get("issue") == "logo" or (row.get("issue") == "ok" and box)
+    return bool(is_logo) and not edge_logo(box)
 
 
 # ההחלטה על כל תמונה נשמרת לפי ה-hash שלה (טבלה ב-DB): אותה תמונה = אותה החלטה, בכל וריאנט ובכל
@@ -565,7 +577,7 @@ def vet_images(client, images: dict[str, Path], product: str, cfg: dict,
         if fresh is None:
             return {}       # כשל בקריאה: לא חוסם (בדיקת הפריימים אחרי הרינדור עדיין רצה)
         for key, row in fresh.items():
-            if row.get("issue") == "logo" and not _box01(row.get("logo_box")):
+            if _needs_logo_recheck(row):
                 _recheck_logo(client, key, images[key], product, cfg, row, _create)
         _vet_store(db_path, {hashes[k]: {f: v for f, v in r.items() if f != "image"} for k, r in fresh.items()})
         by_key.update(fresh)
@@ -588,7 +600,7 @@ LOGO_SCHEMA = {
 
 
 def _recheck_logo(client, key: str, path: Path, product: str, cfg: dict, row: dict, _create) -> None:
-    """לוגו בלי מלבן: שואלים שוב פעם אחת, על התמונה הזו בלבד ורק על מלבן הלוגו. אין לוגו - ok;
+    """לוגו בלי מלבן / רחוק מהשוליים: שואלים שוב פעם אחת, על התמונה הזו בלבד ורק על מלבן הלוגו. אין לוגו - ok;
     יש מלבן - הוא נכנס לתשובה (חיתוך / פסילה לפי הכללים); שוב בלי מלבן או כשל - נשאר לוגו (פוסלים)."""
     content = [{"type": "text", "text": f"המוצר: {product}"},
                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": _thumb_b64(path)}}]
@@ -610,7 +622,7 @@ def _recheck_logo(client, key: str, path: Path, product: str, cfg: dict, row: di
         row.update(logo_box=list(_box01(answer["logo_box"])), logo_recheck="box")
     else:
         row["logo_recheck"] = "no_box"
-    log.info("לוגו בלי מלבן ב-%s - בדיקה חוזרת: %s", key, row["logo_recheck"])
+    log.info("לוגו בלי מלבן / במרכז ב-%s - בדיקה חוזרת: %s", key, row["logo_recheck"])
 
 
 def _ask_vet(client, images: dict[str, Path], product: str, cfg: dict, _create) -> dict[str, dict] | None:
@@ -644,9 +656,18 @@ def _deterministic(path: Path, issue: str) -> bool:
         return True
 
 
+def _flat_logo(path: Path, box) -> bool:
+    from src.content.image_prep import flat_area
+    try:
+        return flat_area(path, _box01(box))
+    except Exception as exc:   # בדיקה שנכשלה - סומכים על ה-vision (fail closed)
+        log.warning("בדיקת שטח הלוגו נכשלה: %s", type(exc).__name__)
+        return False
+
+
 def _vet_decide(rows: list[dict], images: dict[str, Path], hints: dict | None) -> dict[str, str]:
     """ההחלטה לכל תמונה מתשובת ה-vision (או מה-cache). לוגו בלי מלבן = פוסלים (fail closed);
-    מלבן לוגו גם כשה-issue לא "logo" = לוגו (המודל סתר את עצמו)."""
+    מלבן לוגו גם כשה-issue לא "logo" = לוגו (המודל סתר את עצמו); מלבן לוגו על שטח חלק = אין לוגו."""
     flagged: dict[str, str] = {}
     for r in rows:
         key = r.get("image")
@@ -655,6 +676,9 @@ def _vet_decide(rows: list[dict], images: dict[str, Path], hints: dict | None) -
         issue = r.get("issue")
         if issue == "ok" and _box01(r.get("logo_box")):
             issue = "logo"
+        if issue == "logo" and _box01(r.get("logo_box")) and _flat_logo(images[key], r["logo_box"]):
+            log.info("%s: מלבן הלוגו חלק (בלי ניגוד / קצוות) - אין לוגו, לא פוסלים", key)
+            issue = "ok"
         if issue in DETERMINISTIC and not _deterministic(images[key], issue):
             log.info("%s: ה-vision אמר %s, הבדיקה הדטרמיניסטית לא מסכימה - לא פוסלים", key, issue)
             issue = "ok"

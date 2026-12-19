@@ -177,7 +177,7 @@ def test_small_corner_logo_is_cropped_not_rejected(tmp_path):
     images = {}
     for k in ("image_1", "image_2", "image_3", "image_4"):
         images[k] = tmp_path / f"{k}.jpg"
-        Image.new("RGB", (64, 64), (200, 200, 200)).save(images[k])
+        _busy().save(images[k])
     rows = [
         {"image": "image_1", "issue": "logo", "logo_box": [0.02, 0.02, 0.2, 0.08], "scene": "in_use",
          "detail_box": [0.4, 0.7, 0.7, 0.85]},
@@ -187,12 +187,9 @@ def test_small_corner_logo_is_cropped_not_rejected(tmp_path):
         {"image": "image_4", "issue": "ok", "logo_box": [], "scene": "product", "detail_box": []},
     ]
 
-    def create(**kw):
-        return SimpleNamespace(stop_reason="end_turn",
-                               content=[SimpleNamespace(type="text", text=json.dumps({"images": rows}))])
-    client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=create)))
     hints: dict = {}
-    flagged = reel_qa.vet_images(client, images, "משקל", reel_qa.QA_DEFAULTS, hints)
+    # לוגו במרכז נשאל שוב; "יש לוגו בלי מלבן" = המלבן המקורי נשאר, ועל שטח לא חלק - פוסלים
+    flagged = reel_qa.vet_images(_vet_client(rows, []), images, "משקל", reel_qa.QA_DEFAULTS, hints)
     assert flagged == {"image_2": "logo", "image_3": "logo"}        # גדול / במרכז
     assert hints["image_1"]["logo"] == (0.02, 0.02, 0.2, 0.08) and hints["image_1"]["scene"] == "in_use"
     assert hints["image_1"]["detail"] == (0.4, 0.7, 0.7, 0.85)
@@ -205,6 +202,18 @@ def test_croppable_logo_rules():
     assert not reel_qa.croppable_logo([0.3, 0.3, 0.5, 0.4])        # במרכז
     assert not reel_qa.croppable_logo([0.0, 0.0, 0.5, 0.2])        # גדול (10%)
     assert not reel_qa.croppable_logo([])
+
+
+def _busy(size=(200, 200)):
+    """תמונה עם הרבה קצוות וניגוד בכל מקום (כמו טקסט) - מלבן לוגו בה לא "חלק"."""
+    from PIL import Image, ImageDraw
+    img = Image.new("RGB", size, (235, 235, 235))
+    draw = ImageDraw.Draw(img)
+    for y in range(0, size[1], 8):
+        for x in range(0, size[0], 8):
+            if (x // 8 + y // 8) % 2:
+                draw.rectangle((x, y, x + 4, y + 5), fill=(20, 20, 20))
+    return img
 
 
 def _vet_client(rows, calls, logo_answer=None):
@@ -238,13 +247,15 @@ def test_vet_verdict_is_cached_by_image_hash(tmp_path):
              "detail_box": [], "product_box": []},
             {"image": "image_3", "issue": "ok", "logo_box": [], "scene": "product", "detail_box": [],
              "product_box": []}]
+    _busy().save(images["image_2"])
     calls: list = []
     hints1: dict = {}
     first = reel_qa.vet_images(_vet_client(rows, calls), images, "משקל", reel_qa.QA_DEFAULTS, hints1, db)
+    assert len(calls) == 2                                              # בדיקה + שאלה חוזרת על הלוגו במרכז
     flipped = [dict(r, issue="ok", logo_box=[]) for r in rows]          # ה-vision "מתחרט" - לא משנה
     hints2: dict = {}
     second = reel_qa.vet_images(_vet_client(flipped, calls), images, "משקל", reel_qa.QA_DEFAULTS, hints2, db)
-    assert first == second == {"image_2": "logo"} and hints1 == hints2 and len(calls) == 1
+    assert first == second == {"image_2": "logo"} and hints1 == hints2 and len(calls) == 2
     # תמונה חדשה: רק היא נשלחת
     from PIL import Image
     images["image_4"] = tmp_path / "image_4.jpg"
@@ -253,7 +264,7 @@ def test_vet_verdict_is_cached_by_image_hash(tmp_path):
                 "product_box": []}]
     reel_qa.vet_images(_vet_client(new_row, calls), images, "משקל", reel_qa.QA_DEFAULTS, {}, db)
     sent = [c for c in calls[-1]["messages"][0]["content"] if c["type"] == "image"]
-    assert len(calls) == 2 and len(sent) == 1
+    assert len(calls) == 3 and len(sent) == 1
 
 
 def test_logo_without_box_fails_closed(tmp_path):
@@ -327,3 +338,70 @@ def test_vet_blurry_or_collage_needs_deterministic_check(tmp_path):
              "product_box": []}]
     flagged = reel_qa.vet_images(_vet_client(rows, []), images, "משקל", reel_qa.QA_DEFAULTS, {})
     assert flagged == {"image_2": "blurry"}       # רק המטושטשת באמת; הקולאז' לא אושר
+
+
+@pytest.mark.parametrize("answer,flagged,logo", [
+    ({"has_logo": False, "logo_box": []}, {}, None),                                         # אין לוגו
+    ({"has_logo": True, "logo_box": [0.85, 0.9, 0.98, 0.98]}, {}, (0.85, 0.9, 0.98, 0.98)),  # בעצם בפינה - חותכים
+    ({"has_logo": True, "logo_box": [0.3, 0.45, 0.7, 0.6]}, {"image_1": "logo"}, None),      # שוב במרכז - פוסלים
+])
+def test_logo_away_from_edges_is_asked_once_more(tmp_path, answer, flagged, logo):
+    """מלבן לוגו רחוק מהשוליים (גם כשה-issue "ok") = שאלה חוזרת אחת על הלוגו בלבד."""
+    images = _three_images(tmp_path)
+    _busy().save(images["image_1"])
+    rows = [{"image": k, "issue": "logo" if k == "image_1" else "ok",
+             "logo_box": [0.27, 0.5, 0.73, 0.6] if k == "image_1" else [],
+             "scene": "product", "detail_box": [], "product_box": []} for k in images]
+    calls: list = []
+    hints: dict = {}
+    assert reel_qa.vet_images(_vet_client(rows, calls, answer), images, "משקל", reel_qa.QA_DEFAULTS, hints) == flagged
+    assert len([c for c in calls if c.get("system") == reel_qa.LOGO_SYSTEM]) == 1
+    assert hints["image_1"].get("logo") == logo
+    # "ok" עם מלבן במרכז - גם נשאל שוב; מלבן בשוליים - לא נשאל
+    ok_central = [dict(rows[0], issue="ok")] + rows[1:]
+    calls2: list = []
+    reel_qa.vet_images(_vet_client(ok_central, calls2, answer), images, "משקל", reel_qa.QA_DEFAULTS, {})
+    assert len([c for c in calls2 if c.get("system") == reel_qa.LOGO_SYSTEM]) == 1
+    corner = [dict(rows[0], logo_box=[0.02, 0.02, 0.2, 0.08])] + rows[1:]
+    calls3: list = []
+    reel_qa.vet_images(_vet_client(corner, calls3, answer), images, "משקל", reel_qa.QA_DEFAULTS, {})
+    assert not [c for c in calls3 if c.get("system") == reel_qa.LOGO_SYSTEM]
+
+
+def _steel(size=(400, 400)):
+    """נירוסטה מוברשת: גרדיאנט עדין + רעש קל, בלי טקסט."""
+    import random
+
+    from PIL import Image, ImageFilter
+    rnd = random.Random(7)
+    img = Image.new("L", size)
+    img.putdata([170 + x * 30 // size[0] + rnd.randint(-4, 4) for y in range(size[1]) for x in range(size[0])])
+    return img.filter(ImageFilter.BoxBlur(1)).convert("RGB")
+
+
+def test_flat_area_means_no_logo(tmp_path):
+    from PIL import ImageDraw
+
+    from src.content import image_prep
+    plain, logo = tmp_path / "plain.jpg", tmp_path / "logo.jpg"
+    _steel().save(plain)
+    img = _steel()
+    ImageDraw.Draw(img).text((120, 205), "HOMEFISH  HOMEFISH", fill=(20, 20, 20))
+    img.save(logo)
+    box = [0.27, 0.5, 0.73, 0.6]
+    assert image_prep.flat_area(plain, box)
+    assert not image_prep.flat_area(logo, box)
+    assert not image_prep.flat_area(logo, [0.3, 0.47, 0.5, 0.49])   # מלבן קצת לא מדויק - המרווח תופס את הלוגו
+
+
+@pytest.mark.parametrize("box", [[0.27, 0.5, 0.73, 0.6], [0.02, 0.02, 0.2, 0.08]])
+def test_logo_box_on_flat_area_is_not_a_logo(tmp_path, box):
+    """מלבן לוגו (במרכז או בפינה) על שטח חלק - אין לוגו: לא פוסלים ולא חותכים."""
+    images = _three_images(tmp_path)
+    _steel().save(images["image_1"])
+    rows = [{"image": k, "issue": "logo" if k == "image_1" else "ok", "logo_box": box if k == "image_1" else [],
+             "scene": "product", "detail_box": [], "product_box": []} for k in images]
+    hints: dict = {}
+    answer = {"has_logo": True, "logo_box": box}       # גם השאלה החוזרת "מתעקשת"
+    assert reel_qa.vet_images(_vet_client(rows, [], answer), images, "משקל", reel_qa.QA_DEFAULTS, hints) == {}
+    assert "logo" not in hints["image_1"]

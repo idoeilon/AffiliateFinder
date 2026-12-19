@@ -475,6 +475,11 @@ FOCUS_MIN = 0.30      # ולפחות חלק כזה מרוחב התמונה (לא
 # טשטוש של רדיוס 2 ומעלה יורד מתחת ל-40. "מטושטשת" מה-vision פוסלת תמונה רק אם המדד מסכים
 BLUR_EDGE = 45
 LOGO_MARGIN = 0.02    # מרווח מעבר ללוגו כשחותכים את הפס שלו (חלק מהצלע)
+# "לוגו" על שטח חלק (נירוסטה, רקע): לוגו אמיתי = טקסט / סמל, עם ניגוד וקצוות. מדידה על הסקלה:
+# לוגואים אמיתיים - סטיית תקן 54-76 ו-19%-32% קצוות חזקים; נירוסטה ריקה - 2.6 ו-3%
+FLAT_STD = 12         # סטיית תקן של הבהירות במלבן (0-255)
+FLAT_EDGES = 0.08     # חלק הפיקסלים עם קצה חזק (Laplacian מעל 25)
+FLAT_PAD = 0.02       # מרווח סביב המלבן של ה-vision (שלא יחטיא לוגו אמיתי בגלל מלבן לא מדויק)
 
 
 def logo_strip(size: tuple[int, int], logo: tuple[float, float, float, float]) -> Box:
@@ -534,6 +539,23 @@ def deterministic_issue(path: Path, issue: str) -> bool:
     if not collage and box != (0, 0, *img.size):
         collage = frame_layout(img.crop(box))[1]    # קו הפרדה שמתגלה רק אחרי חיתוך המסגרת
     return collage
+
+
+def flat_area(path: Path, box01) -> bool:
+    """המלבן (שברים 0-1, עם FLAT_PAD) חלק - בלי ניגוד ובלי קצוות, כלומר אין שם לוגו."""
+    from PIL import Image, ImageFilter, ImageStat
+    x0, y0, x1, y1 = box01
+    with Image.open(path) as raw:
+        img = raw.convert("L")
+    img.thumbnail((800, 800), Image.LANCZOS)
+    w, h = img.size
+    left, top = int(max(0.0, x0 - FLAT_PAD) * w), int(max(0.0, y0 - FLAT_PAD) * h)
+    right, bottom = int(min(1.0, x1 + FLAT_PAD) * w), int(min(1.0, y1 + FLAT_PAD) * h)
+    area = img.crop((left, top, max(right, left + 3), max(bottom, top + 3)))
+    lap = area.filter(ImageFilter.Kernel((3, 3), [0, 1, 0, 1, -4, 1, 0, 1, 0], scale=1, offset=128))
+    hist = lap.point(lambda v: abs(v - 128)).histogram()
+    edges = sum(hist[25:]) / max(1, sum(hist))
+    return ImageStat.Stat(area).stddev[0] < FLAT_STD and edges < FLAT_EDGES
 
 
 def _mostly_inside(box: Box, outer: Box, share: float = 0.5) -> bool:
