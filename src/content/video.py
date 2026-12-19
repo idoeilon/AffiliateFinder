@@ -560,7 +560,8 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
                 voice_offset: float = 0.0, video_ranges: list | None = None,
                 video_file: Path | None = None, use_video: bool = True,
                 intro_faces: list | None = None, layout: dict | None = None,
-                manifest: dict | None = None, image_variant: str = "", ocr=None) -> Path:
+                manifest: dict | None = None, image_variant: str = "", ocr=None,
+                exclude_images: list[str] | None = None) -> Path:
     """מרנדר את הריל של טיוטה אחת. זורק VideoError אם אין ffmpeg או שהרינדור נכשל.
 
     music = קובץ שיר לרקע (או None); music_offset = מאיזו שנייה בשיר להתחיל.
@@ -583,7 +584,11 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
     ריק = הסצנות הרגילות (סצנה = תמונה אחת עם zoom עדין). גם ב"וידאו קודם": כשהסרטון נגמר
     לפני הקריינות, ההשלמה היא shots מהתבנית ולא חזרה על קטעים.
     ocr = פונקציה שמחזירה מלבני טקסט בתמונה (image_prep.tesseract_boxes), לסינון תמונות עם טקסט.
+    exclude_images = תמונות (image_N) שלא נכנסות לריל - אחרי שה-vision סימן אותן (לא המוצר, לוגו,
+    מטושטשת, קולאז'). ב-manifest: image_spans = איזו תמונה מוצגת בכל רגע.
     """
+    excluded = set(exclude_images or [])
+    spans: list[dict] = []
     layout = dict(layout or {})
     manifest = manifest if manifest is not None else {}
     timings = timings if timings is not None else {}
@@ -618,7 +623,7 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
         if video_first:
             durations = card_durations(durations)
             clips = plan_clips_unique([tuple(r) for r in video_ranges], durations[:-1])
-            images = [k for k in media if k.startswith("image_")]
+            images = [k for k in media if k.startswith("image_") and k not in excluded]
             chosen = ["video"] * (len(scenes) - 1) + [images[0] if images else "video"]
             vw, vh = _probe_size(ffprobe_bin, media["video"])
             fill = bool(vw and vh and vw / vh <= 0.8)   # סרטון אנכי ממלא את המסך
@@ -637,12 +642,13 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
 
         def prepare() -> list:
             from src.content.image_prep import prepare_images
-            images = {k: v for k, v in media.items() if k.startswith("image_") and v.name != "background.jpg"}
+            images = {k: v for k, v in media.items()
+                      if k.startswith("image_") and v.name != "background.jpg" and k not in excluded}
             found = prepare_images(images, folder / "prep", ocr) if images else []
             by_key.update({i.key: i for i in found})
             return found
 
-        card_source, card_focus = None, 0.5
+        card_source, card_focus, card_key = None, 0.5, ""
         if video_first:
             infos = prepare()
             if clips and any(c is None for c in clips) and not infos:
@@ -651,8 +657,12 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
             if infos:
                 # כרטיס המחיר: התמונה הכי טובה (לא קולאז', בלי פסים), חתוכה סביב המוצר
                 card_source, (card_focus, _), _ = image_template.hero_plate(infos[0], folder / "card_plate.jpg")
+                card_key = infos[0].key
         elif image_variant and not video_first:
             infos = prepare()
+            if not infos and excluded:
+                # כל התמונות נפסלו (לוגו / לא המוצר / ...): לא חוזרים אליהן בסצנות הרגילות
+                raise VideoError(f"אין תמונות נקיות למוצר: הוצאו {', '.join(sorted(excluded))}")
         if infos and image_variant and not video_first:
             hidden = (intro_seconds - crossfade) if (voice and intro and Path(intro).exists()
                                                      and intro_seconds > crossfade) else 0.0
@@ -664,6 +674,7 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
             starts = [s.start for s in shots]
             manifest["template_variant"] = image_variant
             manifest["shots"] = image_template.describe(shots)
+            spans += [{"start": s.start, "end": s.end, "image": s.image} for s in shots if s.image]
         else:
             for i, (scene, key, duration) in enumerate(zip(scenes, chosen, durations)):
                 last = i == len(scenes) - 1
@@ -684,12 +695,17 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
                 focus = 0.5
                 if last and card_source and key != "video":
                     source, focus = card_source, card_focus
+                if key != "video":
+                    spans.append({"start": round(starts[i], 3), "end": round(starts[i] + duration, 3),
+                                  "image": card_key if (last and card_source) else key})
                 pad = False
                 if video_first and key == "video" and not last and clips[i] is None:
                     # הסרטון נגמר: shots מתבנית התמונות של אותו מוצר, במקום לחזור על קטעים
                     fill_shots = image_template.shots_between(starts[i], starts[i] + duration, infos, words,
                                                               offset_voice, direction=1 if i % 2 else -1)
                     for j, shot in enumerate(fill_shots):
+                        if shot.image:
+                            spans.append({"start": shot.start, "end": shot.end, "image": shot.image})
                         segments.append(image_template.render_shot(
                             shot, by_key[shot.image], overlay, folder / f"seg_{i}_{j}.mp4", ffmpeg_bin, folder,
                             preset, encode, text_fade=False, cache=plates))
@@ -798,6 +814,7 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
         manifest["layout"] = layout
         if filled:
             manifest["image_fill"] = filled
+        manifest["image_spans"] = sorted(spans, key=lambda x: x["start"])
 
     timings["final"] = round(time.monotonic() - final_started, 1)
     timings["total"] = round(time.monotonic() - started, 1)

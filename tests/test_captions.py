@@ -214,7 +214,8 @@ def test_chunks_follow_phrases_not_word_count():
     text = "ארגונית נשלפת עם שתי קומות, למטבח או לאמבטיה. יותר מששת אלפים הזמנות בחודש, ורק שמונים שקלים."
     chunks = [" ".join(w.text for w in c.words) for c in chunk_words(mock_timings(text), FONT, max_words=3)]
     assert not any(c.split()[-1] in ("עם", "ורק", "או") for c in chunks)     # לא נגמר במילת קישור
-    assert "הזמנות בחודש," in chunks                                       # פסיק סוגר צירוף
+    assert "יותר מששת אלפים הזמנות בחודש," in chunks                     # צירוף מספר שלם, פסיק סוגר
+    assert "ורק שמונים שקלים." in chunks
     assert any(c.startswith("עם ") for c in chunks) and any(c.startswith("ורק ") for c in chunks)
 
 
@@ -222,3 +223,52 @@ def test_scene_filter_fills_screen_without_blurred_background():
     for f in (scene_filter(True, 5), scene_filter(False, 5), scene_filter(True, 5, focus=0.3)):
         assert "boxblur" not in f and "force_original_aspect_ratio=increase" in f
     assert "x='(iw-ow)*0.300'" in scene_filter(True, 5, focus=0.3)
+
+
+# ---------- צירופים בכתוביות: 3 התסריטים מריצת ה-lab 20261218-231104 ----------
+
+LAB_WORDS = ROOT / "tests" / "fixtures" / "lab_20261218_words.json"
+
+
+def lab_scripts() -> dict[str, list[Word]]:
+    import json
+    data = json.loads(LAB_WORDS.read_text(encoding="utf-8"))
+    return {pid: [Word(t, s, e) for t, s, e in rows] for pid, rows in data.items()}
+
+
+@pytest.mark.parametrize("pid", ["1005009719153353", "1005008248127286", "1005006648722487"])
+def test_lab_scripts_captions_keep_number_phrases_whole(pid):
+    from src.content.captions import caption_problems, completes
+    chunks = chunk_words(lab_scripts()[pid], FONT)
+    texts = [" ".join(w.text for w in c.words) for c in chunks]
+    assert caption_problems(chunks) == [], texts
+    for c in texts:                       # אף כתובית לא מתחילה במילה שמשלימה את הקודמת
+        assert c.split()[0].strip(".,") not in ("שקלים", "הזמנות", "בחודש", "אלף", "אלפים", "ותשעה",
+                                                "ושניים", "ושמונה", "דרגות")
+    price = next(c for c in texts if "שקלים" in c)
+    assert price.startswith("ורק ")       # "ורק <מספר> שקלים." - כתובית אחת
+    orders = next(c for c in texts if "הזמנות" in c)
+    assert orders.startswith("יותר מ") and orders.endswith("בחודש,")
+    assert all(not completes(a.words[-1].text, b.words[0].text) for a, b in zip(chunks, chunks[1:]))
+
+
+def test_caption_problems_flag_split_number_and_unit():
+    from src.content.captions import Chunk, caption_problems
+    w = mock_timings("ורק עשרים ותשעה שקלים. יותר מעשר אלף הזמנות בחודש")
+    bad = [Chunk(w[:2]), Chunk(w[2:4]), Chunk(w[4:7]), Chunk(w[7:])]   # "ורק עשרים | ותשעה שקלים." ...
+    problems = caption_problems(bad)
+    assert len(problems) == 2 and "ותשעה" in problems[0] and "הזמנות" in problems[1]
+
+
+def test_long_number_phrase_caption_wraps_to_two_lines(tmp_path):
+    from PIL import Image
+
+    from src.content.captions import Chunk, caption_lines, render_caption
+    texts = "יותר מחמש עשרה אלף הזמנות בחודש,".split()
+    font, lines = caption_lines(texts, FONT)
+    assert len(lines) == 2 and font.size == 76 and sorted(sum(lines, [])) == list(range(len(texts)))
+    short, one = caption_lines("ספוג רטוב".split(), FONT)
+    assert one == [[0, 1]]
+    out = render_caption(Chunk(mock_timings(" ".join(texts))), 2, FONT, tmp_path / "c.png")
+    box = Image.open(out).getchannel("A").getbbox()
+    assert box[2] - box[0] <= W and box[3] - box[1] > 2 * 76     # שתי שורות באותה קופסה

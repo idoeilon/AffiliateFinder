@@ -1,4 +1,4 @@
-"""וריאנט ניסיוני "נועה מדברת" (--talk): Veo מ-fal ואז lip-sync עם הקריינות של דנית.
+"""וריאנט ניסיוני "נועה מדברת" (--talk): Veo מ-fal ואז lip-sync עם הקריינות (הקול מ-voice.profiles).
 
 1. Veo (image-to-video, בלי אודיו, 4 שניות, 9:16): נועה מתמונת הבסיס מדברת למצלמה בטבעיות.
    הקליפ הזה לא תלוי בטקסט, ולכן נשמר ב-cache לפי התמונה וה-prompt ומשמש כמה מוצרים.
@@ -43,6 +43,7 @@ class TalkClip:
     identity: str = ""   # תוצאת בדיקת הזהות (טקסט לגלריה)
     emotion: str = ""    # הרגש של הקליפ מהספרייה (problem / curious / fact / excited)
     faces: list | None = None
+    info: dict | None = None   # פרטי התזמון מהייצור: hook_end, next_start, clip_seconds
 
     def intro(self, crossfade: float) -> dict:
         """פרמטרי פתיחה ל-render_reel (הקול מתחיל יחד עם הקליפ)."""
@@ -296,4 +297,4 @@ class LibraryTalk:
         if info["cost_usd"]:
             self.made += 1
         return TalkClip(params["intro"], info["text"], params["intro_seconds"], info["cost_usd"], True,
-                        info["identity"], info["emotion"] + f" ({info['clip']})", params.get("intro_faces"))
+                        info["identity"], info["emotion"] + f" ({info['clip']})", params.get("intro_faces"), info)

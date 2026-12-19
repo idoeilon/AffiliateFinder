@@ -97,7 +97,7 @@ def test_render_with_opening_one_layer_no_hook_and_captions_below_chin(tmp_path)
     draft.scenes = [{"start_sec": 0, "end_sec": 3, "on_screen_text": "רגע! זה שינה לי את המטבח", "media": "video"},
                     {"start_sec": 3, "end_sec": 6, "on_screen_text": "עוד טקסט", "media": "video"},
                     {"start_sec": 6, "end_sec": 8, "on_screen_text": "הלינק בביו", "media": "video"}]
-    opening = reaction.opening(spoken, reaction.reaction_settings({"reaction": {"clip": str(WAIT)}}), tmp_path / "av")
+    opening = reaction.opening(spoken, reaction.reaction_settings({"reaction": {"enabled": True, "clip": str(WAIT)}}), tmp_path / "av")
     info: dict = {}
     out = render_reel(draft, tmp_path / "reel.mp4", FONT, voice=voice, voice_seconds=6.0, words=spoken,
                       video_ranges=[(0.0, 12.0)], video_file=video, manifest=info, **opening)
@@ -163,10 +163,10 @@ def test_still_failing_after_retry_reaches_me_with_reason(tmp_path, monkeypatch)
 def test_vision_verdict_comes_from_checklist_not_model_flag():
     # המודל כתב "אין בעיה" אבל סימן fail: לפי הסעיפים - תקין
     assert reel_qa.vision_verdict({"readable": True, "text_on_face": False, "cluttered": False,
-                                   "text_matches_image": True, "problems": []}) == {"pass": True, "reasons": []}
+                                   "text_matches_image": True, "problems": []})["pass"] is True
     bad = reel_qa.vision_verdict({"readable": True, "text_on_face": True, "cluttered": False,
                                   "text_matches_image": True, "problems": []})
-    assert bad == {"pass": False, "reasons": ["טקסט על פנים"]}
+    assert (bad["pass"], bad["reasons"], bad["failed"]) == (False, ["טקסט על פנים"], ["text_on_face"])
 
 
 def test_vision_check_sends_six_frames_to_cheap_model(tmp_path):
@@ -184,7 +184,7 @@ def test_vision_check_sends_six_frames_to_cheap_model(tmp_path):
         return SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text=json.dumps(answer))])
     client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=create)))
     result = reel_qa.vision_check(client, frames, reel_qa.QA_DEFAULTS, "רגע")
-    assert result == {"pass": False, "reasons": ["פריים 3: שתי שכבות טקסט"]}
+    assert (result["pass"], result["reasons"]) == (False, ["פריים 3: שתי שכבות טקסט"])
     images = [c for c in calls[0]["messages"][0]["content"] if c["type"] == "image"]
     assert len(images) == 6 and calls[0]["model"] == "claude-haiku-5-5"
     assert reel_qa.pick_frames(frames, 6)[0][0] == 0.0 and reel_qa.pick_frames(frames, 6)[-1][0] == 9.5
@@ -234,7 +234,7 @@ def test_validate_rejects_specific_day_in_draft():
 def test_vision_flags_frames_not_filling_screen_and_collages():
     ok = {"readable": True, "text_on_face": False, "cluttered": False, "text_matches_image": True,
           "fills_frame": True, "collage": False, "problems": []}
-    assert reel_qa.vision_verdict(ok) == {"pass": True, "reasons": []}
+    assert reel_qa.vision_verdict(ok) == {"pass": True, "reasons": [], "failed": [], "bad": []}
     strip = reel_qa.vision_verdict({**ok, "fills_frame": False})
     assert not strip["pass"] and strip["reasons"] == ["התמונה לא ממלאת את המסך"]
     assert not reel_qa.vision_verdict({**ok, "collage": True})["pass"]

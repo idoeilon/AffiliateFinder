@@ -62,37 +62,113 @@ def _connector(word: Word) -> bool:
     return not SENTENCE_END.search(text) and not CLAUSE_END.search(text) and text in CONNECTORS
 
 
+# ----- צירופי מספר: "עשרים ותשעה שקלים", "חמש עשרה אלף הזמנות בחודש" - כתובית אחת -----
+NUMBER_WORDS = {
+    "אחד", "אחת", "שניים", "שתיים", "שתים", "שני", "שתי", "שלוש", "שלושה", "ארבע", "ארבעה", "חמש",
+    "חמישה", "שש", "שישה", "שבע", "שבעה", "שמונה", "תשע", "תשעה", "עשר", "עשרה", "עשרים", "שלושים",
+    "ארבעים", "חמישים", "שישים", "שבעים", "שמונים", "תשעים", "מאה", "מאתיים", "מאות", "אלף", "אלפיים",
+    "אלפים", "שלושת", "ארבעת", "חמשת", "ששת", "שבעת", "שמונת", "תשעת", "עשרת",
+}
+# מה שבא אחרי מספר ומשלים אותו (יחידה / שם עצם שנספר)
+UNITS = {
+    "שקלים", "שקל", "הזמנות", "הזמנה", "מוצרים", "אחוז", "דרגות", "מעלות", "סנטימטר", "סנטימטרים",
+    "גרם", "קילו", "ליטר", "מטר", "מטרים", "דקות", "שניות", "שעות", "ימים", "פעמים", "חלקים", "יחידות",
+}
+PERIODS = {"בחודש", "בשבוע", "ביום", "בשנה"}     # "הזמנות בחודש"
+_PREFIXES = ("ומ", "וב", "מ", "ו", "ב", "ל", "כ", "ה")
+_PUNCT = ".,;:?!…،–—\"'״׳()"
+
+
+def _core(text: str) -> str:
+    return text.strip().strip(_PUNCT)
+
+
+def _is_number(text: str) -> bool:
+    """מילת מספר, גם עם תחילית ("ותשעה", "מחמש", "מאלפיים")."""
+    core = _core(text)
+    if core in NUMBER_WORDS:
+        return True
+    return any(core.startswith(p) and core[len(p):] in NUMBER_WORDS for p in _PREFIXES)
+
+
+def completes(prev: str, word: str) -> bool:
+    """word משלימה את prev ולכן אסור שתפתח כתובית: המשך של מספר ("עשרים" -> "ותשעה"),
+    יחידה אחרי מספר ("ותשעה" -> "שקלים") או תקופה אחרי יחידה ("הזמנות" -> "בחודש")."""
+    if SENTENCE_END.search(prev.strip()) or CLAUSE_END.search(prev.strip()):
+        return False
+    core = _core(word)
+    if _is_number(word) and _is_number(prev):
+        return True
+    if core in UNITS and _is_number(prev):
+        return True
+    return core in PERIODS and (_core(prev) in UNITS or _is_number(prev))
+
+
+def _units(words: list[Word]) -> list[list[Word]]:
+    """המילים בקבוצות שלא מפרידים ביניהן (צירופי מספר + יחידה + תקופה). הפסקה בדיבור - כן מפרידה."""
+    units: list[list[Word]] = []
+    for word in words:
+        prev = units[-1][-1] if units else None
+        if prev and word.start - prev.end <= PAUSE and completes(prev.text, word.text):
+            units[-1].append(word)
+        else:
+            units.append([word])
+    return units
+
+
 def chunk_words(words: list[Word], font_path: Path, max_words: int | None = None) -> list[Chunk]:
     """קטעים קצרים לפי צירופים, שנכנסים בשורה אחת ברוחב ה-safe zone (עד max_words, ברירת מחדל
     MAX_WORDS). קטע חדש: אחרי סוף משפט, בהפסקה, ואחרי פסיק (כשיש כבר 2 מילים בקטע). כשהשורה
-    מתמלאת, מילת קישור בסוף הקטע עוברת לקטע הבא (יחד עם המילה שהיא שייכת אליה)."""
+    מתמלאת, מילת קישור בסוף הקטע עוברת לקטע הבא (יחד עם המילה שהיא שייכת אליה).
+    צירוף מספר ("ורק עשרים ותשעה שקלים") לא מתפצל בין כתוביות; ארוך מדי לשורה אחת - הכתובית
+    מוקטנת מעט או בשתי שורות (render_caption)."""
     max_words = MAX_WORDS if max_words is None else max_words
     font = _font(font_path, CAPTION_SIZE, "Black")
     limit = MAX_BOX_WIDTH - 2 * PAD_X
     chunks: list[Chunk] = []
-    current: list[Word] = []
-    for word in words:
+    current: list[list[Word]] = []      # קבוצות (units) בקטע הנוכחי
+
+    def flat(units: list[list[Word]]) -> list[Word]:
+        return [w for u in units for w in u]
+
+    for unit in _units(words):
         if current:
-            candidate = " ".join(w.text for w in [*current, word])
-            prev = current[-1]
-            if (word.start - prev.end > PAUSE or SENTENCE_END.search(prev.text)
-                    or (CLAUSE_END.search(prev.text) and len(current) >= 2)):
-                chunks.append(Chunk(current))
+            words_now = flat(current)
+            prev = words_now[-1]
+            candidate = " ".join(w.text for w in [*words_now, *unit])
+            if (unit[0].start - prev.end > PAUSE or SENTENCE_END.search(prev.text)
+                    or (CLAUSE_END.search(prev.text) and len(words_now) >= 2)):
+                chunks.append(Chunk(words_now))
                 current = []
-            elif len(current) >= max_words or font.getlength(candidate) > limit:
-                carry: list[Word] = []
+            elif len(words_now) + len(unit) > max_words or font.getlength(candidate) > limit:
+                carry: list[list[Word]] = []
                 # מילות קישור בסוף הקטע עוברות לקטע הבא (אבל לא מרוקנים את הקטע)
-                while len(current) > 1 and _connector(current[-1]):
+                while len(current) > 1 and len(current[-1]) == 1 and _connector(current[-1][0]):
                     carry.insert(0, current.pop())
-                # בלי מילה יתומה: אם המילה הבאה מסיימת משפט, מעבירים איתה גם את האחרונה
-                if not carry and SENTENCE_END.search(word.text) and len(current) >= 3:
+                if len(current) == 1 and len(current[0]) == 1 and _connector(current[0][0]) and not carry:
+                    # "ורק" לבד בשורה: נשאר עם הצירוף שאחריו
+                    current.append(unit)
+                    continue
+                # בלי מילה יתומה: אם הקבוצה הבאה מסיימת משפט במילה אחת, מעבירים איתה גם את האחרונה
+                if (not carry and len(unit) == 1 and SENTENCE_END.search(unit[0].text)
+                        and len(flat(current)) >= 3 and len(current) > 1):
                     carry = [current.pop()]
-                chunks.append(Chunk(current))
+                chunks.append(Chunk(flat(current)))
                 current = carry
-        current.append(word)
+        current.append(unit)
     if current:
-        chunks.append(Chunk(current))
+        chunks.append(Chunk(flat(current)))
     return chunks
+
+
+def caption_problems(chunks: list[Chunk]) -> list[str]:
+    """כתוביות שמתחילות במילה שמשלימה את הקודמת ("ותשעה", "שקלים", "בחודש")."""
+    problems = []
+    for prev, cur in zip(chunks, chunks[1:]):
+        if completes(prev.words[-1].text, cur.words[0].text):
+            problems.append(f'"{" ".join(w.text for w in cur.words)}" מתחילה ב"{cur.words[0].text}" '
+                            f'שמשלימה את "{prev.words[-1].text}"')
+    return problems
 
 
 def _runs(texts: list[str]) -> list[list[int]]:
@@ -128,32 +204,83 @@ def layout(texts: list[str], font) -> list[tuple[int, str, float]]:
     return placed
 
 
+SHRINK_MIN = 0.8     # כתובית רחבה מוקטנת עד 80% מהגודל; רחבה יותר - שתי שורות
+LINE_GAP = 6
+
+
+def _split_lines(texts: list[str], font, limit: float = float("inf")) -> list[list[int]]:
+    """שתי שורות מאוזנות ברוחב (אינדקסים של מילים לכל שורה, לפי סדר הקריאה).
+    עדיפות לחיתוך שלא באמצע צירוף מספר ("ורק / עשרים ושניים שקלים"), כשהשורות נכנסות ברוחב."""
+    def widest(cut: int) -> float:
+        return max(font.getlength(" ".join(texts[:cut])), font.getlength(" ".join(texts[cut:])))
+
+    cuts = list(range(1, len(texts)))
+    clean = [c for c in cuts if not completes(texts[c - 1], texts[c]) and widest(c) <= limit]
+    best = min(clean or cuts, key=widest)
+    return [list(range(best)), list(range(best, len(texts)))]
+
+
+def caption_lines(texts: list[str], font_path: Path, scale: float = 1.0) -> tuple[object, list[list[int]]]:
+    """הפונט והשורות לכתובית: שורה אחת (מוקטנת עד SHRINK_MIN), אחרת שתי שורות."""
+    limit = MAX_BOX_WIDTH - 2 * PAD_X
+    base = max(CAPTION_MIN_SIZE, round(CAPTION_SIZE * scale))
+    size = base
+
+    def width(font, idx: list[int]) -> float:
+        placed = layout([texts[i] for i in idx], font)
+        return max(x + font.getlength(v) for _, v, x in placed)
+
+    while True:
+        font = _font(font_path, size, "Black")
+        if width(font, list(range(len(texts)))) <= limit:
+            return font, [list(range(len(texts)))]
+        if size - 4 < base * SHRINK_MIN or size <= CAPTION_MIN_SIZE:
+            break
+        size -= 4
+    if len(texts) > 1:
+        size = base
+        while True:
+            font = _font(font_path, size, "Black")
+            lines = _split_lines(texts, font, limit)
+            if all(width(font, idx) <= limit for idx in lines) or size <= CAPTION_MIN_SIZE:
+                return font, lines
+            size -= 4
+    while size > CAPTION_MIN_SIZE and width(font, [0]) > limit:
+        size -= 4
+        font = _font(font_path, size, "Black")
+    return font, [[0]]
+
+
 def render_caption(chunk: Chunk, active: int | None, font_path: Path, out: Path,
                    bottom: int = SAFE_BOTTOM, scale: float = 1.0) -> Path:
     """PNG שקוף בגודל המסך: הקטע בפס הכתוביות, המילה ה-active בצהוב (None = בלי הדגשה).
 
     bottom = תחתית הקופסה (ברירת מחדל: תחתית ה-safe zone, מתחת לסנטר של נועה בפתיחה).
-    scale = הקטנת הפונט (תיקון פריסה אחרי בדיקה ויזואלית שנכשלה)."""
+    scale = הקטנת הפונט (תיקון פריסה אחרי בדיקה ויזואלית שנכשלה).
+    צירוף ארוך (מספר שלם עם "הזמנות בחודש") - שתי שורות באותה קופסה."""
     from PIL import Image, ImageDraw
     texts = [w.text for w in chunk.words]
-    size = max(CAPTION_MIN_SIZE, round(CAPTION_SIZE * scale))
-    while True:
-        font = _font(font_path, size, "Black")
-        placed = layout(texts, font)
-        width = max(x + font.getlength(v) for _, v, x in placed)
-        if width <= MAX_BOX_WIDTH - 2 * PAD_X or size <= CAPTION_MIN_SIZE:
-            break
-        size -= 4
+    font, lines = caption_lines(texts, font_path, scale)
     ascent, descent = font.getmetrics()
-    box_w, box_h = int(width) + 2 * PAD_X, ascent + descent + 2 * PAD_Y
+    line_h = ascent + descent
+    rows = []
+    for idx in lines:
+        placed = layout([texts[i] for i in idx], font)
+        rows.append(([(idx[j], v, x) for j, v, x in placed], max(x + font.getlength(v) for _, v, x in placed)))
+    width = max(w for _, w in rows)
+    box_w = int(width) + 2 * PAD_X
+    box_h = len(rows) * line_h + (len(rows) - 1) * LINE_GAP + 2 * PAD_Y
     left = (W - box_w) // 2
     top = bottom - box_h
     img = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     draw.rounded_rectangle((left, top, left + box_w - 1, bottom - 1), radius=30, fill=BOX)
-    for i, visual, x in placed:
-        draw.text((left + PAD_X + x, top + PAD_Y), visual, font=font,
-                  fill=HIGHLIGHT if i == active else WHITE, stroke_width=3, stroke_fill=(0, 0, 0, 220))
+    for r, (placed, row_w) in enumerate(rows):
+        row_left = left + PAD_X + (width - row_w) / 2
+        y = top + PAD_Y + r * (line_h + LINE_GAP)
+        for i, visual, x in placed:
+            draw.text((row_left + x, y), visual, font=font,
+                      fill=HIGHLIGHT if i == active else WHITE, stroke_width=3, stroke_fill=(0, 0, 0, 220))
     img.save(out)
     return out
 

@@ -9,7 +9,7 @@
   python main.py --content                 # תוכן מהטופ האחרון ב-DB, שליחה לטלגרם
   python main.py --content --dry-run       # טיוטות ממקור הדמה, מודפסות, בלי שליחה
   python main.py --report                  # הדוח היומי עכשיו (מודפס, ונשלח אם יש טלגרם)
-  python main.py --lab --talk              # מעבדת תוכן: ריל לכל מוצר × וריאנט, בלי שליחה (output/lab/)
+  python main.py --lab                     # מעבדת תוכן: ריל לכל מוצר × וריאנט עם נועה מדברת, בלי שליחה (output/lab/)
 """
 
 from __future__ import annotations
@@ -89,8 +89,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--products", help="עם --lab: מזהי מוצרים מופרדים בפסיק (בלי = בחירה רגילה)")
     parser.add_argument("--count", type=int, help="עם --lab: כמה מוצרים לבחור (ברירת מחדל ב-lab.yaml)")
     parser.add_argument("--variants", help="עם --lab: all או video_first,img_parallax,img_problem,img_details")
-    parser.add_argument("--talk", type=int, nargs="?", const=1, default=0,
-                        help="עם --lab: וריאנט 'נועה מדברת' (Veo + lip-sync) ל-N המוצרים הראשונים (ברירת מחדל 1)")
+    parser.add_argument("--talk", type=int, nargs="?", const=1, default=None,
+                        help="עם --lab: (ברירת המחדל) פתיחת 'נועה מדברת' בכל סרטון - נשאר לתאימות")
+    parser.add_argument("--no-talk", action="store_true",
+                        help="עם --lab: בלי 'נועה מדברת' (הסרטונים יסומנו ❌ בחוק הפתיחה)")
     parser.add_argument("--reuse", action="store_true",
                         help="עם --lab: התסריט והקריינות מהריצה הקודמת, רינדור בלבד")
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -557,6 +559,8 @@ def check_text(config: dict) -> str:
         "Meta": lambda: health.check_meta(build_publisher(bot_settings(config), ignore_switch=True)),
         "AliExpress": lambda: health.check_aliexpress(build_order_source(config)),
         "ElevenLabs": lambda: health.check_elevenlabs(creds.get("elevenlabs_api_key", "")),
+        "קול נועה": lambda: health.check_noa_voice(config, creds, content_settings(config)["voice_profile"]),
+        "זהות נועה": health.check_noa_identity,
         "fal": lambda: health.check_fal(creds.get("fal_key", "")),
         "Claude": lambda: health.check_claude(creds.get("anthropic_api_key", "")),
         "GitHub (דף ביו)": lambda: health.check_github(
@@ -924,7 +928,7 @@ def lab_command(args, config: dict, db_path: Path, output_dir: Path) -> int:
     from src.lab.runner import LabError, LabOptions, parse_products, parse_variants, run_lab
     try:
         opts = LabOptions(products=parse_products(args.products), count=args.count,
-                          variants=parse_variants(args.variants), talk=max(0, int(args.talk or 0)),
+                          variants=parse_variants(args.variants), talk=not args.no_talk,
                           reuse=args.reuse)
         index = run_lab(opts, config, db_path, output_dir, get_content_credentials())
     except (LabError, ValueError) as exc:

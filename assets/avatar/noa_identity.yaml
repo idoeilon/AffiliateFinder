@@ -1,0 +1,50 @@
+# הזהות של נועה - מקור אמת אחד. כל הקוד קורא מכאן (src/core/noa_identity.py):
+# הקריינות (src/voice), נועה מדברת והאווטאר (src/avatar), ה-lab והסקריפטים של הספרייה.
+# אין דריסה מ-settings.yaml, lab.yaml או מה-options של ה-add-on.
+#
+# שינוי כאן = החלטה מכוונת. אחרי עריכה (או החלפת תמונה / קליפ / הקלטת ייחוס) מריצים:
+#     python -m src.core.noa_identity relock
+# שמעדכן את ה-sha256 ב-files ואת locked_sha256 בסוף. בלי זה tests/test_noa_identity.py נכשל.
+# ב-/check: ה-voice_id והמודל נבדקים מול החשבון ב-ElevenLabs. לא זמינים = התוכן נעצר, בלי קול חלופי.
+
+voice:
+  provider: elevenlabs
+  name: Maya - Warm, Natural & Engaging      # נבחרה בהשוואת קולות 19.12.2026 (קודם: Danit s0T0DT6EAPeX57MQpn3I)
+  voice_id: DwEX1bYIaaaG9Hn19vOi
+  model: eleven_v4_turbo                     # חצי מחיר של eleven_v4 (0.5 קרדיט לתו). הוצא משימוש = עצירה, לא שדרוג
+  language_code: he
+  speed: 1.1
+  stability: 0.4
+  similarity_boost: 0.8
+  style: 0.4
+  # הקלטת ייחוס להשוואה עתידית (ההוק של משקל המטבח + משפט מספרים), באותן הגדרות בדיוק
+  reference: assets/avatar/voice_reference.mp3
+  reference_text: "העוגה שוב יצאה יבשה? יותר מעשר אלף הזמנות בחודש, ורק עשרים ותשעה שקלים."
+
+image:
+  canonical: assets/avatar/noa_canonical.png   # שיער פזור עד הכתפיים, טישירט לבן, מטבח
+
+veo:
+  # קליפי "נועה מדברת" לספרייה: image-to-video ישר מהתמונה הקנונית, בלי אודיו (lip-sync לכל hook בנפרד)
+  model: fal-ai/veo3.1/fast/image-to-video
+  duration: 4s
+  resolution: 720p
+  aspect_ratio: "9:16"
+  # הפרומפט = identity_prompt + emotions[רגש] + style_prompt (מחוברים ברווח)
+  identity_prompt: "Keep the woman exactly as in the image: the same face, the same loose shoulder-length wavy hair, the same plain white t-shirt, the same kitchen and lighting. Do not change her identity, hairstyle or clothes."
+  style_prompt: "Calm, warm, natural. Eyes open looking into the camera. Minimal head movement. Static camera."
+  emotions:
+    # problem_1 (i2v seed 3) נוצר בדיוק מהפרומפט הזה
+    problem: "Subtle, relatable expression: a slight knowing half-smile with one eyebrow raised, like asking a friend 'you know this?'."
+  negative_prompt: "closed eyes, eye roll, sigh, squinting, looking away, exaggerated expression, different person, face change, identity change, different hairstyle, tied hair, ponytail, bun, different clothes, big grin, over-acting, laughing, camera movement, zoom, text, subtitles, watermark, distorted face, wide eyes, fear, grimace, distorted mouth, wink, head turn, exaggerated emotion"
+
+talk_library: assets/avatar/talk_library/talk_library.yaml
+
+# sha256 של הקבצים. קובץ שהוחלף בלי relock = הטסט נכשל
+files:
+  assets/avatar/noa_canonical.png: 3fbb3eae6e2944b980b370cbbff2f8a9b7bde6c35c94d50b4529f232113bc249
+  assets/avatar/talk_library/talk_library.yaml: ea9ce0b2800076a5ca6cb1f822d43c3e1661e77c1bed6e2484b112263e2ab677
+  assets/avatar/talk_library/talk_problem_1.mp4: 67a8a4117fae90da6268cc5a7845165528ccc8e2bba84a7c93f3473032a5f27a
+  assets/avatar/voice_reference.mp3: a478505bb262fa7b9d614ef0ef537e438652b9e6b612ab97ec12cbb926c02a96
+  assets/avatar/voice_reference.words.json: dbae07f2086a1a7b11829b223ff396d34952788e468a2bd27f5d71df5a346002
+locked_sha256: 7c02a59c1c525818e8d395cb24d233423a161debfe07b83df2a38bf8f06f9894

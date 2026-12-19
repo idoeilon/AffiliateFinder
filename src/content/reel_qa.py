@@ -35,6 +35,8 @@ QA_DEFAULTS = {
     "vision_model": "claude-haiku-5-5",
     "vision_frames": 6,
     "vision_effort": "low",
+    "image_fixes": 2,                 # תמונה שה-vision סימן יוצאת ומרנדרים מחדש - עד כמה פעמים
+    "vet_images": True,               # לפני הרינדור: כל תמונות המקור ל-Claude (לוגו / לא המוצר / ...)
 }
 
 SAFE_ZONE = (SAFE_X, SAFE_TOP, W - SAFE_X, SAFE_BOTTOM)
@@ -205,8 +207,15 @@ VISION_SYSTEM = (
     "3. עומס: לכל היותר שכבת טקסט אחת בכל פריים, המסך לא עמוס\n"
     "4. התאמה: הטקסט מתאים למה שרואים בתמונה (אותו מוצר, לא סותר)\n"
     "5. מסך מלא: התמונה ממלאת את כל הפריים - בלי פס מטושטש, פס לבן / צבע אחיד או פסים שחורים\n"
-    "   (רקע סטודיו אחיד שהוא חלק מצילום המוצר - תקין. גם גוון כהה ודהוי בשלב ה\"בעיה\" ותנועת מעבר - בכוונה)\n"
+    "   (רקע סטודיו אחיד - לבן / אפור / בז' סביב המוצר, כחלק מהצילום - תקין ולא נחשב פס. בעיה = רק פס\n"
+    "   שנחתך בקו ישר בקצה הפריים ושונה מהתמונה. גם גוון כהה ודהוי בשלב ה\"בעיה\" ותנועת מעבר - בכוונה)\n"
     "6. קולאז': אין פריים שמורכב מכמה צילומים (למשל \"לפני / אחרי\" או תמונות זו מעל זו)\n"
+    "7. לוגו: אין לוגו של מותג או של מוכר, סימן מים או שם חנות על התמונה\n"
+    "8. המוצר: כל פריים של מוצר מראה את המוצר שבשם המוצר - לא מוצר אחר (למשל מתקן צלחות כשהמוצר\n"
+    "   הוא מתקן לספוג). פריים של האישה שמדברת בפתיחה (נועה) תקין\n"
+    "9. חדות: המוצר לא מטושטש (טשטוש קצר של תנועת מעבר - בכוונה, לא בעיה)\n"
+    "bad_frames: לכל פריים עם בעיה בסעיפים 6-9 - מספר הפריים והסוג (collage / logo / not_product /\n"
+    "blurry). בלי בעיות כאלה - רשימה ריקה.\n"
     "לכל סעיף תשובת כן/לא. problems = רק בעיות אמיתיות וברורות שצופה היה שם לב אליהן, בעברית,\n"
     "קצרות, עם מספר הפריים. בלי בעיות - רשימה ריקה. פריים בלי טקסט הוא תקין.\n"
     "סימן השקל ₪ ליד המחיר הוא חלק מהעיצוב."
@@ -219,18 +228,29 @@ CHECKLIST = {   # שדה -> הערך התקין
     "text_matches_image": True,
     "fills_frame": True,       # התמונה על כל המסך
     "collage": False,          # כמה צילומים בפריים אחד
+    "logo": False,             # לוגו של מותג / מוכר / סימן מים
+    "wrong_product": False,    # פריים של מוצר אחר
+    "blurry": False,           # המוצר מטושטש (לא מעבר)
 }
+# בעיות של תמונה מסוימת: התמונה יוצאת מהריל ומרנדרים מחדש (visual_qa ב-src/content/runner.py)
+IMAGE_ISSUES = ("collage", "logo", "not_product", "blurry")
+ISSUE_NAMES = {"collage": "קולאז'", "logo": "לוגו", "not_product": "לא המוצר", "blurry": "מטושטשת"}
 CHECK_NAMES = {"readable": "טקסט לא קריא", "text_on_face": "טקסט על פנים", "cluttered": "עומס טקסט",
                "text_matches_image": "הטקסט לא מתאים לתמונה", "fills_frame": "התמונה לא ממלאת את המסך",
-               "collage": "קולאז' בריל"}
+               "collage": "קולאז' בריל", "logo": "לוגו של מותג / מוכר", "wrong_product": "תמונה שאינה המוצר",
+               "blurry": "המוצר מטושטש"}
 
 VISION_SCHEMA = {
     "type": "object",
     "properties": {
         **{name: {"type": "boolean"} for name in CHECKLIST},
         "problems": {"type": "array", "items": {"type": "string"}},
+        "bad_frames": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"frame": {"type": "integer"}, "issue": {"type": "string", "enum": list(IMAGE_ISSUES)}},
+            "required": ["frame", "issue"], "additionalProperties": False}},
     },
-    "required": [*CHECKLIST, "problems"],
+    "required": [*CHECKLIST, "problems", "bad_frames"],
     "additionalProperties": False,
 }
 
@@ -254,8 +274,9 @@ def pick_frames(frames: list[tuple[float, Path]], count: int = 6,
 
 
 def vision_check(client, frames: list[tuple[float, Path]], cfg: dict, voiceover: str = "",
-                 cuts: list[float] | None = None) -> dict:
-    """{"pass": bool, "reasons": [...]} מ-Claude. כשל בקריאה = {} (לא ידוע, לא חוסם)."""
+                 cuts: list[float] | None = None, product: str = "") -> dict:
+    """{"pass", "reasons", "failed", "bad"} מ-Claude. bad = [{"time", "issue"}] - פריימים עם תמונה
+    שצריכה לצאת מהריל. product = שם המוצר (לבדיקה שהתמונה היא המוצר). כשל בקריאה = {}."""
     from src.content.writer import _create
     chosen = pick_frames(frames, int(cfg.get("vision_frames") or 6), cuts)
     if not client or not chosen:
@@ -265,7 +286,8 @@ def vision_check(client, frames: list[tuple[float, Path]], cfg: dict, voiceover:
         content.append({"type": "text", "text": f"פריים {n} ({t:.1f}s):"})
         content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                                     "data": base64.b64encode(path.read_bytes()).decode()}})
-    content.append({"type": "text", "text": f"טקסט הקריינות: {voiceover[:600]}\nבדוק לפי הצ'קליסט."})
+    content.append({"type": "text", "text": (f"המוצר: {product}\n" if product else "")
+                    + f"טקסט הקריינות: {voiceover[:600]}\nבדוק לפי הצ'קליסט."})
     try:
         response = _create(client, model=cfg["vision_model"], max_tokens=2000, system=VISION_SYSTEM,
                            messages=[{"role": "user", "content": content}],
@@ -275,18 +297,37 @@ def vision_check(client, frames: list[tuple[float, Path]], cfg: dict, voiceover:
             raise ValueError(response.stop_reason)
         text = next((b.text for b in response.content if b.type == "text"), "")
         data = json.loads(text)
-        return vision_verdict(data)
+        return vision_verdict(data, [t for t, _ in chosen])
     except Exception as exc:
         log.warning("בדיקת Claude vision נכשלה: %s", str(exc)[:200])
         return {}
 
 
-def vision_verdict(data: dict) -> dict:
-    """pass נגזר מסעיפי הצ'קליסט (ולא מהמודל עצמו, שעלול לסתור את הנימוקים שלו)."""
+def vision_verdict(data: dict, times: list[float] | None = None) -> dict:
+    """pass נגזר מסעיפי הצ'קליסט (ולא מהמודל עצמו, שעלול לסתור את הנימוקים שלו).
+    times = זמני הפריימים שנשלחו (מספר פריים n = times[n-1]), למיפוי bad_frames לתמונות."""
     failed = [name for name, good in CHECKLIST.items() if bool(data.get(name, good)) != good]
     problems = [str(p) for p in data.get("problems") or [] if str(p).strip()]
     reasons = (problems or [CHECK_NAMES[name] for name in failed])[:5] if failed else []
-    return {"pass": not failed, "reasons": reasons}
+    bad = []
+    for row in data.get("bad_frames") or []:
+        n, issue = int(row.get("frame") or 0), str(row.get("issue") or "")
+        if times and 1 <= n <= len(times) and issue in IMAGE_ISSUES:
+            bad.append({"time": times[n - 1], "issue": issue})
+    return {"pass": not failed and not bad, "reasons": reasons or [f"{ISSUE_NAMES[b['issue']]} ({b['time']:.1f}s)"
+                                                                     for b in bad][:5],
+            "failed": failed, "bad": bad}
+
+
+def image_at(manifest: dict, t: float) -> str:
+    """איזו תמונה (image_N) מוצגת ברגע t ("" = וידאו / פתיחה / לא ידוע)."""
+    intro = manifest.get("intro")
+    if intro and intro[0] <= t < intro[1]:
+        return ""
+    for span in manifest.get("image_spans") or []:
+        if span["start"] <= t < span["end"]:
+            return span["image"]
+    return ""
 
 
 # ---------- הצגה ----------
@@ -298,7 +339,9 @@ def summary(result: QAResult | None, retried: bool = False, vision_ran: bool = F
     reasons = result.reasons()
     return {"ok": not reasons, "reasons": reasons[:5], "retried": retried,
             "vision": ("pass" if result.vision.get("pass") else "fail") if result.vision
-            else ("error" if vision_ran else "skipped")}
+            else ("error" if vision_ran else "skipped"),
+            "vision_failed": list(result.vision.get("failed") or []),
+            "vision_bad": list(result.vision.get("bad") or [])}
 
 
 def qa_line(visual_qa: dict | None) -> str:
@@ -309,3 +352,70 @@ def qa_line(visual_qa: dict | None) -> str:
         return "🎞️ בדיקה ויזואלית: ✅"
     reasons = visual_qa.get("reasons") or ["נכשלה"]
     return "🎞️ בדיקה ויזואלית: ⚠️ " + "; ".join(reasons[:3])
+
+
+# ---------- בדיקת תמונות המקור (לפני הרינדור) ----------
+
+VET_SYSTEM = (
+    "אתה בודק את תמונות המקור של מוצר לפני שהן נכנסות לריל. לכל תמונה (לפי השם שלה) תחזיר issue:\n"
+    "- logo: יש עליה לוגו של מותג או של מוכר, סימן מים או שם חנות (גם קטן, בפינה)\n"
+    "- not_product: המוצר העיקרי בתמונה הוא לא המוצר שבשם (מוצר אחר, אביזר אחר, מוצר של מותג אחר)\n"
+    "- blurry: המוצר מטושטש או באיכות נמוכה מאוד\n"
+    "- collage: התמונה מורכבת מכמה צילומים (לפני / אחרי, רשת, זה מעל זה)\n"
+    "- ok: אף אחד מאלה. טקסט שיווקי על התמונה - לא הבעיה שלך כאן (מטופל בנפרד).\n"
+    "סמן רק בעיה ברורה שצופה היה שם לב אליה."
+)
+VET_ISSUES = ("ok", *IMAGE_ISSUES)
+VET_SCHEMA = {
+    "type": "object",
+    "properties": {"images": {"type": "array", "items": {
+        "type": "object",
+        "properties": {"image": {"type": "string"}, "issue": {"type": "string", "enum": list(VET_ISSUES)}},
+        "required": ["image", "issue"], "additionalProperties": False}}},
+    "required": ["images"],
+    "additionalProperties": False,
+}
+
+
+def _thumb_b64(path: Path, side: int = 768) -> str:
+    import io
+
+    from PIL import Image
+    with Image.open(path) as img:
+        img = img.convert("RGB")
+        img.thumbnail((side, side))
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=85)
+    return base64.b64encode(buf.getvalue()).decode()
+
+
+def vet_images(client, images: dict[str, Path], product: str, cfg: dict) -> dict[str, str]:
+    """{image_N: issue} לתמונות מקור שלא נכנסות לריל (לוגו, לא המוצר, מטושטשת, קולאז').
+    קריאה אחת לכל המוצר; כשל = {} (לא חוסם - בדיקת הפריימים אחרי הרינדור עדיין רצה).
+    לא פוסלים את כל התמונות: אם כולן מסומנות - {} (והבדיקה אחרי הרינדור תכשיל עם הסיבה)."""
+    from src.content.writer import _create
+    if not client or not images:
+        return {}
+    content: list[dict] = [{"type": "text", "text": f"המוצר: {product}"}]
+    for key, path in images.items():
+        content.append({"type": "text", "text": f"{key}:"})
+        content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                    "data": _thumb_b64(path)}})
+    try:
+        response = _create(client, model=cfg["vision_model"], max_tokens=1500, system=VET_SYSTEM,
+                           messages=[{"role": "user", "content": content}],
+                           output_config={"effort": cfg.get("vision_effort", "low"),
+                                          "format": {"type": "json_schema", "schema": VET_SCHEMA}})
+        if response.stop_reason in ("refusal", "max_tokens"):
+            raise ValueError(response.stop_reason)
+        text = next((b.text for b in response.content if b.type == "text"), "")
+        rows = json.loads(text).get("images") or []
+    except Exception as exc:
+        log.warning("בדיקת תמונות המקור נכשלה: %s", str(exc)[:200])
+        return {}
+    flagged = {str(r["image"]): str(r["issue"]) for r in rows
+               if r.get("image") in images and r.get("issue") in IMAGE_ISSUES}
+    if len(flagged) >= len(images):
+        log.warning("כל תמונות המוצר סומנו (%s) - לא מוציאים", flagged)
+        return {}
+    return flagged

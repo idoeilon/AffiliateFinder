@@ -9,7 +9,7 @@
 2. lip-sync (sync-lipsync v2 pro ב-fal) עם משפט הפתיחה מהקריינות - בערך 0.15$.
 3. בדיקת זהות על התוצאה: SFace מול תמונת הבסיס כשיש OpenCV (במחשב הפיתוח), ובכל מקרה
    השוואה לקליפ המקורי מהספרייה (Pillow בלבד, עובד גם ב-Pi).
-4. נכשל (fal, בדיקת זהות) = הפתיחה הרגילה מקליפ התגובה (avatar.mode: reactions).
+4. נכשל (fal, בדיקת זהות) = ריל בלי פנים של נועה (קליפ התגובה כבוי: פה סגור בזמן הקריינות).
 
 cache לפי טקסט ה-hook: אותו hook (למשל רינדור חוזר של אותה טיוטה) = אותו קובץ, בלי עלות.
 """
@@ -25,8 +25,9 @@ from pathlib import Path
 
 import yaml
 
-from src.avatar.fal import AvatarError, FalAvatar, _duration, cut_audio, opening_line
+from src.avatar.fal import HOOK_TAIL, AvatarError, FalAvatar, _duration, cut_audio, opening_line
 from src.avatar.identity import IdentityError, IdentityResult
+from src.core import noa_identity
 
 log = logging.getLogger(__name__)
 
@@ -36,25 +37,19 @@ EMOTIONS = ("problem", "curious", "fact", "excited")
 EMOTION_FOR = {"problem": "problem", "pov": "problem", "question": "curious", "curiosity": "curious",
                "number": "fact", "price": "excited"}
 
-# הפרומפט של Veo לכל קליפ בספרייה (+ הרגש והתנועה של כל קליפ). משותף גם למעבדה (src/lab/style.py).
-VEO_PROMPT = ("Keep the woman exactly as in the image: the same face, the same loose shoulder-length "
-              "wavy hair, the same plain white t-shirt, the same kitchen and lighting. Do not change "
-              "her identity, hairstyle or clothes. She looks into the camera and talks naturally. "
-              "Subtle, natural, understated expressions, like a real person talking to a phone camera: "
-              "soft blinking and small natural head movements. Static camera.")
-VEO_NEGATIVE = ("different person, face change, identity change, different hairstyle, tied hair, "
-                "ponytail, bun, apron, different clothes, big grin, exaggerated smile, squinting eyes, "
-                "over-acting, constant smiling, exaggerated expressions, fast movements, shouting, "
-                "laughing, camera movement, zoom, text, subtitles, watermark, extra fingers, distorted face")
+# הפרומפט וה-negative של Veo (הסגנון העדין) - מקובץ הזהות של נועה (assets/avatar/noa_identity.yaml).
+# VEO_PROMPT בלי רגש; לקליפ לפי רגש: noa_identity.veo_prompt(emotion). משותף גם למעבדה (src/lab/style.py).
+VEO_PROMPT = noa_identity.veo_prompt()
+VEO_NEGATIVE = noa_identity.veo_negative()
 
 
 def emotion_for(hook_type: str) -> str:
     return EMOTION_FOR.get(str(hook_type or "").strip(), "fact")
 
 TALK_DEFAULTS = {
-    "library": "assets/avatar/talk_library/talk_library.yaml",
+    "library": noa_identity.talk_library(),     # נעול בקובץ הזהות, בלי דריסה מ-settings
     "lipsync_model": "fal-ai/sync-lipsync/v2/pro",
-    "lipsync_per_second": 0.083,   # מחירון fal: lipsync-2 = $3 לדקה, pro ≈ פי 1.67
+    "lipsync_per_second": 0.0833,  # sync v2 pro ($5 לדקה); fal מעגל לשנייה שלמה (נמדד 19.12.2026)
     "sync_mode": "cut_off",
     "crossfade": 0.3,
     "timeout_seconds": 600,
@@ -71,8 +66,11 @@ class TalkError(RuntimeError):
 
 
 def talk_settings(avatar_cfg: dict) -> dict:
-    """avatar.talk ב-settings.yaml מעל ברירות המחדל."""
+    """avatar.talk ב-settings.yaml מעל ברירות המחדל. הספרייה תמיד מקובץ הזהות של נועה."""
     cfg = {**TALK_DEFAULTS, **(avatar_cfg.get("talk") or {})}
+    if cfg["library"] != noa_identity.talk_library():
+        log.warning("avatar.talk.library (%s) לא בשימוש: הספרייה נעולה ב-noa_identity.yaml", cfg["library"])
+        cfg["library"] = noa_identity.talk_library()
     cfg["identity"] = {**TALK_DEFAULTS["identity"], **((avatar_cfg.get("talk") or {}).get("identity") or {})}
     return cfg
 
@@ -133,6 +131,35 @@ def _digest(*parts) -> str:
     return h.hexdigest()[:16]
 
 
+def _clip_seconds(path: Path, ffmpeg: str = "ffmpeg") -> float:
+    """אורך הקליפ אחרי lip-sync (ffprobe). 0 = לא ידוע."""
+    import shutil
+    import subprocess
+    probe = shutil.which("ffprobe") or shutil.which(str(Path(shutil.which(ffmpeg) or ffmpeg).with_name("ffprobe")))
+    if not probe:
+        return 0.0
+    try:
+        out = subprocess.run([probe, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+                              str(path)], capture_output=True, text=True, timeout=30)
+        return float(out.stdout.strip())
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return 0.0
+
+
+def intro_window(words: list, text: str, seconds: float, clip_seconds: float = 0.0) -> tuple[float, float, float]:
+    """כמה זמן הפנים של נועה על המסך: עד סוף משפט הפתיחה + HOOK_TAIL, אבל לא אחרי שהקליפ המדבר
+    נגמר ולא אחרי שהקריינית ממשיכה לדבר - אסור פנים עם פה סגור בזמן הקריינות.
+    מחזיר (אורך הפתיחה, סוף ה-hook בקול, תחילת המילה הבאה או 0 אם אין)."""
+    count = len(text.split())
+    hook_end = float(words[count - 1].end) if 0 < count <= len(words) else seconds
+    next_start = float(words[count].start) if count < len(words) else 0.0
+    # sync_mode cut_off: הקליפ באורך האודיו של ה-hook (seconds), כשאי אפשר למדוד אותו
+    end = min(hook_end + HOOK_TAIL, clip_seconds if clip_seconds > 0 else seconds)
+    if next_start:
+        end = min(end, next_start)
+    return round(end, 3), round(hook_end, 3), round(next_start, 3)
+
+
 class TalkOpening:
     """פתיחת "נועה מדברת" לריל: בחירה מהספרייה, lip-sync, בדיקת זהות, cache."""
 
@@ -157,12 +184,14 @@ class TalkOpening:
         return _digest(" ".join(text.split()), self.cfg["lipsync_model"], self.cfg["sync_mode"])
 
     def cached(self, text: str) -> tuple[Path, LibraryClip] | None:
-        """קליפ שכבר נוצר לאותו hook (מכל קליפ בספרייה)."""
+        """קליפ שכבר נוצר לאותו hook (מכל קליפ בספרייה).
+        רק אם הוא חדש מקליפ הספרייה: קליפ שהוחלף באותו שם (למשל problem_1 מהספרייה הקודמת) לא יחזור מה-cache."""
         by_name = {c.name: c for c in self.clips}
         for path in sorted(self.cache_dir.glob(f"talk_{self._hook_key(text)}_*.mp4")):
             name = path.stem.split("_", 2)[-1]
-            if name in by_name and path.stat().st_size > 0:
-                return path, by_name[name]
+            clip = by_name.get(name)
+            if clip and path.stat().st_size > 0 and path.stat().st_mtime >= clip.path.stat().st_mtime:
+                return path, clip
         return None
 
     def _last_file(self) -> Path:
@@ -225,10 +254,13 @@ class TalkOpening:
             clip = pick(fitting, self.last(), self.rng, emotion_for(hook_type))
             out, cost, identity_text = self._make(clip, text, seconds, voice, workdir)
         self._remember(clip)
-        return {"intro": out, "intro_seconds": round(min(clip.seconds or seconds + 0.3, seconds + 0.3), 3),
+        clip_seconds = _clip_seconds(out, self.ffmpeg)
+        intro_seconds, hook_end, next_start = intro_window(words, text, seconds, clip_seconds)
+        return {"intro": out, "intro_seconds": intro_seconds,
                 "crossfade": float(self.cfg["crossfade"]), "intro_faces": [clip.face_box()],
                 "talk": {"clip": clip.name, "emotion": clip.emotion, "text": text, "cost_usd": cost,
-                         "identity": identity_text}}
+                         "identity": identity_text, "hook_end": hook_end, "next_start": next_start,
+                         "clip_seconds": round(clip_seconds, 3)}}
 
     def _make(self, clip: LibraryClip, text: str, seconds: float, voice: Path,
               workdir: Path) -> tuple[Path, float, str]:
@@ -263,7 +295,7 @@ class TalkOpening:
 
 def build_talk(config: dict, credentials: dict, cache_dir: Path, options: dict | None = None,
                ffmpeg: str = "ffmpeg") -> TalkOpening | None:
-    """TalkOpening כש-avatar.mode הוא talk ויש FAL_KEY וספרייה; אחרת None (= קליפ התגובה)."""
+    """TalkOpening כש-avatar.mode הוא talk ויש FAL_KEY וספרייה; אחרת None (= ריל בלי פתיחה של נועה)."""
     from src.avatar.fal import avatar_settings
     acfg = avatar_settings(config, options)
     if avatar_mode(acfg) != "talk":
@@ -271,11 +303,11 @@ def build_talk(config: dict, credentials: dict, cache_dir: Path, options: dict |
     cfg = talk_settings(acfg)
     clips = load_library(cfg["library"])
     if not clips:
-        log.warning("נועה מדברת: הספרייה ריקה או חסרה (%s) - פתיחה מקליפ התגובה", cfg["library"])
+        log.warning("נועה מדברת: הספרייה ריקה או חסרה (%s) - ריל בלי פתיחה של נועה", cfg["library"])
         return None
     key = credentials.get("fal_key", "")
     if not key:
-        log.info("נועה מדברת: אין FAL_KEY - פתיחה מקליפ התגובה")
+        log.info("נועה מדברת: אין FAL_KEY - ריל בלי פתיחה של נועה")
         return None
     try:
         fal = FalAvatar(key, {**acfg, "timeout_seconds": cfg["timeout_seconds"], "poll_seconds": cfg["poll_seconds"]},

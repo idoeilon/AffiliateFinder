@@ -14,6 +14,7 @@ from pathlib import Path
 import yaml
 
 from src.avatar.talk import VEO_NEGATIVE, VEO_PROMPT
+from src.core import noa_identity
 
 IMAGE_VARIANTS = ["img_parallax", "img_problem", "img_details"]
 ALL_VARIANTS = ["video_first", *IMAGE_VARIANTS]
@@ -40,22 +41,22 @@ LAB_DEFAULTS: dict = {
         "music_volume": 0.55,           # עוצמת המוזיקה מתחת לקריינות
         "opening_seconds": 3.0,         # משך פתיחת נועה לכל היותר (0 = בלי פתיחה)
         "price_card": {"min": 1.5, "max": 2.5},   # משך כרטיס המחיר (שניות)
-        "speech_speed": 1.1,            # מהירות הדיבור של דנית (ElevenLabs speed)
+        # הקול (כולל המהירות) נעול ב-noa_identity.yaml - אין כפתור קול ב-lab
     },
     "talk": {
-        "max_clips": 2,                 # יותר קליפים בריצה אחת - רק באישור
+        "max_clips": 3,                 # קליפים חדשים בריצה אחת (אחד לכל מוצר); יותר - רק באישור
         # library = הספרייה של הייצור (רגש לפי ה-hook + lip-sync); veo = קליפ Veo חדש לריצה
         "source": "library",
-        # תמונת הבסיס של נועה: הראשונה שקיימת
-        "images": ["assets/avatar/noa_canonical.png"],   # הדמות הקנונית (כמו בלוגו)
-        "veo_model": "fal-ai/veo3.1/fast/image-to-video",
+        # תמונת הבסיס, מודל Veo, הפרומפט וה-negative: נעולים ב-noa_identity.yaml (load_lab כופה אותם)
+        "images": [noa_identity.canonical_image()],
+        "veo_model": noa_identity.veo()["model"],
         "veo_seconds": 4,               # 4 / 6 / 8 (מה ש-Veo 3.1 מקבל)
         "resolution": "720p",
-        "veo_per_second": 0.10,         # מחירון fal, Veo 3.1 Fast בלי אודיו
-        "prompt": VEO_PROMPT,           # src/avatar/talk.py (משותף לספרייה של הייצור)
+        "veo_per_second": 0.10,         # Veo 3.1 Fast בלי אודיו (נמדד ביתרת fal 19.12.2026)
+        "prompt": VEO_PROMPT,           # noa_identity.veo_prompt() (משותף לספרייה של הייצור)
         "negative_prompt": VEO_NEGATIVE,
         "lipsync_model": "fal-ai/sync-lipsync/v2/pro",
-        "lipsync_per_second": 0.083,    # מחירון fal: lipsync-2 = $3 לדקה, pro ≈ פי 1.67
+        "lipsync_per_second": 0.0833,   # sync v2 pro ($5 לדקה); fal מעגל לשנייה שלמה (נמדד 19.12.2026)
         "sync_mode": "cut_off",
         "crossfade": 0.3,
         # בדיקת זהות (src/lab/identity.py): דמיון פנים SFace מול תמונת הבסיס. כיול: אותה דמות
@@ -80,6 +81,14 @@ def load_lab(path: str | Path = "lab.yaml") -> dict:
     path = Path(path)
     data = yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {}
     cfg = _merge(LAB_DEFAULTS, data or {})
+    # הזהות של נועה לא משתנה מ-lab.yaml: ערך אחר = שגיאה (לא דריסה שקטה)
+    locked = {"images": LAB_DEFAULTS["talk"]["images"], "veo_model": LAB_DEFAULTS["talk"]["veo_model"],
+              "prompt": VEO_PROMPT, "negative_prompt": VEO_NEGATIVE}
+    for key, value in locked.items():
+        if cfg["talk"].get(key) != value:
+            raise ValueError(f"talk.{key} נעול ב-assets/avatar/noa_identity.yaml - להסיר מ-lab.yaml")
+    if "speech_speed" in cfg["style"]:
+        raise ValueError("style.speech_speed: הקול נעול ב-assets/avatar/noa_identity.yaml - להסיר מ-lab.yaml")
     check_style(cfg["style"])
     return cfg
 
@@ -146,15 +155,6 @@ def layout_for(style: dict) -> dict:
     """מיקום הכתוביות כ-layout ל-render_reel (bottom = ברירת המחדל, בלי שינוי)."""
     position = style["captions"]["position"]
     return {} if position == "bottom" else {"caption_position": position}
-
-
-def voice_config(config: dict, style: dict, profile: str) -> dict:
-    """עותק של ההגדרות עם מהירות הדיבור של ה-lab בפרופיל הקול."""
-    config = copy.deepcopy(config)
-    profiles = (config.setdefault("voice", {}).setdefault("profiles", {}))
-    if profile in profiles:
-        profiles[profile]["speed"] = float(style["speech_speed"])
-    return config
 
 
 def cap_opening(intro: dict, style: dict) -> dict:

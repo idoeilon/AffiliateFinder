@@ -90,11 +90,13 @@ def test_opening_lipsyncs_hook_and_caches(maker, tmp_path):
     m = maker()
     intro = m.opening(WORDS, tmp_path / "voice.mp3", tmp_path / "work")
     assert intro["intro"].exists() and intro["talk"]["text"] == "ארון שכולו בלגן?"
-    assert intro["intro_seconds"] == pytest.approx(1.55 + 0.3, abs=0.01)
+    # הפנים עד סוף ה-hook + 0.08s (HOOK_TAIL: הפה נסגר), לפני שהקריינית ממשיכה ב-1.6
+    assert intro["intro_seconds"] == pytest.approx(1.48, abs=0.01)
+    assert intro["talk"]["hook_end"] == 1.4 and intro["talk"]["next_start"] == 1.6
     assert intro["intro_faces"] == [(324, 384, 756, 864)]
     model, payload = m.fal.runs[0]
     assert model == "fal-ai/sync-lipsync/v2/pro" and payload["video_url"].startswith("https://")
-    assert m.spent == [pytest.approx(1.6 * 0.083, abs=1e-3)]
+    assert m.spent == [pytest.approx(1.6 * 0.0833, abs=1e-3)]
     first = intro["talk"]["clip"]
     # אותו hook שוב: מה-cache, בלי fal ובלי עלות
     again = m.opening(WORDS, tmp_path / "voice.mp3", tmp_path / "work")
@@ -144,15 +146,16 @@ def test_render_falls_back_to_reaction(maker, tmp_path):
 
 
 def test_build_talk_modes(tmp_path, monkeypatch):
+    # הספרייה תמיד מקובץ הזהות של נועה: avatar.talk.library ב-settings לא דורס
     lib = _library(tmp_path)
-    img = tmp_path / "noa.png"
-    img.write_bytes(b"png")
-    cfg = {"avatar": {"image_path": str(img), "talk": {"library": str(lib)}}}
-    assert isinstance(talk.build_talk(cfg, {"fal_key": "k"}, tmp_path / "c"), talk.TalkOpening)
+    cfg = {"avatar": {"talk": {"library": str(lib)}}}
+    built = talk.build_talk(cfg, {"fal_key": "k"}, tmp_path / "c")
+    assert isinstance(built, talk.TalkOpening) and built.clips[0].path.parent.name == "talk_library"
     assert talk.build_talk(cfg, {}, tmp_path / "c") is None                       # בלי מפתח
     assert talk.build_talk(cfg, {"fal_key": "k"}, tmp_path / "c", {"avatar_mode": "reactions"}) is None
-    empty = {"avatar": {"image_path": str(img), "talk": {"library": str(tmp_path / "none.yaml")}}}
-    assert talk.build_talk(empty, {"fal_key": "k"}, tmp_path / "c") is None
+    monkeypatch.setitem(talk.TALK_DEFAULTS, "library", str(tmp_path / "none.yaml"))
+    monkeypatch.setattr(talk.noa_identity, "talk_library", lambda: str(tmp_path / "none.yaml"))
+    assert talk.build_talk({}, {"fal_key": "k"}, tmp_path / "c") is None          # ספרייה ריקה
     assert talk.avatar_mode({}) == "talk" and talk.avatar_mode({"mode": "weird"}) == "talk"
 
 
@@ -208,7 +211,7 @@ def test_emotion_follows_hook_type(maker, tmp_path):
 def test_lab_library_talk_adapter(maker, tmp_path):
     from src.lab.talk import LibraryTalk
     lab = LibraryTalk("", {"lipsync_per_second": 0.083}, tmp_path, opening=maker())
-    assert lab.estimate(WORDS) == pytest.approx(1.55 * 0.083, abs=1e-3)
+    assert lab.estimate(WORDS) == pytest.approx(1.48 * 0.083, abs=1e-3)     # סוף ה-hook + 0.08
     clip = lab.clip(WORDS, tmp_path / "v.mp3", tmp_path / "w", "problem")
     assert clip.emotion.startswith("problem") and lab.made == 1 and clip.faces
     assert lab.estimate(WORDS) == 0.0                 # אותו hook - מה-cache
@@ -216,6 +219,19 @@ def test_lab_library_talk_adapter(maker, tmp_path):
 
 
 def test_prompts_are_understated():
-    assert "understated expressions" in talk.VEO_PROMPT
-    for bad in ("big grin", "exaggerated smile", "squinting eyes", "over-acting", "constant smiling"):
+    # הסגנון העדין מקובץ הזהות (noa_identity.yaml): עיניים פקוחות, מעט תנועה, בלי הגזמה
+    assert "Eyes open looking into the camera" in talk.VEO_PROMPT and "Minimal head movement" in talk.VEO_PROMPT
+    for bad in ("big grin", "closed eyes", "squinting", "over-acting", "wink", "exaggerated emotion"):
         assert bad in talk.VEO_NEGATIVE
+
+
+def test_cache_ignored_when_library_clip_was_replaced(maker, tmp_path):
+    # קליפ ספרייה שהוחלף באותו שם (problem_1 החדש מהקנונית): lip-sync ישן שלו לא חוזר מה-cache
+    import os
+    m = maker()
+    first = m.opening(WORDS, tmp_path / "voice.mp3", tmp_path / "work")
+    assert m.cached(first["talk"]["text"]) is not None
+    clip = next(c for c in m.clips if c.name == first["talk"]["clip"])
+    newer = first["intro"].stat().st_mtime + 60
+    os.utime(clip.path, (newer, newer))               # הקליפ בספרייה הוחלף אחרי שה-cache נוצר
+    assert m.cached(first["talk"]["text"]) is None

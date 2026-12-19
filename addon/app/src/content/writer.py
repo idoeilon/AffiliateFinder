@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 
 from src.content.fx import to_ils
 from src.content.text import (
-    clean_screen_text, orders_number, orders_spoken, orders_text, price_spoken,
+    clean_screen_text, orders_number, orders_period, orders_spoken, orders_text, price_spoken,
 )
 from src.core.models import Product
 
@@ -320,9 +320,10 @@ def product_payload(product: Product, price_ils: int) -> dict:
         "title": product.title,
         "category": product.category,
         "price_text": price_text(price_ils),
-        "orders_text": orders_text(product.orders),  # הניסוח היחיד המותר למספר ההזמנות
+        # הניסוח היחיד המותר למספר ההזמנות (עם "בחודש" רק כשהנתון הוא של החודש האחרון)
+        "orders_text": orders_text(product.orders, orders_period(product.source)),
         "price_spoken": price_spoken(price_ils),       # המחיר במילים - לקריינות
-        "orders_spoken": orders_spoken(product.orders),  # ההזמנות במילים - לקריינות
+        "orders_spoken": orders_spoken(product.orders, orders_period(product.source)),  # במילים - לקריינות
         "positive_feedback_percent": product.positive_rate,
         "available_media": available_media(product),
     }
@@ -364,12 +365,13 @@ def _all_text(data: dict) -> str:
 
 def validate(data: dict, price_ils: int, cfg: dict, media: list[str] | None = None,
              used_today: list[str] | None = None, orders: int | None = None,
-             title: str = "") -> list[str]:
+             title: str = "", period: str = "month") -> list[str]:
     """מחזיר רשימת בעיות (ריקה = הטיוטה עומדת בכללים).
 
     media = החומרים הזמינים לריל; used_today = ביטויים מוגבלים שכבר הופיעו היום;
     orders = מספר ההזמנות האמיתי (לבדיקת הפורמט "15,000+ הזמנות בחודש");
-    title = כותרת המוצר (מותג מותר רק אם הוא מופיע בה).
+    title = כותרת המוצר (מותג מותר רק אם הוא מופיע בה);
+    period = על איזו תקופה מספר ההזמנות (month = החודש האחרון, total = סך הכול - בלי "בחודש").
     """
     problems: list[str] = []
     scenes = data.get("reel_scenes") or []
@@ -389,8 +391,8 @@ def validate(data: dict, price_ils: int, cfg: dict, media: list[str] | None = No
             if amount not in (str(price_ils), f"{price_ils}.0", f"{price_ils}.00"):
                 problems.append(f"{name}: מחיר {amount} ש\"ח שונה מהמחיר שנמסר ({price_text(price_ils)})")
     problems += _validate_short_name(data.get("short_name", ""), title)
-    problems += _validate_voiceover(data.get("voiceover", ""), price_ils, orders, cfg)
-    problems += _validate_orders(texts, orders)
+    problems += _validate_voiceover(data.get("voiceover", ""), price_ils, orders, cfg, period)
+    problems += _validate_orders(texts, orders, period)
     problems += _validate_terms(texts, data.get("instagram_hashtags") or [], title)
     problems += _validate_timing(texts)
     for name, text in texts.items():
@@ -510,8 +512,16 @@ def _validate_short_name(name: str, title: str) -> list[str]:
     return problems
 
 
-def _validate_voiceover(text: str, price_ils: int, orders: int | None, cfg: dict) -> list[str]:
-    """קריינות: באורך של ריל, מילים בלבד, המחיר כמו ב-price_spoken, הזמנות כמו ב-orders_spoken."""
+# מילות מילוי שלא נשמעות טבעיות בקריינות ("אולי זה הקמח בערך"). "בערך" מותר רק ליד המחיר
+_FILLER = re.compile(r"(?<![֐-׿])בערך(?![֐-׿])")
+# מספר בזכר לפני "אלף הזמנות" ("חמישה עשר אלף", "עשרת אלפים הזמנות") - הזמנות בנקבה
+_MASC_THOUSANDS = re.compile(r"(?:חמישה|שלושה|ארבעה|שישה|שבעה|שמונה|תשעה)\s+עשר\s+אלף|עשרת\s+אלפים\s+הזמנות")
+
+
+def _validate_voiceover(text: str, price_ils: int, orders: int | None, cfg: dict,
+                        period: str = "month") -> list[str]:
+    """קריינות: באורך של ריל, מילים בלבד, המחיר כמו ב-price_spoken, הזמנות כמו ב-orders_spoken,
+    מספרים בנקבה לפני "אלף הזמנות", בלי מילות מילוי."""
     words = text.split()
     if not words:
         return ["voiceover: חסרה קריינות"]
@@ -530,16 +540,26 @@ def _validate_voiceover(text: str, price_ils: int, orders: int | None, cfg: dict
     spoken = price_spoken(price_ils)
     if spoken not in text:
         problems.append(f'voiceover: המחיר צריך להופיע בדיוק כך: "{spoken}"')
-    if orders is not None and "הזמנות" in text and orders_spoken(orders) not in text:
-        problems.append(f'voiceover: מספר ההזמנות צריך להופיע בדיוק כך: "{orders_spoken(orders)}"')
+    if orders is not None and "הזמנות" in text and orders_spoken(orders, period) not in text:
+        problems.append(f'voiceover: מספר ההזמנות צריך להופיע בדיוק כך: "{orders_spoken(orders, period)}"')
+    if _MASC_THOUSANDS.search(text):
+        problems.append('voiceover: "הזמנות" בנקבה - גם לפני "אלף": "חמש עשרה אלף הזמנות", "עשר אלף הזמנות"')
+    for sentence in re.split(r"[.?!]", text):
+        if _FILLER.search(sentence) and "שקל" not in sentence:
+            problems.append(f'voiceover: מילת מילוי "בערך" ב"{sentence.strip()}" - לכתוב משפט ישיר')
     return problems
 
 
-def _validate_orders(texts: dict[str, str], orders: int | None) -> list[str]:
-    """מספר ההזמנות רק בפורמט "15,000+ הזמנות בחודש" (מעוגל כלפי מטה)."""
+_ORDERS_PERIOD = re.compile(r"הזמנות\s+(ב(?:חודש|שבוע|יום|שנה))")
+
+
+def _validate_orders(texts: dict[str, str], orders: int | None, period: str = "month") -> list[str]:
+    """מספר ההזמנות רק בפורמט "15,000+ הזמנות בחודש" (מעוגל כלפי מטה). "בחודש" רק כשהנתון
+    הוא של החודש האחרון; "בשבוע" / "ביום" אף פעם (אין לנו נתון כזה)."""
     if orders is None:
         return []
-    expected, wanted = orders_number(orders), orders_text(orders)
+    expected, wanted = orders_number(orders), orders_text(orders, period)
+    allowed = {"month": "בחודש"}.get(period)
     exact_differs = expected.rstrip("+") != f"{orders:,}"
     problems = []
     for name, text in texts.items():
@@ -550,6 +570,10 @@ def _validate_orders(texts: dict[str, str], orders: int | None) -> list[str]:
             problems.append(f'{name}: "אלף" במילים, צריך בדיוק "{wanted}"')
         if exact_differs and (f"{orders:,}" in text or str(orders) in text):
             problems.append(f'{name}: מספר הזמנות מדויק ({orders}), צריך "{wanted}"')
+        for word in _ORDERS_PERIOD.findall(text):
+            if word != allowed:
+                what = "סך כל ההזמנות" if period == "total" else "ההזמנות בחודש האחרון"
+                problems.append(f'{name}: "הזמנות {word}" - הנתון הוא {what}, צריך בדיוק "{wanted}"')
     return problems
 
 
@@ -734,13 +758,14 @@ def write_draft(client, product: Product, usd_to_ils: float, system_prompt: str,
     data = _call(client, system_prompt,
                  user_message(product, price_ils, feedback, structure, avoid,
                               cfg.get("hook_hint", ""), cfg.get("extra_context", "")), cfg)
-    problems = validate(data, price_ils, cfg, media, avoid, product.orders, product.title)
+    period = orders_period(product.source)
+    problems = validate(data, price_ils, cfg, media, avoid, product.orders, product.title, period)
     if problems:
         log.warning("טיוטה ל-%s לא עמדה בכללים, כותבים מחדש: %s", product.id, "; ".join(problems))
         data = _call(client, system_prompt,
                      user_message(product, price_ils, problems + list(feedback or []), structure,
                                   avoid, cfg.get("hook_hint", ""), cfg.get("extra_context", "")), cfg)
-        problems = validate(data, price_ils, cfg, media, avoid, product.orders, product.title)
+        problems = validate(data, price_ils, cfg, media, avoid, product.orders, product.title, period)
         if problems:
             log.warning("גם הטיוטה החוזרת ל-%s לא עמדה בכללים: %s", product.id, "; ".join(problems))
     if not data.get("instagram_hashtags") or not data.get("reel_scenes"):

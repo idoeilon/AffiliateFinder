@@ -50,7 +50,7 @@ def test_defaults_match_production_constants():
 def test_repo_lab_yaml_is_valid_and_matches_defaults():
     cfg = style.load_lab(Path(__file__).resolve().parent.parent / "lab.yaml")
     assert cfg["style"] == style.LAB_DEFAULTS["style"]
-    assert cfg["cost_cap_usd"] == 5.0 and cfg["talk"]["max_clips"] == 2
+    assert cfg["cost_cap_usd"] == 5.0 and cfg["talk"]["max_clips"] == 3
 
 
 @pytest.mark.parametrize("path, value", [
@@ -122,10 +122,7 @@ def test_layout_voice_and_opening_helpers():
     assert style.layout_for(s) == {}
     s["captions"]["position"] = "middle"
     assert style.layout_for(s) == {"caption_position": "middle"}
-    config = {"voice": {"profiles": {"noa_he": {"speed": 1.1}}}}
-    s["speech_speed"] = 0.95
-    assert style.voice_config(config, s, "noa_he")["voice"]["profiles"]["noa_he"]["speed"] == 0.95
-    assert config["voice"]["profiles"]["noa_he"]["speed"] == 1.1   # המקור לא השתנה
+    assert not hasattr(style, "voice_config") and "speech_speed" not in s   # הקול נעול בקובץ הזהות
     intro = {"intro": "x.mp4", "intro_seconds": 3.0}
     s["opening_seconds"] = 2.0
     assert style.cap_opening(intro, s)["intro_seconds"] == 2.0
@@ -203,9 +200,9 @@ def test_talk_clip_veo_then_lipsync_with_cache_and_costs(talk_maker, tmp_path):
     ledger = CostLedger(tmp_path / "lab.db")
     set_ledger(ledger)
     try:
-        assert maker.estimate(words()) == pytest.approx(0.4 + 1.05 * 0.083, abs=1e-3)
+        assert maker.estimate(words()) == pytest.approx(0.4 + 0.98 * 0.0833, abs=1e-3)   # hook + 0.08
         clip = maker.clip(words(), tmp_path / "voice.mp3", tmp_path / "w")
-        assert clip.text == "רגע, תראו!" and clip.seconds == pytest.approx(1.35)
+        assert clip.text == "רגע, תראו!" and clip.seconds == pytest.approx(1.28)   # סוף ה-hook (1.2) + 0.08
         veo, upload, sync = fal.calls
         assert upload == ("upload", "talk_hook.mp3")
         assert veo[0] == "fal-ai/veo3.1/fast/image-to-video"
@@ -214,7 +211,7 @@ def test_talk_clip_veo_then_lipsync_with_cache_and_costs(talk_maker, tmp_path):
         assert sync[0] == "fal-ai/sync-lipsync/v2/pro"
         assert sync[1]["video_url"] == "https://v3.fal.media/1.mp4"   # בלי להעלות שוב
         assert sync[1]["audio_url"] == "https://v3.fal.media/up/talk_hook.mp3"   # לא data URI (422)
-        assert clip.cost_usd == pytest.approx(0.4 + 1.05 * 0.083, abs=1e-3)
+        assert clip.cost_usd == pytest.approx(0.4 + 0.98 * 0.0833, abs=1e-3)   # hook + 0.08
         assert ledger.totals["fal"][1] == pytest.approx(clip.cost_usd, abs=1e-3)
         # אותו hook: מה-cache, בלי קריאות ובלי עלות
         again = maker.clip(words(), tmp_path / "voice.mp3", tmp_path / "w")
@@ -255,8 +252,8 @@ def prod_db(tmp_path) -> Path:
 
 
 def fake_render(calls):
-    def render(draft, variant, pdir, ctx, track=None, offset=0.0, base=""):
-        calls.append((draft.product.id, variant, base))
+    def render(draft, variant, pdir, ctx, track=None, offset=0.0, talk=None):
+        calls.append((draft.product.id, variant, bool(talk and talk["ok"])))
         (pdir / f"{variant}.mp4").write_bytes(b"mp4")
         return {"variant": variant, "label": runner.LABELS[variant], "file": f"{pdir.name}/{variant}.mp4",
                 "frames": f"{pdir.name}/{variant}_frames.jpg", "qa_line": "✅ עבר", "seconds": 15.0}
@@ -289,13 +286,16 @@ def test_run_lab_full_then_reuse(tmp_path, monkeypatch):
     run_dir = index.parent
     assert run_dir == out / "lab" / "20261218-100000"
     assert written == ["1005001", "1005002"] and voice.calls == 2
-    assert renders == [("1005001", "img_parallax", ""), ("1005001", "img_details", ""),
-                       ("1005002", "img_parallax", ""), ("1005002", "img_details", "")]
+    # נועה מדברת פעילה תמיד; בלי FAL_KEY היא נכשלת - הסרטונים בלי פתיחה (ו-❌ בחוקים), בלי fallback
+    assert renders == [("1005001", "img_parallax", False), ("1005001", "img_details", False),
+                       ("1005002", "img_parallax", False), ("1005002", "img_details", False)]
     script = (run_dir / "1005001" / "script.txt").read_text(encoding="utf-8")
     assert "A. מכירים את זה?" in script and "← נבחר" in script and "ציון: 8/10" in script
     assert "== קריינות ==" in script and "== פייסבוק ==" in script
     page = index.read_text(encoding="utf-8")
     assert 'dir="rtl"' in page and "1005001/img_parallax.mp4" in page and "hook חזק" in page
+    assert "❌ לא מוכן" in page and "approved.md" in page and "נועה מדברת לא זמינה" in page
+    assert (out / "lab" / "approved.md").exists()
     costs = (run_dir / "costs.txt").read_text(encoding="utf-8")
     assert "Claude" in costs and "$ 0.1000" in costs and "ElevenLabs" in costs
     assert (out / "lab" / "feedback.md").exists() and (out / "lab" / "lab.db").exists()
@@ -347,21 +347,49 @@ def test_run_lab_stops_at_cap(tmp_path, monkeypatch):
     assert "⛔" in (index.parent / "costs.txt").read_text(encoding="utf-8")
 
 
-def test_run_lab_talk_on_first_product_and_clip_limit(tmp_path, monkeypatch):
+class FakeTalk:
+    """talk_maker למבחן: קליפ לכל מוצר, חוץ ממוצר שנכשל."""
+
+    def __init__(self, fail: str = ""):
+        self.made, self.calls, self.fail = 0, [], fail
+
+    def estimate(self, words):
+        return 0.15
+
+    def clip(self, words, voice, workdir, hook_type=""):
+        product = workdir.name
+        self.calls.append((product, hook_type))
+        if product == self.fail:
+            raise talk.TalkError("בדיקת הזהות נכשלה")
+        self.made += 1
+        get_ledger().record("fal", 1.8, "seconds", 0.15, "fake lipsync")
+        out = workdir / "talk.mp4"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"mp4")
+        return talk.TalkClip(out, "מכירים את זה?", 1.2, 0.15, True, "SFace 0.71", "curious (curious_1)",
+                             info={"hook_end": 1.0, "next_start": 1.3, "clip_seconds": 1.15})
+
+
+def test_run_lab_talk_is_default_one_clip_per_product_no_fallback(tmp_path, monkeypatch):
     db = prod_db(tmp_path)
     renders = []
     monkeypatch.setattr("src.content.writer.write_draft", lambda client, p, *a, **k: make_draft(p))
     monkeypatch.setattr(runner, "render_variant", fake_render(renders))
     monkeypatch.setattr("src.content.fx.get_usd_to_ils", lambda default, session=None: (3.5, "test"))
     asked = []
-    run_lab(LabOptions(products=["1005001", "1005002", "1005003"], variants=["img_details"], talk=3), CONFIG, db,
-            tmp_path / "out", {}, ask=lambda q: asked.append(q) or False, client=object(), voice=FakeVoice(),
-            talk_maker=object(), lab_file=tmp_path / "none.yaml")
-    # 3 > max_clips (2): נשאל, לא אושר -> 2. לכל מוצר: הווריאנט ואז "נועה מדברת" על הבסיס שרונדר
-    assert "--talk 3" in asked[0]
-    assert renders == [("1005001", "img_details", ""), ("1005001", "talk", "img_details"),
-                       ("1005002", "img_details", ""), ("1005002", "talk", "img_details"),
-                       ("1005003", "img_details", "")]
+    maker = FakeTalk(fail="1005002")
+    index = run_lab(LabOptions(products=["1005001", "1005002", "1005003"], variants=["img_details", "img_problem"]),
+                    CONFIG, db, tmp_path / "out", {}, ask=lambda q: asked.append(q) or False, client=object(),
+                    voice=FakeVoice(), talk_maker=maker, lab_file=tmp_path / "none.yaml")
+    # 3 מוצרים = 3 קליפים (max_clips 3) בלי לשאול; קליפ אחד לכל מוצר, משותף לשני הווריאנטים
+    assert not asked and [c[0] for c in maker.calls] == ["1005001", "1005002", "1005003"]
+    assert renders == [("1005001", "img_details", True), ("1005001", "img_problem", True),
+                       ("1005002", "img_details", False), ("1005002", "img_problem", False),
+                       ("1005003", "img_details", True), ("1005003", "img_problem", True)]
+    page = index.read_text(encoding="utf-8")
+    assert "בדיקת הזהות נכשלה" in page and "רגש: curious" in page
+    costs = (index.parent / "costs.txt").read_text(encoding="utf-8")
+    assert "fal" in costs and "$ 0.3000" in costs
 
 
 def test_unknown_product_and_variant(tmp_path):
@@ -396,7 +424,9 @@ def test_main_lab_flags(monkeypatch, tmp_path):
     assert main.main(["--lab", "--products", "1,2", "--variants", "img_parallax", "--talk", "--reuse",
                       "--output", str(tmp_path)]) == 0
     opts = seen["opts"]
-    assert opts.products == ["1", "2"] and opts.variants == ["img_parallax"] and opts.talk == 1 and opts.reuse
+    assert opts.products == ["1", "2"] and opts.variants == ["img_parallax"] and opts.talk is True and opts.reuse
+    assert main.main(["--lab", "--no-talk", "--output", str(tmp_path)]) == 0
+    assert seen["opts"].talk is False
     assert main.main(["--lab", "--variants", "nope", "--output", str(tmp_path)]) == 1
 
 
@@ -449,7 +479,8 @@ def test_canonical_image_is_default():
     from src.avatar.fal import AVATAR_DEFAULTS
     root = Path(__file__).resolve().parent.parent
     assert (root / "assets/avatar/noa_canonical.png").exists()
-    assert AVATAR_DEFAULTS["image_path"] == "assets/avatar/noa_canonical.png"
+    from src.avatar.fal import avatar_settings
+    assert avatar_settings({})["image_path"] == "assets/avatar/noa_canonical.png" and not AVATAR_DEFAULTS["image_path"]
     assert style.LAB_DEFAULTS["talk"]["images"][0] == "assets/avatar/noa_canonical.png"
     assert "Do not change her identity" in style.LAB_DEFAULTS["talk"]["prompt"]
 

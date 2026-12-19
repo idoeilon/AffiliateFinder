@@ -20,7 +20,9 @@ import yaml
 log = logging.getLogger(__name__)
 
 REACTION_DEFAULTS = {
-    "enabled": True,
+    # כבוי: בקליפ התגובה נועה עם פה סגור בזמן שדנית מדברת (לא מסונכרן). יוצא משימוש עד שתהיה לו
+    # גרסה מסונכרנת - בלי "נועה מדברת" תקין, אין פנים של נועה בזמן הקריינות.
+    "enabled": False,
     "clip": "assets/avatar/reactions/wait.yaml",
     "crossfade": 0.3,        # מעבר מהפתיחה לסצנות
 }

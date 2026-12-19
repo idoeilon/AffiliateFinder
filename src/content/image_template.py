@@ -36,7 +36,9 @@ STATE_KEY = "image_variant_next"
 
 SHOT_MIN, SHOT_TARGET, SHOT_MAX = 1.0, 1.25, 1.5
 CARD_MIN, CARD_MAX = 1.5, 2.5
-WHIP = 0.15          # אורך ה-whip (בסוף shot ובתחילת הבא)
+WHIP = 0.10          # אורך תנועת ה-whip (בסוף shot ובתחילת הבא)
+WHIP_BLUR = 0.08     # הטשטוש בכל צד של החיתוך: יחד לכל היותר MAX_WHIP_BLUR (המוצר לא נשאר מטושטש)
+MAX_WHIP_BLUR = 0.2
 PUNCH = 0.22         # אורך ה-zoom-punch בכניסה
 PUNCH_ZOOM = 0.18
 WHIP_ZOOM = 0.25
@@ -427,12 +429,21 @@ def motion(duration: float, z0: float, z1: float, fx: tuple[float, float], fy: t
     parts = [f"scale=w=-2:h='trunc({H}*{zoom}/2)*2':eval=frame", f"crop={W}:{H}:x='{x}':y='{y}'"]
     blur = []
     if enter == "whip":
-        blur.append(f"lt(t,{_num(WHIP)})")
+        blur.append(f"lt(t,{_num(WHIP_BLUR)})")
     if exit == "whip":
-        blur.append(f"gt(t,{_num(d - WHIP)})")
+        blur.append(f"gt(t,{_num(d - WHIP_BLUR)})")
     if blur:
         parts.append(f"avgblur=sizeX=36:sizeY=2:enable='{'+'.join(blur)}'")
     return ",".join(parts)
+
+
+def whip_blur_seconds(shots: list[dict]) -> float:
+    """הטשטוש הרציף הארוך ביותר סביב חיתוך (shots מ-describe): יציאת whip + כניסת whip."""
+    longest = 0.0
+    for prev, cur in zip(shots, shots[1:]):
+        blur = (WHIP_BLUR if prev.get("exit") == "whip" else 0.0) + (WHIP_BLUR if cur.get("enter") == "whip" else 0.0)
+        longest = max(longest, blur)
+    return round(longest, 3)
 
 
 def shot_graph(shot: Shot, focus: tuple[float, float] = (0.5, 0.5), parallax_pos: tuple[int, int] | None = None,

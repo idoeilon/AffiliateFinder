@@ -1,0 +1,167 @@
+"""החוקים המאושרים של המעבדה (src/lab/approved.py), חלון הפנים של "נועה מדברת" וה-vision שמוציא תמונות."""
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from src.avatar.talk import intro_window
+from src.content import reel_qa
+from src.lab import approved
+from src.voice.base import Word
+
+ROOT = Path(__file__).resolve().parent.parent
+FONT = ROOT / "assets" / "fonts" / "Heebo.ttf"
+WORDS = [Word("ספוג", 0.0, 0.4), Word("רטוב?", 0.45, 1.0), Word("יותר", 1.4, 1.6), Word("מעשר", 1.65, 1.9),
+         Word("אלף", 1.95, 2.2), Word("הזמנות", 2.25, 2.6), Word("בחודש,", 2.65, 3.0), Word("ורק", 3.3, 3.5),
+         Word("עשרים", 3.55, 3.9), Word("ותשעה", 3.95, 4.3), Word("שקלים.", 4.35, 4.8)]
+TALK = {"ok": True, "text": "ספוג רטוב?", "emotion": "problem (problem_1)", "hook_end": 1.0, "next_start": 1.4,
+        "clip_seconds": 1.15}
+MANIFEST = {"intro": [0.0, 1.15], "shots": [{"start": 0, "end": 1.2, "exit": "whip"},
+                                            {"start": 1.2, "end": 2.4, "enter": "whip"}]}
+QA_PASS = {"ok": True, "vision": "pass", "reasons": [], "vision_failed": [], "vision_bad": []}
+
+
+def by_id(rules):
+    return {r["id"]: r for r in rules}
+
+
+def test_all_rules_pass_for_good_video():
+    rules = approved.check_video(MANIFEST, QA_PASS, TALK, WORDS, FONT)
+    assert [r["id"] for r in rules] == [rid for rid, _ in approved.RULES]
+    assert approved.all_ok(rules), rules
+
+
+def test_talk_failed_or_off_is_red_and_no_face_is_fine():
+    failed = by_id(approved.check_video({"shots": []}, QA_PASS, {"ok": False, "error": "בדיקת הזהות נכשלה"},
+                                        WORDS, FONT))
+    assert not failed["talk_opening"]["ok"] and "בדיקת הזהות" in failed["talk_opening"]["reason"]
+    assert failed["no_silent_face"]["ok"]                  # בלי פנים בכלל - תקין
+    off = by_id(approved.check_video({"shots": []}, QA_PASS, None, WORDS, FONT, talk_on=False))
+    assert not off["talk_opening"]["ok"] and "--no-talk" in off["talk_opening"]["reason"]
+
+
+def test_face_while_narrator_continues_or_reaction_clip_is_red():
+    late = by_id(approved.check_video({**MANIFEST, "intro": [0.0, 1.8]}, QA_PASS, TALK, WORDS, FONT))
+    assert not late["no_silent_face"]["ok"] and "1.40" in late["no_silent_face"]["reason"]
+    reaction = by_id(approved.check_video(MANIFEST, QA_PASS, TALK, WORDS, FONT, reaction_on=True))
+    assert not reaction["no_silent_face"]["ok"] and "wait.mp4" in reaction["no_silent_face"]["reason"]
+    face_no_talk = by_id(approved.check_video(MANIFEST, QA_PASS, {"ok": False}, WORDS, FONT))
+    assert not face_no_talk["no_silent_face"]["ok"]
+
+
+def test_vision_rules_and_unchecked_is_red():
+    qa = {**QA_PASS, "vision": "fail", "vision_failed": ["logo"],
+          "vision_bad": [{"time": 4.0, "issue": "not_product"}],
+          "removed_images": [{"image": "image_3", "issue": "not_product"}]}
+    rules = by_id(approved.check_video(MANIFEST, qa, TALK, WORDS, FONT))
+    assert rules["full_frame"]["ok"] and not rules["clean_images"]["ok"]
+    assert "לוגו" in rules["clean_images"]["reason"] and "image_3" in rules["clean_images"]["reason"]
+    skipped = by_id(approved.check_video(MANIFEST, {"ok": True, "vision": "skipped"}, TALK, WORDS, FONT))
+    assert not skipped["full_frame"]["ok"] and "לא נבדק" in skipped["full_frame"]["reason"]
+
+
+def test_whip_rule_and_approved_md(tmp_path):
+    long_blur = {**MANIFEST, "shots": MANIFEST["shots"]}
+    import src.content.image_template as it
+    original = it.WHIP_BLUR
+    try:
+        it.WHIP_BLUR = 0.15
+        assert not by_id(approved.check_video(long_blur, QA_PASS, TALK, WORDS, FONT))["whip"]["ok"]
+    finally:
+        it.WHIP_BLUR = original
+    path = approved.ensure_approved(tmp_path)
+    text = path.read_text(encoding="utf-8")
+    assert all(rid in text for rid, _ in approved.RULES) and "wait.mp4" in text
+    path.write_text("שלי", encoding="utf-8")
+    assert approved.ensure_approved(tmp_path).read_text(encoding="utf-8") == "שלי"   # לא דורס
+
+
+def test_intro_window_never_shows_face_after_speech_moves_on():
+    words = [Word("ספוג", 0, 0.4), Word("רטוב?", 0.45, 1.0), Word("מצאתי", 1.1, 1.5)]
+    end, hook_end, nxt = intro_window(words, "ספוג רטוב?", 1.15, clip_seconds=1.15)
+    assert (end, hook_end, nxt) == (1.08, 1.0, 1.1)         # סוף המילה + 0.08, לפני שהקריינית ממשיכה
+    tight = [Word("ספוג", 0, 0.4), Word("רטוב?", 0.45, 1.0), Word("מצאתי", 1.05, 1.5)]
+    assert intro_window(tight, "ספוג רטוב?", 1.08, 1.08)[0] == 1.05                # הפנים יורדות כשהיא ממשיכה
+    assert intro_window(words[:2], "ספוג רטוב?", 1.08, 1.04) == (1.04, 1.0, 0.0)   # עד סוף הקליפ
+    assert intro_window(words[:2], "ספוג רטוב?", 1.08, 0.0)[0] == 1.08             # בלי ffprobe: אורך האודיו
+
+
+def test_vision_bad_frames_map_to_images():
+    verdict = reel_qa.vision_verdict({**{k: v for k, v in reel_qa.CHECKLIST.items()}, "problems": [],
+                                      "bad_frames": [{"frame": 2, "issue": "logo"}, {"frame": 9, "issue": "logo"}]},
+                                     [0.0, 3.0, 6.0])
+    assert not verdict["pass"] and verdict["bad"] == [{"time": 3.0, "issue": "logo"}]
+    manifest = {"intro": [0, 1.2], "image_spans": [{"start": 0, "end": 2.5, "image": "image_1"},
+                                                   {"start": 2.5, "end": 4.0, "image": "image_3"}]}
+    assert reel_qa.image_at(manifest, 3.0) == "image_3" and reel_qa.image_at(manifest, 0.5) == ""
+
+
+def test_visual_qa_removes_flagged_image_and_rerenders(tmp_path, monkeypatch):
+    from src.content import runner
+    renders, visions = [], []
+
+    def fake_render(draft, out, font, ffmpeg, manifest=None, **kw):
+        renders.append(sorted(kw.get("exclude_images") or []))
+        manifest.update({"image_spans": [{"start": 0, "end": 5, "image": "image_2"}]
+                         if "image_2" not in (kw.get("exclude_images") or []) else
+                         [{"start": 0, "end": 5, "image": "image_1"}]})
+        return out
+
+    answers = [{"pass": False, "reasons": ["לא המוצר (2.0s)"], "failed": ["wrong_product"],
+                "bad": [{"time": 2.0, "issue": "not_product"}]},
+               {"pass": True, "reasons": [], "failed": [], "bad": []}]
+    monkeypatch.setattr("src.content.video.render_reel", fake_render)
+    monkeypatch.setattr(reel_qa, "check", lambda *a, **k: reel_qa.QAResult(ok=True))
+    monkeypatch.setattr(reel_qa, "vision_check", lambda *a, **k: visions.append(a) or answers[len(visions) - 1])
+    draft = SimpleNamespace(product=SimpleNamespace(id="p1", title="x"), short_name="מתקן", voiceover="",
+                            visual_qa={})
+    manifest = {"image_spans": [{"start": 0, "end": 5, "image": "image_2"}]}
+    runner.visual_qa(draft, tmp_path / "r.mp4", manifest, {}, {"ffmpeg": "ffmpeg", "font_file": str(FONT)},
+                     tmp_path, client=object())
+    assert renders == [["image_2"]] and len(visions) == 2
+    assert draft.visual_qa["ok"] and draft.visual_qa["removed_images"] == [{"image": "image_2", "issue": "not_product"}]
+    assert manifest["image_spans"][0]["image"] == "image_1"    # המעבדה רואה את ה-manifest של הרינדור האחרון
+
+
+def test_visual_qa_gives_up_after_two_fixes(tmp_path, monkeypatch):
+    from src.content import runner
+    renders = []
+
+    def fake_render(draft, out, font, ffmpeg, manifest=None, **kw):
+        renders.append(sorted(kw.get("exclude_images") or []))
+        manifest.update({"image_spans": [{"start": 0, "end": 5, "image": f"image_{len(renders) + 1}"}]})
+        return out
+
+    always_bad = {"pass": False, "reasons": ["לוגו"], "failed": ["logo"], "bad": [{"time": 1.0, "issue": "logo"}]}
+    monkeypatch.setattr("src.content.video.render_reel", fake_render)
+    monkeypatch.setattr(reel_qa, "check", lambda *a, **k: reel_qa.QAResult(ok=True))
+    monkeypatch.setattr(reel_qa, "vision_check", lambda *a, **k: always_bad)
+    draft = SimpleNamespace(product=SimpleNamespace(id="p1", title="x"), short_name="", voiceover="", visual_qa={})
+    runner.visual_qa(draft, tmp_path / "r.mp4", {"image_spans": [{"start": 0, "end": 5, "image": "image_1"}]}, {},
+                     {"ffmpeg": "ffmpeg", "font_file": str(FONT)}, tmp_path, client=object())
+    assert len(renders) == 2 and not draft.visual_qa["ok"]
+    assert any("גם אחרי הוצאת" in r for r in draft.visual_qa["reasons"])
+
+
+def test_vet_images_flags_but_never_all(tmp_path):
+    import json
+
+    from PIL import Image
+    images = {}
+    for k in ("image_1", "image_2", "image_3"):
+        images[k] = tmp_path / f"{k}.jpg"
+        Image.new("RGB", (64, 64), (200, 200, 200)).save(images[k])
+
+    def client_for(rows):
+        def create(**kw):
+            return SimpleNamespace(stop_reason="end_turn",
+                                   content=[SimpleNamespace(type="text", text=json.dumps({"images": rows}))])
+        return SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=create)))
+
+    rows = [{"image": "image_1", "issue": "ok"}, {"image": "image_2", "issue": "logo"},
+            {"image": "image_9", "issue": "logo"}]
+    assert reel_qa.vet_images(client_for(rows), images, "משקל", reel_qa.QA_DEFAULTS) == {"image_2": "logo"}
+    every = [{"image": k, "issue": "logo"} for k in images]
+    assert reel_qa.vet_images(client_for(every), images, "משקל", reel_qa.QA_DEFAULTS) == {}
+    assert reel_qa.vet_images(None, images, "משקל", reel_qa.QA_DEFAULTS) == {}

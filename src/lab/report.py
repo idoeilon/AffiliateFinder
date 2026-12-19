@@ -172,11 +172,40 @@ video{width:250px;height:444px;background:#000;border-radius:6px}
 figcaption{font-size:13px;line-height:1.45;margin-top:6px}
 .ok{color:#7d7} .bad{color:#fb5} .skip{color:#888;width:250px;font-size:13px}
 a{color:#9cf}
+table.rules{border-collapse:collapse;font-size:13px;margin:8px 0 22px}
+table.rules th,table.rules td{border:1px solid #333;padding:5px 8px;text-align:right;vertical-align:top}
+table.rules th{background:#1c1c1c;color:#ffd64a}
+td.pass{color:#7d7} td.fail{color:#fb5;max-width:260px}
+.verdict{font-size:18px;margin:10px 0} .verdict.ok{color:#7d7} .verdict.bad{color:#fb5}
 """
 
 
 def _esc(text) -> str:
     return html.escape(str(text or ""))
+
+
+def rules_table(run: dict) -> str:
+    """טבלת החוקים המאושרים (approved.md): שורה לכל סרטון, ✅ / ❌ עם הסיבה לכל חוק."""
+    from src.lab.approved import RULES, SHORT
+    rows = []
+    for item in run["products"]:
+        name = item["draft"].get("short_name") or item["draft"].get("title") or item["dir"]
+        for v in item["videos"]:
+            if not v.get("file"):
+                cells = f"<td class=\"fail\" colspan=\"{len(RULES)}\">{_esc(v.get('error'))}</td>"
+            else:
+                by_id = {r["id"]: r for r in v.get("rules") or []}
+                cells = "".join(
+                    f"<td class=\"{'pass' if by_id.get(rid, {}).get('ok') else 'fail'}\" "
+                    f"title=\"{_esc(by_id.get(rid, {}).get('reason'))}\">"
+                    f"{'✅' if by_id.get(rid, {}).get('ok') else '❌ ' + _esc(by_id.get(rid, {}).get('reason', 'לא נבדק'))}"
+                    f"</td>" for rid, _ in RULES)
+            rows.append(f"<tr><td>{_esc(name)}</td><td>{_esc(v['label'])}</td>{cells}</tr>")
+    head = "".join(f"<th title=\"{_esc(text)}\">{_esc(SHORT[rid])}</th>" for rid, text in RULES)
+    cls = "ok" if run.get("ready") else "bad"
+    return (f"<div class=\"verdict {cls}\">{'✅ מוכן' if run.get('ready') else '❌ לא מוכן'} · "
+            f"החוקים ב-<a href=\"../approved.md\">approved.md</a></div>"
+            f"<table class=\"rules\"><tr><th>מוצר</th><th>וריאנט</th>{head}</tr>{''.join(rows)}</table>")
 
 
 def index_html(run: dict) -> str:
@@ -185,7 +214,8 @@ def index_html(run: dict) -> str:
              f"<title>מעבדת תוכן · {_esc(run['stamp'])}</title><style>{CSS}</style></head><body>",
              f"<h1>מעבדת תוכן · {_esc(run['stamp'])}</h1>",
              f"<div class=\"meta\">{_esc(run['summary'])} · <a href=\"costs.txt\">costs.txt</a> · "
-             f"<a href=\"lab.log\">lab.log</a> · הערות: <code>{_esc(run['feedback'])}</code></div>"]
+             f"<a href=\"lab.log\">lab.log</a> · הערות: <code>{_esc(run['feedback'])}</code></div>",
+             rules_table(run)]
     for item in run["products"]:
         d = item["draft"]
         hooks = "<br>".join(
@@ -199,7 +229,8 @@ def index_html(run: dict) -> str:
                      f"<div class=\"info\"><div class=\"box\"><b>הוקים</b><br>{hooks}</div>"
                      f"<div class=\"box\"><b>קריינות</b><br>{_esc(d['voiceover'])}</div>"
                      f"<div class=\"box\"><b>העורך</b><br>{score}</div>"
-                     f"<div class=\"box\"><b>כיתוב לריל</b><br>{_esc(d['reel_caption'])}</div></div>"
+                     f"<div class=\"box\"><b>כיתוב לריל</b><br>{_esc(d['reel_caption'])}</div>"
+                     f"<div class=\"box\"><b>נועה מדברת</b><br>{_esc(item.get('talk') or 'כבוי')}</div></div>"
                      f"<div class=\"row\">")
         for v in item["videos"]:
             if not v.get("file"):
@@ -208,6 +239,8 @@ def index_html(run: dict) -> str:
             qa = v.get("qa_line", "")
             cls = "ok" if (v.get("qa") or {}).get("ok") else "bad"
             extra = f"<br>{_esc(v['talk'])}" if v.get("talk") else ""
+            if v.get("excluded"):
+                extra += "<br>תמונות שלא בשימוש: " + _esc(", ".join(f"{k} ({r})" for k, r in v["excluded"].items()))
             parts.append(f"<figure><video src=\"{_esc(v['file'])}\" controls preload=\"metadata\" playsinline>"
                          f"</video><figcaption><b>{_esc(v['label'])}</b> · {v.get('seconds', 0):.1f}s<br>"
                          f"<span class=\"{cls}\">{_esc(qa)}</span>{extra}<br>"

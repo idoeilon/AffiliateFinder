@@ -86,14 +86,14 @@ def make_avatar(tmp_path, noa_image, fal, **cfg):
 
 def test_off_by_default_and_addon_options_override(tmp_path):
     assert avatar_settings({})["enabled"] is False
+    # התמונה נעולה בקובץ הזהות: לא settings ולא ה-option של ה-add-on דורסים
     cfg = avatar_settings({"avatar": {"image_path": "a.png"}},
                           {"avatar_enabled": True, "avatar_image_path": "/share/noa.png"})
-    assert cfg["enabled"] is True and cfg["image_path"] == "/share/noa.png"
-    assert avatar_settings({"avatar": {"image_path": "a.png"}}, {"avatar_image_path": ""})["image_path"] == "a.png"
+    assert cfg["enabled"] is True and cfg["image_path"] == "assets/avatar/noa_canonical.png"
+    assert avatar_settings({"avatar": {"image_path": "a.png"}}, {"avatar_image_path": ""})["image_path"] == \
+        "assets/avatar/noa_canonical.png"
     assert build_avatar({}, {"fal_key": KEY}, tmp_path) is None                       # כבוי
     assert build_avatar({"avatar": {"enabled": True}}, {}, tmp_path) is None          # בלי מפתח
-    assert build_avatar({"avatar": {"enabled": True, "image_path": str(tmp_path / "x.png")}},
-                        {"fal_key": KEY}, tmp_path) is None                           # בלי תמונה
 
 
 def test_default_model_is_kling_avatar_v2_standard(tmp_path, noa_image):
@@ -115,7 +115,7 @@ def test_default_model_is_kling_avatar_v2_standard(tmp_path, noa_image):
 
 def test_settings_addon_and_env_example_have_avatar():
     settings = yaml.safe_load((ROOT / "settings.yaml").read_text(encoding="utf-8"))
-    assert settings["avatar"]["enabled"] is False and settings["avatar"]["image_path"]
+    assert settings["avatar"]["enabled"] is False and "image_path" not in settings["avatar"]   # בקובץ הזהות
     addon = yaml.safe_load((ROOT / "addon" / "config.yaml").read_text(encoding="utf-8"))
     assert addon["options"]["avatar_enabled"] is False
     assert addon["schema"]["fal_key"] == "password" and addon["options"]["fal_key"] == ""
@@ -128,10 +128,10 @@ def test_settings_addon_and_env_example_have_avatar():
 
 def test_opening_line_until_sentence_end_or_three_seconds():
     words = [Word("מכירים", 0.1, 0.5), Word("את", 0.6, 0.8), Word("זה?", 0.9, 1.3), Word("יש", 1.7, 1.9)]
-    assert opening_line(words) == ("מכירים את זה?", 1.45)
+    assert opening_line(words) == ("מכירים את זה?", 1.38)       # סוף המילה האחרונה + 0.08
     long = [Word(f"מילה{i}", i * 0.5, i * 0.5 + 0.4) for i in range(10)]
     text, seconds = opening_line(long, 3.0)
-    assert text.split()[-1] == "מילה5" and seconds == 3.0
+    assert text.split()[-1] == "מילה5" and seconds == 2.98   # 2.9 + 0.08, מתחת ל-3.0
     assert opening_line([]) == ("", 0.0)
 
 

@@ -119,7 +119,7 @@ def test_next_variant_rotates_and_persists(tmp_path):
 
 def test_motion_expression_has_whip_blur_and_punch():
     expr = it.motion(1.2, 1.0, 1.1, (0.5, 0.6), (0.5, 0.4), "punch", "whip", 1)
-    assert "avgblur" in expr and "gt(t,1.05)" in expr and "0.18" in expr
+    assert "avgblur" in expr and "gt(t,1.12)" in expr and "0.18" in expr
     assert "avgblur" not in it.motion(1.2, 1.0, 1.1, (0.5, 0.5), (0.5, 0.5))
 
 
@@ -321,3 +321,40 @@ def test_late_render_keeps_variant_and_saves_template(tmp_path):
     queue.set_video(db, draft_id, "v.mp4", "", None, "images", "img_details")
     data = json.loads(queue.get_draft(db, draft_id)["data"])
     assert data["template"] == "images" and data["template_variant"] == "img_details"
+
+
+@needs_ffmpeg
+def test_render_excludes_images_flagged_by_vision_and_maps_spans(tmp_path):
+    images = [plain_product(tmp_path / "a.jpg"), busy_product(tmp_path / "b.jpg")]
+    manifest: dict = {}
+    render_reel(draft_with(images), tmp_path / "r.mp4", FONT, session=LocalSession(), preset="ultrafast",
+                image_variant="img_details", manifest=manifest)
+    used = {s["image"] for s in manifest["image_spans"]}
+    assert len(used) == 2 and manifest["image_spans"][0]["start"] == 0.0
+    from src.content.reel_qa import image_at
+    assert image_at(manifest, manifest["image_spans"][0]["start"] + 0.01) == manifest["image_spans"][0]["image"]
+    drop = sorted(used)[0]
+    manifest2: dict = {}
+    render_reel(draft_with(images), tmp_path / "r2.mp4", FONT, session=LocalSession(), preset="ultrafast",
+                image_variant="img_details", manifest=manifest2, exclude_images=[drop])
+    assert drop not in {s["image"] for s in manifest2["image_spans"]}
+
+
+def test_whip_blur_is_at_most_two_tenths_of_a_second():
+    from src.content.image_template import MAX_WHIP_BLUR, WHIP_BLUR, whip_blur_seconds
+    shots = [it.Shot(0.0, 1.2, "hero", "image_1"), it.Shot(1.2, 1.3, "hero", "image_2"), it.Shot(2.5, 1.2, "hero", "image_1")]
+    it._transitions(shots)
+    described = it.describe(shots)
+    assert any(s["exit"] == "whip" for s in described)
+    assert whip_blur_seconds(described) == pytest.approx(2 * WHIP_BLUR) and 2 * WHIP_BLUR <= MAX_WHIP_BLUR
+    expr = it.motion(1.2, 1.0, 1.1, (0.5, 0.5), (0.5, 0.5), enter="whip", exit="whip")
+    assert f"lt(t,{WHIP_BLUR:g})" in expr and f"gt(t,{1.2 - WHIP_BLUR:g})" in expr
+
+
+@needs_ffmpeg
+def test_render_refuses_when_every_image_was_excluded(tmp_path):
+    from src.content.video import VideoError
+    images = [plain_product(tmp_path / "a.jpg"), busy_product(tmp_path / "b.jpg")]
+    with pytest.raises(VideoError, match="אין תמונות נקיות"):
+        render_reel(draft_with(images), tmp_path / "r.mp4", FONT, session=LocalSession(), preset="ultrafast",
+                    image_variant="img_details", exclude_images=["image_1", "image_2"])

@@ -2,6 +2,8 @@
 
 - המפתח נשלח רק ב-header (xi-api-key), אף פעם לא ב-URL, ולא נכתב ללוג או להודעות שגיאה.
 - ניסיונות חוזרים על ניתוק, עומס (429) ושגיאות שרת; שגיאה אחרת (מפתח, מנוי, קול) - מיד.
+- קול שלא נמצא / בלי גישה, או מודל שלא קיים / הוצא משימוש = VoiceUnavailable: התוכן נעצר,
+  בלי מעבר לקול אחר ובלי שדרוג מודל אוטומטי. check_voice בודק את זה מראש (/check, לפני תוכן).
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ from pathlib import Path
 
 import requests
 
-from src.voice.base import VoiceError, VoiceResult, words_from_characters
+from src.voice.base import VoiceError, VoiceResult, VoiceUnavailable, words_from_characters
 
 log = logging.getLogger(__name__)
 
@@ -22,6 +24,62 @@ TIMEOUT = 60
 RETRY_DELAYS = (5, 15)
 # הגדרות קול: מה שלא מופיע כאן לא נשלח (ברירת המחדל של הקול)
 VOICE_SETTING_KEYS = ("stability", "similarity_boost", "style", "use_speaker_boost", "speed")
+# קודי שגיאה של ElevenLabs שאומרים שהקול / המודל לא זמינים (ולא תקלה זמנית)
+UNAVAILABLE_CODES = ("voice_not_found", "voice_access_denied", "voice_not_available", "voice_disabled",
+                     "model_not_found", "invalid_model_id", "model_deprecated", "model_not_available")
+
+
+def unavailable_reason(status: int, body: str) -> str:
+    """הסיבה אם התשובה אומרת שהקול / המודל לא זמינים, אחרת "". body = טקסט התשובה (ממוסך)."""
+    text = (body or "").lower()
+    for code in UNAVAILABLE_CODES:
+        if code in text:
+            return code
+    if "deprecat" in text:
+        return "model_deprecated"
+    if status == 404:
+        return "not_found"
+    return ""
+
+
+def check_voice(api_key: str, voice_id: str, model: str, session=None) -> str:
+    """הקול קיים וזמין בחשבון, והמודל קיים ולא הוצא משימוש. מחזיר פירוט קצר.
+    VoiceUnavailable = לא זמין (עוצרים); VoiceError = תקלה אחרת (מפתח, רשת)."""
+    session = session or requests.Session()
+    headers = {"xi-api-key": api_key}
+    try:
+        r = session.get(f"{API}/v1/voices/{voice_id}", headers=headers, timeout=TIMEOUT)
+    except requests.RequestException as exc:     # הטקסט של requests כולל URL - רק שם הסוג
+        raise VoiceError(f"ElevenLabs voices: {type(exc).__name__}") from None
+    body = r.text.replace(api_key, "***")[:300]
+    if r.status_code in (401, 403) and not unavailable_reason(r.status_code, body):
+        raise VoiceError(f"ElevenLabs: המפתח נדחה (HTTP {r.status_code})")
+    if r.status_code >= 400:
+        reason = unavailable_reason(r.status_code, body) or f"HTTP {r.status_code}"
+        if r.status_code >= 500 or r.status_code == 429:
+            raise VoiceError(f"ElevenLabs voices: HTTP {r.status_code}")
+        raise VoiceUnavailable(f"הקול {voice_id} לא זמין בחשבון ({reason})")
+    voice = r.json()
+    name = voice.get("name") or voice_id
+    sharing = voice.get("sharing") or {}
+    if sharing.get("disable_at_unix"):
+        from datetime import datetime, timezone
+        when = datetime.fromtimestamp(int(sharing["disable_at_unix"]), timezone.utc).date().isoformat()
+        name += f" (⚠️ הבעלים הסירה אותו מהספרייה, זמין עד {when})"
+    try:
+        m = session.get(f"{API}/v1/models", headers=headers, timeout=TIMEOUT)
+    except requests.RequestException as exc:
+        raise VoiceError(f"ElevenLabs models: {type(exc).__name__}") from None
+    if m.status_code >= 400:
+        raise VoiceError(f"ElevenLabs models: HTTP {m.status_code}")
+    models = {x.get("model_id"): x for x in m.json() if isinstance(x, dict)}
+    found = models.get(model)
+    if found is None:
+        raise VoiceUnavailable(f"המודל {model} לא קיים יותר ב-ElevenLabs (הוצא משימוש?) - אין שדרוג אוטומטי")
+    flags = {k: v for k, v in found.items() if "deprecat" in str(k).lower() and v}
+    if flags or "deprecat" in str(found.get("description", "")).lower() or not found.get("can_do_text_to_speech", True):
+        raise VoiceUnavailable(f"המודל {model} הוצא משימוש - אין שדרוג אוטומטי")
+    return f"{name} · {model}"
 
 
 class ElevenLabsVoice:
@@ -58,6 +116,8 @@ class ElevenLabsVoice:
                     return r.json()
                 detail = self._masked(r.text[:300])
                 if r.status_code != 429 and r.status_code < 500:
+                    if unavailable_reason(r.status_code, detail):
+                        raise VoiceUnavailable(f"ElevenLabs: הקול או המודל לא זמינים (HTTP {r.status_code}): {detail}")
                     raise VoiceError(f"ElevenLabs HTTP {r.status_code}: {detail}")
                 reason = f"HTTP {r.status_code}"
             if attempt == attempts:

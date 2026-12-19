@@ -39,7 +39,7 @@ STORAGE_INITIATE = "https://rest.fal.ai/storage/upload/initiate?storage_type=fal
 AVATAR_DEFAULTS = {
     "enabled": False,
     "mode": "talk",            # פתיחת הריל: talk (נועה מדברת, src/avatar/talk.py) / reactions
-    "image_path": "assets/avatar/noa_canonical.png",   # הדמות הקנונית (כמו בלוגו)
+    "image_path": "",          # תמיד noa_identity.canonical_image() (avatar_settings)
     # Kling AI Avatar v2 Standard. הסכמה (image_url, audio_url, prompt -> video.url, duration)
     # נלקחה מהטיפוסים הרשמיים של @fal-ai/client 1.11.0 (src/types/endpoints.d.ts).
     "model": "fal-ai/kling-video/ai-avatar/v2/standard",
@@ -52,6 +52,7 @@ AVATAR_DEFAULTS = {
     "timeout_seconds": 300,
 }
 SENTENCE_END = re.compile(r"[.?!…]$")
+HOOK_TAIL = 0.08   # אחרי המילה האחרונה של ה-hook: הפה נסגר, והפנים יורדות (סוכם: סוף המילה + 0.08s)
 MAX_CLIP_BYTES = 50 * 1024 * 1024
 
 
@@ -60,13 +61,19 @@ class AvatarError(RuntimeError):
 
 
 def avatar_settings(config: dict, options: dict | None = None) -> dict:
-    """הגדרות avatar מ-settings.yaml; avatar_enabled / avatar_image_path / avatar_mode ב-add-on דורסים."""
+    """הגדרות avatar מ-settings.yaml; avatar_enabled / avatar_mode ב-add-on דורסים.
+    התמונה תמיד הקנונית מקובץ הזהות של נועה: avatar.image_path / avatar_image_path לא דורסים (אזהרה בלוג)."""
+    from src.core import noa_identity
     cfg = {**AVATAR_DEFAULTS, **(config.get("avatar") or {})}
     options = options or {}
     if "avatar_enabled" in options:
         cfg["enabled"] = bool(options["avatar_enabled"])
-    if options.get("avatar_image_path"):
-        cfg["image_path"] = options["avatar_image_path"]
+    canonical = noa_identity.canonical_image()
+    for source, value in (("avatar.image_path", cfg.get("image_path")),
+                          ("avatar_image_path", options.get("avatar_image_path"))):
+        if value and value != canonical:
+            log.warning("%s (%s) לא בשימוש: התמונה של נועה נעולה ב-noa_identity.yaml", source, value)
+    cfg["image_path"] = canonical
     if options.get("avatar_mode"):
         cfg["mode"] = str(options["avatar_mode"])
     return cfg
@@ -75,7 +82,8 @@ def avatar_settings(config: dict, options: dict | None = None) -> dict:
 def opening_line(words: list, max_seconds: float = 3.0) -> tuple[str, float]:
     """משפט הפתיחה מתוך תזמון הקריינות: עד סוף המשפט הראשון, ולא יותר מ-max_seconds.
 
-    מחזיר (טקסט, שניות). משפט ארוך מדי נחתך במילה האחרונה שנגמרת לפני max_seconds.
+    מחזיר (טקסט, שניות): השניות = סוף המילה האחרונה + HOOK_TAIL (האודיו ל-lip-sync נחתך שם).
+    משפט ארוך מדי נחתך במילה האחרונה שנגמרת לפני max_seconds.
     """
     chosen = []
     for word in words:
@@ -86,7 +94,7 @@ def opening_line(words: list, max_seconds: float = 3.0) -> tuple[str, float]:
             break
     if not chosen:
         return "", 0.0
-    return " ".join(w.text for w in chosen), round(min(max_seconds, chosen[-1].end + 0.15), 3)
+    return " ".join(w.text for w in chosen), round(min(max_seconds, chosen[-1].end + HOOK_TAIL), 3)
 
 
 def cache_key(text: str, image: Path, model: str) -> str:
