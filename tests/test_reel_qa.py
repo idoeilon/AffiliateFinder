@@ -234,7 +234,8 @@ def test_validate_rejects_specific_day_in_draft():
 def test_vision_flags_frames_not_filling_screen_and_collages():
     ok = {"readable": True, "text_on_face": False, "cluttered": False, "text_matches_image": True,
           "fills_frame": True, "collage": False, "problems": []}
-    assert reel_qa.vision_verdict(ok) == {"pass": True, "reasons": [], "failed": [], "bad": [], "minor": []}
+    assert reel_qa.vision_verdict(ok) == {"pass": True, "reasons": [], "failed": [], "bad": [], "minor": [],
+                                          "blocking": []}
     strip = reel_qa.vision_verdict({**ok, "fills_frame": False})
     assert not strip["pass"] and strip["reasons"] == ["התמונה לא ממלאת את המסך"]
     assert not reel_qa.vision_verdict({**ok, "collage": True})["pass"]
@@ -270,3 +271,25 @@ def test_vision_severity_only_blocking_blocks():
         {"frame": 2, "issue": "logo", "severity": "blocking"}]}, [0.0, 3.0])
     assert not frame["pass"] and frame["bad"] == [{"time": 3.0, "issue": "logo"}]
     assert "severity" in reel_qa.VISION_SCHEMA["properties"]["problems"]["items"]["required"]
+
+
+def test_blurry_and_collage_need_deterministic_agreement():
+    """"מטושטשת" / "קולאז'" מה-vision נחשבים רק אם מדד החדות / זיהוי הקו מסכים (image_flags)."""
+    ok = {name: good for name, good in reel_qa.CHECKLIST.items()}
+    data = {**ok, "blurry": True, "problems": [{"check": "blurry", "severity": "blocking", "text": "פריים 2: מטושטש"}],
+            "bad_frames": [{"frame": 2, "issue": "blurry", "severity": "blocking"},
+                           {"frame": 1, "issue": "collage", "severity": "blocking"}]}
+    manifest = {"image_spans": [{"start": 0, "end": 2, "image": "image_1"}, {"start": 2, "end": 5, "image": "image_4"}],
+                "image_flags": {"image_1": {"blurry": False, "collage": False},
+                                "image_4": {"blurry": False, "collage": False}}}
+    verdict = reel_qa.vision_verdict(data, [1.0, 3.0])
+    assert not verdict["pass"]
+    confirmed = reel_qa.confirm_images(verdict, manifest)
+    assert confirmed["pass"] and confirmed["bad"] == [] and confirmed["failed"] == [] and confirmed["ignored"]
+    sharp_agrees = {**manifest, "image_flags": {**manifest["image_flags"], "image_4": {"blurry": True, "collage": False}}}
+    real = reel_qa.confirm_images(verdict, sharp_agrees)
+    assert not real["pass"] and real["bad"] == [{"time": 3.0, "issue": "blurry"}]
+    # בעיה שאינה דטרמיניסטית (לוגו) - לא נוגעים
+    logo = reel_qa.vision_verdict({**ok, "logo": True, "problems": [], "bad_frames": [
+        {"frame": 1, "issue": "logo", "severity": "blocking"}]}, [1.0])
+    assert reel_qa.confirm_images(logo, manifest) is logo

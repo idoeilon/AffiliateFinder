@@ -155,8 +155,10 @@ def test_vet_images_flags_but_never_all(tmp_path):
 
     def client_for(rows):
         def create(**kw):
+            answer = ({"has_logo": True, "logo_box": []} if kw.get("system") == reel_qa.LOGO_SYSTEM
+                      else {"images": rows})
             return SimpleNamespace(stop_reason="end_turn",
-                                   content=[SimpleNamespace(type="text", text=json.dumps({"images": rows}))])
+                                   content=[SimpleNamespace(type="text", text=json.dumps(answer))])
         return SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=create)))
 
     rows = [{"image": "image_1", "issue": "ok"}, {"image": "image_2", "issue": "logo"},
@@ -205,13 +207,15 @@ def test_croppable_logo_rules():
     assert not reel_qa.croppable_logo([])
 
 
-def _vet_client(rows, calls):
+def _vet_client(rows, calls, logo_answer=None):
     import json
 
     def create(**kw):
         calls.append(kw)
+        answer = ((logo_answer or {"has_logo": True, "logo_box": []}) if kw.get("system") == reel_qa.LOGO_SYSTEM
+                  else {"images": rows})
         return SimpleNamespace(stop_reason="end_turn",
-                               content=[SimpleNamespace(type="text", text=json.dumps({"images": rows}))])
+                               content=[SimpleNamespace(type="text", text=json.dumps(answer))])
     return SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=create)))
 
 
@@ -284,3 +288,42 @@ def test_ok_severity_never_reaches_gallery():
         {"check": "fills_frame", "severity": "blocking", "text": "פס לבן למעלה"}]})
     qa2 = reel_qa.summary(SimpleNamespace(vision=blocking, reasons=lambda: ["x"], issues=[]), vision_ran=True)
     assert not by_id(approved.check_video(MANIFEST, qa2, TALK, WORDS, FONT))["full_frame"]["ok"]
+
+
+@pytest.mark.parametrize("answer,flagged,logo", [
+    ({"has_logo": True, "logo_box": []}, {"image_1": "logo"}, None),                         # שוב בלי מלבן - פוסלים
+    ({"has_logo": False, "logo_box": []}, {}, None),                                         # אין לוגו
+    ({"has_logo": True, "logo_box": [0.85, 0.9, 0.98, 0.98]}, {}, (0.85, 0.9, 0.98, 0.98)),  # פינה - חותכים
+])
+def test_logo_without_box_is_asked_once_more(tmp_path, answer, flagged, logo):
+    images = _three_images(tmp_path)
+    rows = [{"image": k, "issue": "logo" if k == "image_1" else "ok", "logo_box": [0, 0, 0, 0] if k == "image_1" else [],
+             "scene": "product", "detail_box": [], "product_box": []} for k in images]
+    calls: list = []
+    hints: dict = {}
+    db = tmp_path / "lab.db"
+    assert reel_qa.vet_images(_vet_client(rows, calls, answer), images, "משקל", reel_qa.QA_DEFAULTS, hints, db) == flagged
+    logo_calls = [c for c in calls if c.get("system") == reel_qa.LOGO_SYSTEM]
+    assert len(logo_calls) == 1 and len([c for c in logo_calls[0]["messages"][0]["content"] if c["type"] == "image"]) == 1
+    assert hints["image_1"].get("logo") == logo
+    # ההחלטה נשמרה: בפעם הבאה בלי שום קריאה
+    again: list = []
+    assert reel_qa.vet_images(_vet_client(rows, again), images, "משקל", reel_qa.QA_DEFAULTS, {}, db) == flagged
+    assert again == []
+
+
+def test_vet_blurry_or_collage_needs_deterministic_check(tmp_path):
+    from PIL import Image, ImageDraw, ImageFilter
+    images = _three_images(tmp_path)
+    sharp = Image.new("RGB", (400, 400), (240, 240, 240))
+    ImageDraw.Draw(sharp).rectangle((100, 100, 300, 300), fill=(20, 40, 160))
+    sharp.save(images["image_1"])
+    sharp.filter(ImageFilter.GaussianBlur(6)).save(images["image_2"])
+    rows = [{"image": "image_1", "issue": "blurry", "logo_box": [], "scene": "product", "detail_box": [],
+             "product_box": []},
+            {"image": "image_2", "issue": "blurry", "logo_box": [], "scene": "product", "detail_box": [],
+             "product_box": []},
+            {"image": "image_3", "issue": "collage", "logo_box": [], "scene": "product", "detail_box": [],
+             "product_box": []}]
+    flagged = reel_qa.vet_images(_vet_client(rows, []), images, "משקל", reel_qa.QA_DEFAULTS, {})
+    assert flagged == {"image_2": "blurry"}       # רק המטושטשת באמת; הקולאז' לא אושר

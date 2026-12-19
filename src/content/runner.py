@@ -419,7 +419,8 @@ def visual_qa(draft: Draft, out: Path, manifest: dict, kwargs: dict, cfg: dict, 
         if result.ok and qcfg["vision"]:
             vision_ran = True
             vclient = client or _qa_client()
-            result.vision = reel_qa.vision_check(vclient, result.frames, qcfg, draft.voiceover, result.cuts, product)
+            result.vision = reel_qa.confirm_images(
+                reel_qa.vision_check(vclient, result.frames, qcfg, draft.voiceover, result.cuts, product), manifest)
             for _ in range(int(qcfg.get("image_fixes", 2))):
                 bad = [dict(b, image=reel_qa.image_at(manifest, b["time"])) for b in result.vision.get("bad") or []]
                 drop = sorted({b["image"] for b in bad if b["image"]})
@@ -435,8 +436,8 @@ def visual_qa(draft: Draft, out: Path, manifest: dict, kwargs: dict, cfg: dict, 
                 result = reel_qa.check(out, manifest, qcfg, workdir, ffmpeg)
                 if not result.ok:
                     break
-                result.vision = reel_qa.vision_check(vclient, result.frames, qcfg, draft.voiceover, result.cuts,
-                                                      product)
+                result.vision = reel_qa.confirm_images(
+                    reel_qa.vision_check(vclient, result.frames, qcfg, draft.voiceover, result.cuts, product), manifest)
         draft.visual_qa = reel_qa.summary(result, retried, vision_ran)
         if removed:
             draft.visual_qa["removed_images"] = removed

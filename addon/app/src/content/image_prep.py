@@ -83,7 +83,12 @@ class ImageInfo:
     trimmed: Box | None = None            # הפסים שנחתכו מהשוליים (מלבן החלק שנשאר במקור)
     cutout_box: Box | None = None         # איפה ה-cutout יושב בתמונה (בשביל תקריבים על רקע מעוצב)
     scene: str = "product"                # in_use (המוצר בשימוש) / product (המוצר לבד) - מה-vision
+    sharpness: int = 255                  # עוצמת הקצוות (אחוזון 99) - ראו sharpness()
     focus: Box | None = None              # הפרט המעניין (צג, כפתורים) - לתקריב, מה-vision
+
+    @property
+    def blurry(self) -> bool:
+        return self.sharpness < BLUR_EDGE
 
     @property
     def white_bg(self) -> bool:
@@ -466,6 +471,9 @@ def text_stats(size: tuple[int, int], boxes: list[Box]) -> tuple[bool, float]:
 
 FOCUS_PAD = 1.1       # תקריב על הפרט מה-vision: רוחב החלון = רוחב הפרט × זה
 FOCUS_MIN = 0.30      # ולפחות חלק כזה מרוחב התמונה (לא להגדיל יותר מדי)
+# חדות: אחוזון 99 של עוצמת הקצוות (Laplacian) בגרסה של 512px. צילום חד (גם נירוסטה חלקה) ~120-128;
+# טשטוש של רדיוס 2 ומעלה יורד מתחת ל-40. "מטושטשת" מה-vision פוסלת תמונה רק אם המדד מסכים
+BLUR_EDGE = 45
 LOGO_MARGIN = 0.02    # מרווח מעבר ללוגו כשחותכים את הפס שלו (חלק מהצלע)
 
 
@@ -495,6 +503,37 @@ def _to_pixels(box01, size: tuple[int, int], origin: Box) -> Box | None:
     if box[2] - box[0] < 4 or box[3] - box[1] < 4:
         return None
     return box[0] - ox0, box[1] - oy0, box[2] - ox0, box[3] - oy0
+
+
+def sharpness(img) -> int:
+    """אחוזון 99 של עוצמת הקצוות (0-128). נמוך = מטושטש. לא רגיש לשטחים חלקים (נירוסטה, רקע)."""
+    from PIL import Image, ImageFilter
+    gray = img.convert("L")
+    gray.thumbnail((512, 512), Image.LANCZOS)
+    lap = gray.filter(ImageFilter.Kernel((3, 3), [0, 1, 0, 1, -4, 1, 0, 1, 0], scale=1, offset=128))
+    hist = lap.point(lambda v: abs(v - 128)).histogram()
+    total, acc = sum(hist), 0
+    for value, count in enumerate(hist):
+        acc += count
+        if acc >= total * 0.99:
+            return value
+    return 0
+
+
+def deterministic_issue(path: Path, issue: str) -> bool:
+    """אישור דטרמיניסטי ל-"blurry" / "collage" של ה-vision: מדד החדות / זיהוי קו ההפרדה.
+    סוג אחר - True (אין בדיקה דטרמיניסטית, סומכים על ה-vision)."""
+    from PIL import Image
+    if issue not in ("blurry", "collage"):
+        return True
+    with Image.open(path) as raw:
+        img = raw.convert("RGB")
+    if issue == "blurry":
+        return sharpness(img) < BLUR_EDGE
+    box, collage = frame_layout(img)
+    if not collage and box != (0, 0, *img.size):
+        collage = frame_layout(img.crop(box))[1]    # קו הפרדה שמתגלה רק אחרי חיתוך המסגרת
+    return collage
 
 
 def _mostly_inside(box: Box, outer: Box, share: float = 0.5) -> bool:
@@ -586,6 +625,7 @@ def analyze(key: str, path: Path, workdir: Path, ocr: OcrBoxes | None = None,
         inter = (max(cb[0], product[0]), max(cb[1], product[1]), min(cb[2], product[2]), min(cb[3], product[3]))
         if inter[2] - inter[0] >= 8 and inter[3] - inter[1] >= 8:
             info.bbox = inter
+    info.sharpness = sharpness(img)
     resolution = min(1.0, min(img.size) / 800)
     info.score = round(1.0 - (0.6 if info.big_text else 0.0) - min(0.3, area * 5)
                        + (0.2 if info.plain_bg else 0.0) + 0.3 * resolution, 3)

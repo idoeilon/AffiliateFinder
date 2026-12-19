@@ -337,19 +337,55 @@ def vision_verdict(data: dict, times: list[float] | None = None) -> dict:
     blocking_checks = [name for name in failed
                        if name not in excused or any(p["check"] == name and p["severity"] == "blocking"
                                                      for p in problems)]
-    blocking = [p["text"] for p in problems if p["severity"] == "blocking"]
-    reasons = (blocking or [CHECK_NAMES[name] for name in blocking_checks])[:5] if (blocking or blocking_checks) else []
+    blocking = [{"check": p["check"], "text": p["text"]} for p in problems if p["severity"] == "blocking"]
     bad = []
     for row in data.get("bad_frames") or []:
         n, issue = int(row.get("frame") or 0), str(row.get("issue") or "")
         severity = row.get("severity") if row.get("severity") in SEVERITIES else "blocking"
         if times and 1 <= n <= len(times) and issue in IMAGE_ISSUES and severity == "blocking":
             bad.append({"time": times[n - 1], "issue": issue})
-    # failed = רק סעיפים שבאמת עוצרים; minor = הערות (עם הסעיף שלהן); ok - לא נשמר בכלל
+    minor = [{"check": p["check"], "text": p["text"]} for p in problems if p["severity"] == "minor"][:5]
+    return _verdict(blocking_checks, blocking, bad, minor)
+
+
+def _verdict(failed: list[str], blocking: list[dict], bad: list[dict], minor: list[dict]) -> dict:
+    """failed = רק סעיפים שבאמת עוצרים; blocking = הבעיות שעוצרות ({check, text});
+    minor = הערות (עם הסעיף שלהן); ok - לא נשמר בכלל."""
+    texts = [p["text"] for p in blocking]
+    reasons = (texts or [CHECK_NAMES[name] for name in failed])[:5] if (texts or failed) else []
     return {"pass": not reasons and not bad,
             "reasons": reasons or [f"{ISSUE_NAMES[b['issue']]} ({b['time']:.1f}s)" for b in bad][:5],
-            "failed": blocking_checks, "bad": bad,
-            "minor": [{"check": p["check"], "text": p["text"]} for p in problems if p["severity"] == "minor"][:5]}
+            "failed": failed, "bad": bad, "minor": minor, "blocking": blocking}
+
+
+# "מטושטשת" ו"קולאז'" של ה-vision נחשבים רק כשבדיקה דטרמיניסטית מסכימה (image_prep: מדד חדות,
+# זיהוי קו הפרדה). אחרת - מתעלמים (ה-vision טועה בהם: התזה של מים, תנועת מעבר)
+DETERMINISTIC = ("blurry", "collage")
+
+
+def confirm_images(vision: dict, manifest: dict) -> dict:
+    """תוצאת ה-vision אחרי אישור דטרמיניסטי: bad frame / סעיף / בעיה מסוג DETERMINISTIC נשארים רק
+    אם התמונה (או תמונה כלשהי בריל, לסעיף כללי) מסומנת כך ב-manifest["image_flags"]."""
+    if not vision:
+        return vision
+    flags = manifest.get("image_flags") or {}
+
+    def confirmed(issue: str, image: str = "") -> bool:
+        if image:
+            return bool((flags.get(image) or {}).get(issue))
+        return any((f or {}).get(issue) for f in flags.values())
+
+    bad = [b for b in vision.get("bad") or []
+           if b["issue"] not in DETERMINISTIC or confirmed(b["issue"], image_at(manifest, b["time"]))]
+    failed = [n for n in vision.get("failed") or [] if n not in DETERMINISTIC or confirmed(n)]
+    blocking = [p for p in vision.get("blocking") or [] if p["check"] not in DETERMINISTIC or confirmed(p["check"])]
+    ignored = ([f"{b['issue']} ({b['time']:.1f}s)" for b in vision.get("bad") or [] if b not in bad]
+               + [n for n in vision.get("failed") or [] if n not in failed])
+    if not ignored and len(blocking) == len(vision.get("blocking") or []):
+        return vision
+    if ignored:
+        log.info("vision: מתעלמים מ-%s - הבדיקה הדטרמיניסטית לא מסכימה", ", ".join(ignored))
+    return {**_verdict(failed, blocking, bad, list(vision.get("minor") or [])), "ignored": ignored}
 
 
 def image_at(manifest: dict, t: float) -> str:
@@ -462,7 +498,7 @@ def croppable_logo(box) -> bool:
 
 # ההחלטה על כל תמונה נשמרת לפי ה-hash שלה (טבלה ב-DB): אותה תמונה = אותה החלטה, בכל וריאנט ובכל
 # ריצה (ה-vision לא עקבי - פעם "לוגו", פעם "ok"). שינוי בפרומפט / בכללים = VET_VERSION חדש
-VET_VERSION = "2"
+VET_VERSION = "3"     # 3: לוגו בלי מלבן נשאל שוב (תשובות ישנות נשמרו בלי השאלה החוזרת)
 VET_TABLE = """
 CREATE TABLE IF NOT EXISTS image_vets (
     image_hash TEXT PRIMARY KEY,   -- sha256 של קובץ התמונה + VET_VERSION
@@ -528,11 +564,53 @@ def vet_images(client, images: dict[str, Path], product: str, cfg: dict,
         fresh = _ask_vet(client, todo, product, cfg, _create)
         if fresh is None:
             return {}       # כשל בקריאה: לא חוסם (בדיקת הפריימים אחרי הרינדור עדיין רצה)
+        for key, row in fresh.items():
+            if row.get("issue") == "logo" and not _box01(row.get("logo_box")):
+                _recheck_logo(client, key, images[key], product, cfg, row, _create)
         _vet_store(db_path, {hashes[k]: {f: v for f, v in r.items() if f != "image"} for k, r in fresh.items()})
         by_key.update(fresh)
     elif todo and not by_key:
         return {}
     return _vet_decide(list(by_key.values()), images, hints)
+
+
+LOGO_SYSTEM = (
+    "בודקים אם יש בתמונה לוגו של מותג או של מוכר, סימן מים או שם חנות (גם קטן, בפינה).\n"
+    "has_logo: כן / לא. logo_box: כשיש - המלבן [x0, y0, x1, y1] בשברים 0-1 מרוחב / גובה התמונה\n"
+    "(0,0 = למעלה משמאל), כולל כל הלוגואים. בלי לוגו - רשימה ריקה."
+)
+LOGO_SCHEMA = {
+    "type": "object",
+    "properties": {"has_logo": {"type": "boolean"}, "logo_box": _BOX},
+    "required": ["has_logo", "logo_box"],
+    "additionalProperties": False,
+}
+
+
+def _recheck_logo(client, key: str, path: Path, product: str, cfg: dict, row: dict, _create) -> None:
+    """לוגו בלי מלבן: שואלים שוב פעם אחת, על התמונה הזו בלבד ורק על מלבן הלוגו. אין לוגו - ok;
+    יש מלבן - הוא נכנס לתשובה (חיתוך / פסילה לפי הכללים); שוב בלי מלבן או כשל - נשאר לוגו (פוסלים)."""
+    content = [{"type": "text", "text": f"המוצר: {product}"},
+               {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": _thumb_b64(path)}}]
+    try:
+        response = _create(client, model=cfg["vision_model"], max_tokens=300, system=LOGO_SYSTEM,
+                           messages=[{"role": "user", "content": content}],
+                           output_config={"effort": cfg.get("vision_effort", "low"),
+                                          "format": {"type": "json_schema", "schema": LOGO_SCHEMA}})
+        if response.stop_reason in ("refusal", "max_tokens"):
+            raise ValueError(response.stop_reason)
+        answer = json.loads(next((b.text for b in response.content if b.type == "text"), ""))
+    except Exception as exc:
+        log.warning("בדיקת הלוגו החוזרת ל-%s נכשלה: %s", key, str(exc)[:200])
+        row["logo_recheck"] = "error"
+        return
+    if not answer.get("has_logo"):
+        row.update(issue="ok", logo_box=[], logo_recheck="no_logo")
+    elif _box01(answer.get("logo_box")):
+        row.update(logo_box=list(_box01(answer["logo_box"])), logo_recheck="box")
+    else:
+        row["logo_recheck"] = "no_box"
+    log.info("לוגו בלי מלבן ב-%s - בדיקה חוזרת: %s", key, row["logo_recheck"])
 
 
 def _ask_vet(client, images: dict[str, Path], product: str, cfg: dict, _create) -> dict[str, dict] | None:
@@ -557,6 +635,15 @@ def _ask_vet(client, images: dict[str, Path], product: str, cfg: dict, _create) 
     return {str(r["image"]): r for r in rows if r.get("image") in images}
 
 
+def _deterministic(path: Path, issue: str) -> bool:
+    from src.content.image_prep import deterministic_issue
+    try:
+        return deterministic_issue(path, issue)
+    except Exception as exc:   # בדיקה שנכשלה - סומכים על ה-vision (fail closed)
+        log.warning("בדיקה דטרמיניסטית (%s) נכשלה: %s", issue, type(exc).__name__)
+        return True
+
+
 def _vet_decide(rows: list[dict], images: dict[str, Path], hints: dict | None) -> dict[str, str]:
     """ההחלטה לכל תמונה מתשובת ה-vision (או מה-cache). לוגו בלי מלבן = פוסלים (fail closed);
     מלבן לוגו גם כשה-issue לא "logo" = לוגו (המודל סתר את עצמו)."""
@@ -568,6 +655,9 @@ def _vet_decide(rows: list[dict], images: dict[str, Path], hints: dict | None) -
         issue = r.get("issue")
         if issue == "ok" and _box01(r.get("logo_box")):
             issue = "logo"
+        if issue in DETERMINISTIC and not _deterministic(images[key], issue):
+            log.info("%s: ה-vision אמר %s, הבדיקה הדטרמיניסטית לא מסכימה - לא פוסלים", key, issue)
+            issue = "ok"
         hint = {"scene": r.get("scene") if r.get("scene") in ("in_use", "product") else "product"}
         if _box01(r.get("detail_box")):
             hint["detail"] = _box01(r.get("detail_box"))
