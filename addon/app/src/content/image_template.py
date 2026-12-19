@@ -150,7 +150,8 @@ class _Picker:
         self.full = [i for i in infos if i.full_frame_ok] or infos
         self.cut = [i for i in self.full if i.cutout]
         # תקריבים לסירוגין בין התמונות (לא כל התקריבים של אותה תמונה ברצף)
-        per_image = [[(i.key, b) for b in detail_boxes(i)] for i in infos]
+        self.boxes = {i.key: detail_boxes(i) for i in infos}
+        per_image = [[(i.key, b) for b in self.boxes[i.key]] for i in infos]
         self.details = [row[k] for k in range(max(map(len, per_image), default=0))
                         for row in per_image if k < len(row)]
         self.n_hero = self.n_cut = self.n_detail = self.n_wide = 0
@@ -245,6 +246,47 @@ def plan_body(start: float, end: float, gaps: list[float], kinds: list[str] | No
     return shots
 
 
+MAX_REPEAT = 2    # אותה תמונה לכל היותר פעמיים ברצף
+
+
+def _look(shot: Shot) -> tuple:
+    """מה רואים ב-shot: התמונה + המסגור (תקריב לפי החלון; אחרת הסוג)."""
+    return shot.image, shot.box if shot.box else shot.kind
+
+
+def diversify(shots: list[Shot], picker: _Picker) -> None:
+    """גיוון: אותה תמונה לא יותר מ-MAX_REPEAT פעמים ברצף, ושני shots רצופים לא נראים אותו דבר.
+    כשאין תמונה אחרת (מעט תמונות): מסגור אחר של אותה תמונה - תקריב לפרט (הצג, הכפתורים) או חלון
+    תקריב אחר. shots מוסתרים (פתיחה) וכרטיס המחיר לא נספרים."""
+    body = [s for s in shots if s.kind not in ("hidden", "card")]
+    for i, shot in enumerate(body):
+        recent = body[max(0, i - MAX_REPEAT):i]
+        if len(recent) == MAX_REPEAT and all(r.image == shot.image for r in recent):
+            used = [b.image for b in body[:i]]
+            pool = picker.infos if shot.kind == "detail" else picker.full
+            others = [x for x in pool if x.key != shot.image and picker.boxes.get(x.key)]
+            # אין תמונה אחרת שמותר להציג במלואה: תקריב מתמונה אחרת (מותר מכל תמונה)
+            close = [x for x in picker.infos if x.key != shot.image and picker.boxes.get(x.key)]
+            if others or close:
+                alt = min(others or close, key=lambda x: used.count(x.key))   # הכי פחות בשימוש
+                shot.image = alt.key
+                if shot.box or not others:
+                    shot.box = picker.boxes[alt.key][0]
+                    if shot.kind != "problem":
+                        shot.kind = "detail"
+                if shot.kind == "parallax" and not alt.cutout:
+                    shot.kind = "hero"
+        prev = body[i - 1] if i else None
+        if prev and _look(prev) == _look(shot):
+            # אותו מראה כמו ה-shot הקודם: חלון תקריב אחר של אותה תמונה (קודם הפרט מה-vision)
+            boxes = [b for b in picker.boxes.get(shot.image, []) if b != prev.box]
+            if boxes and shot.kind in ("hero", "parallax", "solution", "detail", "problem"):
+                taken = [b.box for b in body[:i] if b.image == shot.image]
+                shot.box = min(boxes, key=lambda b: taken.count(b))
+                if shot.kind != "problem":
+                    shot.kind = "detail"
+
+
 def plan_shots(variant: str, infos: list[ImageInfo], total: float, bounds: list[float],
                words: list | None = None, voice_offset: float = 0.0, hidden: float = 0.0,
                with_card: bool = True) -> list[Shot]:
@@ -265,6 +307,7 @@ def plan_shots(variant: str, infos: list[ImageInfo], total: float, bounds: list[
     card = max(card, body_start + SHOT_MIN) if with_card else card
     if card - body_start >= SHOT_MIN:
         body = plan_body(body_start, card, gaps, None, picker, bounds, variant)
+        diversify(body, picker)
         if not hidden and TRANSITIONS != "cut":
             body[0].enter = "punch"    # פתיחה ב-zoom-punch: עוצר את הגלילה
         shots += body
@@ -282,6 +325,7 @@ def shots_between(start: float, end: float, infos: list[ImageInfo], words: list 
     picker = _Picker(infos)
     shots = plan_body(start, end, word_gaps(words or [], voice_offset), ["detail", "hero"], picker,
                       [0.0], direction=direction)
+    diversify(shots, picker)
     if TRANSITIONS != "cut":
         shots[0].enter = "punch"
     _transitions(shots)
@@ -464,14 +508,16 @@ def hero_plate(info: ImageInfo, out: Path, problem: bool = False) -> tuple[Path,
     return out, (min(1.0, max(0.0, focus[0])), min(1.0, max(0.0, focus[1]))), pw > W + 2
 
 
-def detail_plate(info: ImageInfo, box: Box, out: Path) -> Path:
-    """תקריב (crop ביחס המסך). רקע לבן: הרקע הלבן שנכנס לתקריב מוחלף ברקע המעוצב."""
+def detail_plate(info: ImageInfo, box: Box, out: Path, problem: bool = False) -> Path:
+    """תקריב (crop ביחס המסך). רקע לבן: הרקע הלבן שנכנס לתקריב מוחלף ברקע המעוצב.
+    problem = בגוון של שלב ה"בעיה" (מסגור אחר כשיש מעט תמונות)."""
     from PIL import Image
     from src.content.video import H, W
     with Image.open(info.path) as raw:
         img = raw.convert("RGB")
     if not (info.white_bg and info.cutout_box):
-        img.crop(box).resize((W, H), Image.LANCZOS).save(out, "JPEG", quality=92)
+        plate = img.crop(box).resize((W, H), Image.LANCZOS)
+        (_problem_tone(plate) if problem else plate).save(out, "JPEG", quality=92)
         return out
     with Image.open(info.cutout) as raw:
         cut = raw.convert("RGBA")
@@ -481,7 +527,8 @@ def detail_plate(info: ImageInfo, box: Box, out: Path) -> Path:
     rgba.putalpha(alpha)
     plate = studio_background((W, H), product_palette(cut)).convert("RGBA")
     plate.alpha_composite(rgba.crop(box).resize((W, H), Image.LANCZOS))
-    plate.convert("RGB").save(out, "JPEG", quality=92)
+    plate = plate.convert("RGB")
+    (_problem_tone(plate) if problem else plate).save(out, "JPEG", quality=92)
     return out
 
 
@@ -630,10 +677,11 @@ def render_shot(shot: Shot, info: ImageInfo, overlay: Path, out: Path, ffmpeg: s
             cache[key] = parallax_layers(info, folder)
         bg, fg, pos = cache[key]
         inputs = [*still, str(bg), *still, str(fg)]
-    elif shot.kind == "detail" and shot.box:
-        key = ("detail", info.key, shot.box)
+    elif shot.kind in ("detail", "problem") and shot.box:
+        problem = shot.kind == "problem"
+        key = ("detail", info.key, shot.box, problem)
         if key not in cache:
-            cache[key] = detail_plate(info, shot.box, folder / f"{info.key}.detail{len(cache)}.jpg")
+            cache[key] = detail_plate(info, shot.box, folder / f"{info.key}.detail{len(cache)}.jpg", problem)
         inputs = [*still, str(cache[key])]
     else:
         problem = shot.kind == "problem"

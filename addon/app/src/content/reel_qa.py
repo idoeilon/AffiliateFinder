@@ -357,21 +357,33 @@ def qa_line(visual_qa: dict | None) -> str:
 # ---------- בדיקת תמונות המקור (לפני הרינדור) ----------
 
 VET_SYSTEM = (
-    "אתה בודק את תמונות המקור של מוצר לפני שהן נכנסות לריל. לכל תמונה (לפי השם שלה) תחזיר issue:\n"
+    "אתה בודק את תמונות המקור של מוצר לפני שהן נכנסות לריל. לכל תמונה (לפי השם שלה) תחזיר:\n"
+    "issue:\n"
     "- logo: יש עליה לוגו של מותג או של מוכר, סימן מים או שם חנות (גם קטן, בפינה)\n"
     "- not_product: המוצר העיקרי בתמונה הוא לא המוצר שבשם (מוצר אחר, אביזר אחר, מוצר של מותג אחר)\n"
     "- blurry: המוצר מטושטש או באיכות נמוכה מאוד\n"
     "- collage: התמונה מורכבת מכמה צילומים (לפני / אחרי, רשת, זה מעל זה)\n"
     "- ok: אף אחד מאלה. טקסט שיווקי על התמונה - לא הבעיה שלך כאן (מטופל בנפרד).\n"
-    "סמן רק בעיה ברורה שצופה היה שם לב אליה."
+    "סמן רק בעיה ברורה שצופה היה שם לב אליה.\n"
+    "logo_box: כשיש לוגו - המלבן שלו [x0, y0, x1, y1] בשברים 0-1 מרוחב / גובה התמונה (0,0 = למעלה\n"
+    "משמאל), כולל כל הלוגואים בתמונה. בלי לוגו - רשימה ריקה.\n"
+    "scene: in_use = המוצר בשימוש בסצנה אמיתית (אוכל עליו, ידיים, מטבח, שולחן ערוך);\n"
+    "product = המוצר לבד (רקע סטודיו / לבן / אחיד).\n"
+    "detail_box: הפרט המעניין ביותר של המוצר בתמונה (צג, כפתורים, מרקם, מנגנון) - מלבן הדוק\n"
+    "[x0, y0, x1, y1] בשברים 0-1. אין פרט כזה - רשימה ריקה.\n"
+    "product_box: המלבן של המוצר עצמו בתמונה (רק המוצר שבשם, בלי אוכל / כלים / רקע סביבו)\n"
+    "[x0, y0, x1, y1] בשברים 0-1."
 )
+_BOX = {"type": "array", "items": {"type": "number"}}
 VET_ISSUES = ("ok", *IMAGE_ISSUES)
 VET_SCHEMA = {
     "type": "object",
     "properties": {"images": {"type": "array", "items": {
         "type": "object",
-        "properties": {"image": {"type": "string"}, "issue": {"type": "string", "enum": list(VET_ISSUES)}},
-        "required": ["image", "issue"], "additionalProperties": False}}},
+        "properties": {"image": {"type": "string"}, "issue": {"type": "string", "enum": list(VET_ISSUES)},
+                       "logo_box": _BOX, "scene": {"type": "string", "enum": ["in_use", "product"]},
+                       "detail_box": _BOX, "product_box": _BOX},
+        "required": ["image", "issue", "logo_box", "scene", "detail_box", "product_box"], "additionalProperties": False}}},
     "required": ["images"],
     "additionalProperties": False,
 }
@@ -389,10 +401,39 @@ def _thumb_b64(path: Path, side: int = 768) -> str:
     return base64.b64encode(buf.getvalue()).decode()
 
 
-def vet_images(client, images: dict[str, Path], product: str, cfg: dict) -> dict[str, str]:
+# לוגו קטן בשוליים (בדרך כלל שם המוכר בפינה): לא פוסלים את התמונה - חותכים את הפס שלו
+# (image_prep.crop_logo). פוסלים רק לוגו גדול או לוגו שלא צמוד לשוליים (במרכז / על המוצר)
+LOGO_MAX_AREA = 0.06    # חלק משטח התמונה
+LOGO_EDGE = 0.22        # כל הלוגו בתוך פס כזה (חלק מהצלע) לאורך אחד השוליים
+
+
+def _box01(value) -> tuple[float, float, float, float] | None:
+    """מלבן תקין בשברים 0-1 (או None)."""
+    try:
+        x0, y0, x1, y1 = (min(1.0, max(0.0, float(v))) for v in value)
+    except (TypeError, ValueError):
+        return None
+    return (x0, y0, x1, y1) if x1 > x0 and y1 > y0 else None
+
+
+def croppable_logo(box) -> bool:
+    """לוגו קטן שצמוד לאחד השוליים - אפשר לחתוך את הפס שלו במקום לפסול את התמונה."""
+    box = _box01(box)
+    if not box:
+        return False
+    x0, y0, x1, y1 = box
+    small = (x1 - x0) * (y1 - y0) <= LOGO_MAX_AREA
+    return small and (y1 <= LOGO_EDGE or y0 >= 1 - LOGO_EDGE or x1 <= LOGO_EDGE or x0 >= 1 - LOGO_EDGE)
+
+
+def vet_images(client, images: dict[str, Path], product: str, cfg: dict,
+               hints: dict | None = None) -> dict[str, str]:
     """{image_N: issue} לתמונות מקור שלא נכנסות לריל (לוגו, לא המוצר, מטושטשת, קולאז').
     קריאה אחת לכל המוצר; כשל = {} (לא חוסם - בדיקת הפריימים אחרי הרינדור עדיין רצה).
-    לא פוסלים את כל התמונות: אם כולן מסומנות - {} (והבדיקה אחרי הרינדור תכשיל עם הסיבה)."""
+    לא פוסלים את כל התמונות: אם כולן מסומנות - {} (והבדיקה אחרי הרינדור תכשיל עם הסיבה).
+    לוגו קטן בשוליים לא נפסל: hints[image_N]["logo"] = המלבן לחיתוך.
+    hints (מילון שמתמלא) = לכל תמונה: scene (in_use / product), logo (לחיתוך), detail (פרט לתקריב),
+    product (מלבן המוצר - למרכז החיתוך בצילום עמוס)."""
     from src.content.writer import _create
     if not client or not images:
         return {}
@@ -413,8 +454,23 @@ def vet_images(client, images: dict[str, Path], product: str, cfg: dict) -> dict
     except Exception as exc:
         log.warning("בדיקת תמונות המקור נכשלה: %s", str(exc)[:200])
         return {}
-    flagged = {str(r["image"]): str(r["issue"]) for r in rows
-               if r.get("image") in images and r.get("issue") in IMAGE_ISSUES}
+    flagged: dict[str, str] = {}
+    for r in rows:
+        key = r.get("image")
+        if key not in images:
+            continue
+        issue = r.get("issue")
+        hint = {"scene": r.get("scene") if r.get("scene") in ("in_use", "product") else "product"}
+        if _box01(r.get("detail_box")):
+            hint["detail"] = _box01(r.get("detail_box"))
+        if _box01(r.get("product_box")):
+            hint["product"] = _box01(r.get("product_box"))
+        if issue == "logo" and croppable_logo(r.get("logo_box")):
+            hint["logo"] = _box01(r.get("logo_box"))    # לוגו קטן בשוליים: חותכים, לא פוסלים
+        elif issue in IMAGE_ISSUES:
+            flagged[str(key)] = str(issue)
+        if hints is not None:
+            hints[str(key)] = hint
     if len(flagged) >= len(images):
         log.warning("כל תמונות המוצר סומנו (%s) - לא מוציאים", flagged)
         return {}

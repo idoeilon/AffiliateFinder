@@ -165,3 +165,41 @@ def test_vet_images_flags_but_never_all(tmp_path):
     every = [{"image": k, "issue": "logo"} for k in images]
     assert reel_qa.vet_images(client_for(every), images, "משקל", reel_qa.QA_DEFAULTS) == {}
     assert reel_qa.vet_images(None, images, "משקל", reel_qa.QA_DEFAULTS) == {}
+
+
+def test_small_corner_logo_is_cropped_not_rejected(tmp_path):
+    """לוגו קטן בפינה = חותכים את הפס שלו; לוגו גדול או במרכז = פוסלים."""
+    import json
+
+    from PIL import Image
+    images = {}
+    for k in ("image_1", "image_2", "image_3", "image_4"):
+        images[k] = tmp_path / f"{k}.jpg"
+        Image.new("RGB", (64, 64), (200, 200, 200)).save(images[k])
+    rows = [
+        {"image": "image_1", "issue": "logo", "logo_box": [0.02, 0.02, 0.2, 0.08], "scene": "in_use",
+         "detail_box": [0.4, 0.7, 0.7, 0.85]},
+        {"image": "image_2", "issue": "logo", "logo_box": [0.1, 0.1, 0.7, 0.5], "scene": "product", "detail_box": []},
+        {"image": "image_3", "issue": "logo", "logo_box": [0.4, 0.45, 0.6, 0.55], "scene": "product",
+         "detail_box": []},
+        {"image": "image_4", "issue": "ok", "logo_box": [], "scene": "product", "detail_box": []},
+    ]
+
+    def create(**kw):
+        return SimpleNamespace(stop_reason="end_turn",
+                               content=[SimpleNamespace(type="text", text=json.dumps({"images": rows}))])
+    client = SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=create)))
+    hints: dict = {}
+    flagged = reel_qa.vet_images(client, images, "משקל", reel_qa.QA_DEFAULTS, hints)
+    assert flagged == {"image_2": "logo", "image_3": "logo"}        # גדול / במרכז
+    assert hints["image_1"]["logo"] == (0.02, 0.02, 0.2, 0.08) and hints["image_1"]["scene"] == "in_use"
+    assert hints["image_1"]["detail"] == (0.4, 0.7, 0.7, 0.85)
+    assert "logo" not in hints["image_4"]
+
+
+def test_croppable_logo_rules():
+    assert reel_qa.croppable_logo([0.8, 0.9, 0.98, 0.98])          # פינה ימנית למטה
+    assert reel_qa.croppable_logo([0.4, 0.0, 0.6, 0.06])           # פס עליון, באמצע הרוחב
+    assert not reel_qa.croppable_logo([0.3, 0.3, 0.5, 0.4])        # במרכז
+    assert not reel_qa.croppable_logo([0.0, 0.0, 0.5, 0.2])        # גדול (10%)
+    assert not reel_qa.croppable_logo([])

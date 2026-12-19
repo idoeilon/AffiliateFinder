@@ -245,6 +245,7 @@ class Context:
     talk_on: bool = True
     talk_error: str = ""
     excluded: dict = field(default_factory=dict)   # מוצר -> {image_N: סיבה}: לא נכנסות לאף וריאנט
+    hints: dict = field(default_factory=dict)      # מוצר -> {image_N: לוגו לחיתוך / scene / פרט}
     talk_lines: list = field(default_factory=list)
 
 
@@ -509,9 +510,12 @@ def render_variant(draft: Draft, variant: str, pdir: Path, ctx: Context, track=N
     if ctx.vision:
         if d.product.id not in ctx.excluded:
             ctx.budget.need(float(ctx.lab["estimates"]["vision_per_video"]), f"בדיקת התמונות של {d.product.id}")
-            ctx.excluded[d.product.id] = vet_product_images(d, cfg, ctx.client)
+            ctx.excluded[d.product.id] = vet_product_images(d, cfg, ctx.client,
+                                                            ctx.hints.setdefault(d.product.id, {}))
         if ctx.excluded[d.product.id]:
             kwargs["exclude_images"] = sorted(ctx.excluded[d.product.id])
+        if ctx.hints.get(d.product.id):
+            kwargs["image_hints"] = ctx.hints[d.product.id]
     out = pdir / f"{variant}.mp4"
     manifest: dict = {}
     timings: dict = {}

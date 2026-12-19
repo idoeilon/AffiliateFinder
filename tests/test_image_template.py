@@ -430,3 +430,31 @@ def test_render_refuses_when_every_image_was_excluded(tmp_path):
     with pytest.raises(VideoError, match="אין תמונות נקיות"):
         render_reel(draft_with(images), tmp_path / "r.mp4", FONT, session=LocalSession(), preset="ultrafast",
                     image_variant="img_details", exclude_images=["image_1", "image_2"])
+
+
+def _runs(shots, attr="image") -> int:
+    """הרצף הארוך ביותר של אותו ערך (בלי פתיחה מוסתרת וכרטיס מחיר)."""
+    body = [getattr(s, attr) if attr != "look" else it._look(s) for s in shots if s.kind not in ("hidden", "card")]
+    best = run = 1
+    for a, b in zip(body, body[1:]):
+        run = run + 1 if a == b else 1
+        best = max(best, run)
+    return best
+
+
+@pytest.mark.parametrize("variant", list(it.VARIANTS))
+@pytest.mark.parametrize("infos", [
+    [info("image_1", cutout=True), info("image_2"), info("image_3")],
+    [info("image_1", cutout=True), info("image_2", cutout=True)],
+    # תמונה אחת במלואה, השאר רק לתקריבים (טקסט גדול)
+    [info("image_1", cutout=True), info("image_2", full=False), info("image_3", full=False)],
+])
+def test_same_image_at_most_twice_in_a_row(variant, infos):
+    shots = it.plan_shots(variant, infos, 20.0, [0.0, 5.0, 12.0], speech(20))
+    assert _runs(shots) <= it.MAX_REPEAT
+
+
+@pytest.mark.parametrize("variant", list(it.VARIANTS))
+def test_single_image_changes_framing_every_shot(variant):
+    shots = it.plan_shots(variant, [info("image_1", cutout=True)], 20.0, [0.0, 5.0, 12.0], speech(20))
+    assert _runs(shots, "look") == 1      # תמונה אחת: כל shot במסגור אחר מהקודם (תקריב / חלון אחר)

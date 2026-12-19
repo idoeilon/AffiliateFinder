@@ -82,6 +82,8 @@ class ImageInfo:
     collage: bool = False                 # כמה צילומים בתמונה אחת - לא שמישה
     trimmed: Box | None = None            # הפסים שנחתכו מהשוליים (מלבן החלק שנשאר במקור)
     cutout_box: Box | None = None         # איפה ה-cutout יושב בתמונה (בשביל תקריבים על רקע מעוצב)
+    scene: str = "product"                # in_use (המוצר בשימוש) / product (המוצר לבד) - מה-vision
+    focus: Box | None = None              # הפרט המעניין (צג, כפתורים) - לתקריב, מה-vision
 
     @property
     def white_bg(self) -> bool:
@@ -462,11 +464,64 @@ def text_stats(size: tuple[int, int], boxes: list[Box]) -> tuple[bool, float]:
 
 # ---------- ניתוח ודירוג ----------
 
-def analyze(key: str, path: Path, workdir: Path, ocr: OcrBoxes | None = None) -> ImageInfo:
-    """ניתוח תמונה אחת: מוצר, רקע, טקסט, אזור נקי וציון."""
+LOGO_MARGIN = 0.02    # מרווח מעבר ללוגו כשחותכים את הפס שלו (חלק מהצלע)
+
+
+def logo_strip(size: tuple[int, int], logo: tuple[float, float, float, float]) -> Box:
+    """מה שנשאר מהתמונה אחרי חיתוך הפס של לוגו קטן בשוליים (logo בשברים 0-1): הפס הצר
+    ביותר מבין ארבעת הצדדים שהלוגו נכנס בו כולו."""
+    w, h = size
+    x0, y0, x1, y1 = logo
+    m = LOGO_MARGIN
+    options = [  # (כמה נחתך, מה נשאר)
+        (y1 + m, (0, round(min(1.0, y1 + m) * h), w, h)),            # פס עליון
+        (1 - y0 + m, (0, 0, w, round(max(0.0, y0 - m) * h))),        # פס תחתון
+        (x1 + m, (round(min(1.0, x1 + m) * w), 0, w, h)),            # פס שמאלי
+        (1 - x0 + m, (0, 0, round(max(0.0, x0 - m) * w), h)),        # פס ימני
+    ]
+    return min(options, key=lambda o: o[0])[1]
+
+
+def _to_pixels(box01, size: tuple[int, int], origin: Box) -> Box | None:
+    """מלבן בשברים 0-1 מהתמונה המקורית -> פיקסלים בתמונה אחרי חיתוך (origin = מה שנשאר)."""
+    if not box01:
+        return None
+    w, h = size
+    ox0, oy0, ox1, oy1 = origin
+    x0, y0, x1, y1 = box01
+    box = (max(ox0, round(x0 * w)), max(oy0, round(y0 * h)), min(ox1, round(x1 * w)), min(oy1, round(y1 * h)))
+    if box[2] - box[0] < 4 or box[3] - box[1] < 4:
+        return None
+    return box[0] - ox0, box[1] - oy0, box[2] - ox0, box[3] - oy0
+
+
+def _hint_box(box01, size: tuple[int, int], origin: Box, trimmed: Box | None) -> Box | None:
+    """מלבן מה-vision (0-1 בתמונה המקורית) -> פיקסלים בתמונה אחרי חיתוך הלוגו והפסים."""
+    box = _to_pixels(box01, size, origin)
+    if box and trimmed:
+        tx0, ty0, tx1, ty1 = trimmed
+        box = (max(0, box[0] - tx0), max(0, box[1] - ty0), min(tx1 - tx0, box[2] - tx0), min(ty1 - ty0, box[3] - ty0))
+        box = box if box[2] - box[0] >= 4 and box[3] - box[1] >= 4 else None
+    return box
+
+
+def analyze(key: str, path: Path, workdir: Path, ocr: OcrBoxes | None = None,
+            hint: dict | None = None) -> ImageInfo:
+    """ניתוח תמונה אחת: מוצר, רקע, טקסט, אזור נקי וציון.
+    hint (מבדיקת ה-vision של תמונות המקור): logo = לוגו קטן בשוליים - הפס שלו נחתך לפני הכל;
+    scene = in_use / product; detail = הפרט המעניין לתקריב; product = מלבן המוצר (בצילום עמוס)."""
     from PIL import Image
+    hint = hint or {}
     with Image.open(path) as raw:
         img = raw.convert("RGB")
+    full_size = img.size
+    origin: Box = (0, 0, *img.size)
+    if hint.get("logo"):
+        origin = logo_strip(img.size, hint["logo"])
+        img = img.crop(origin)
+        path = workdir / f"{key}.nologo.jpg"
+        img.save(path, "JPEG", quality=94)
+        log.info("%s: לוגו קטן בשוליים - נחתך פס (נשאר %s)", key, origin)
     box, collage = frame_layout(img)
     found = product_mask(img)
     trimmed = box != (0, 0, *img.size) and not found
@@ -506,14 +561,31 @@ def analyze(key: str, path: Path, workdir: Path, ocr: OcrBoxes | None = None) ->
                  min(cb[2], info.bbox[2]), min(cb[3], info.bbox[3]))
         info.bbox = inter if inter[0] < inter[2] and inter[1] < inter[3] else cb
         info.cutout = info.cutout_box = None    # cutout של תמונה עם טקסט היה מביא את הטקסט איתו
+    info.scene = "in_use" if hint.get("scene") == "in_use" else "product"
+    if info.scene == "in_use" and info.cutout and not info.white_bg:
+        # המוצר בשימוש: הסצנה (שולחן, אוכל) היא העניין - מציגים את הצילום, לא cutout
+        info.cutout = info.cutout_box = None
+    focus = _hint_box(hint.get("detail"), full_size, origin, info.trimmed)
+    if focus and not any(intersects(focus, b) for b in info.text_boxes):
+        info.focus = focus
+    product = _hint_box(hint.get("product"), full_size, origin, info.trimmed)
+    if product and not info.plain_bg:
+        # צילום עמוס: מלבן המוצר מה-vision (לפי הקצוות הוא נופל על האוכל / הברז שסביב)
+        cb = info.clean_box or (0, 0, *info.size)
+        inter = (max(cb[0], product[0]), max(cb[1], product[1]), min(cb[2], product[2]), min(cb[3], product[3]))
+        if inter[2] - inter[0] >= 8 and inter[3] - inter[1] >= 8:
+            info.bbox = inter
     resolution = min(1.0, min(img.size) / 800)
     info.score = round(1.0 - (0.6 if info.big_text else 0.0) - min(0.3, area * 5)
                        + (0.2 if info.plain_bg else 0.0) + 0.3 * resolution, 3)
     return info
 
 
-def prepare_images(media: dict[str, Path], workdir: Path, ocr: OcrBoxes | None = None) -> list[ImageInfo]:
-    """כל התמונות השמישות, מהנקייה לפחות נקייה. אם אף תמונה לא שמישה - הטובה מבין הפסולות
+def prepare_images(media: dict[str, Path], workdir: Path, ocr: OcrBoxes | None = None,
+                   hints: dict | None = None) -> list[ImageInfo]:
+    """כל התמונות השמישות: קודם המוצר בשימוש (in_use), ובכל קבוצה מהנקייה לפחות נקייה.
+    hints = מבדיקת ה-vision (reel_qa.vet_images): לוגו לחיתוך, scene ופרט לתקריב.
+    אם אף תמונה לא שמישה - הטובה מבין הפסולות
     (עדיף crop מתמונה עם טקסט מאשר ריל בלי מוצר), עם האזור הנקי הגדול ביותר שנמצא.
     קולאז' לא נכנס בשום מצב."""
     workdir.mkdir(parents=True, exist_ok=True)
@@ -522,10 +594,10 @@ def prepare_images(media: dict[str, Path], workdir: Path, ocr: OcrBoxes | None =
         if not key.startswith("image_"):
             continue
         try:
-            infos.append(analyze(key, path, workdir, ocr))
+            infos.append(analyze(key, path, workdir, ocr, (hints or {}).get(key)))
         except Exception as exc:
             log.warning("ניתוח התמונה %s נכשל: %s", key, exc)
-    usable = sorted((i for i in infos if i.usable), key=lambda i: -i.score)
+    usable = sorted((i for i in infos if i.usable), key=lambda i: (i.scene != "in_use", -i.score))
     collages = [i.key for i in infos if i.collage]
     if collages:
         log.info("קולאז'ים - לא בשימוש: %s", ", ".join(collages))
@@ -560,6 +632,20 @@ def detail_boxes(info: ImageInfo, count: int = 3, aspect: float = 9 / 16) -> lis
                (bx0 + (bx1 - bx0) * 0.7, by0 + (by1 - by0) * 0.3),
                (bx0 + (bx1 - bx0) * 0.3, by0 + (by1 - by0) * 0.7)]
     boxes: list[Box] = []
+    if info.focus:
+        # תקריב על הפרט (צג, כפתורים): החלון הקטן שמכיל אותו עם מרווח, לפחות 35% מרוחב האזור
+        fx0, fy0, fx1, fy1 = info.focus
+        fw = min(aw, max(aw * 0.35, (fx1 - fx0) * 1.5, (fy1 - fy0) * 1.5 * aspect))
+        fh = fw / aspect
+        if fh > ah:
+            fh, fw = ah, ah * aspect
+        x0 = min(max(ax0, (fx0 + fx1) / 2 - fw / 2), ax1 - fw)
+        y0 = min(max(ay0, (fy0 + fy1) / 2 - fh / 2), ay1 - fh)
+        box = (round(x0), round(y0), round(x0 + fw), round(y0 + fh))
+        if not any(intersects(box, b) for b in blocked):
+            boxes.append(box)
+    if info.scene == "in_use" and boxes:
+        return boxes      # בצילום בשימוש תקריב כללי נופל על האוכל / הרקע - רק הפרט של המוצר
     for cx, cy in centers:
         x0 = min(max(ax0, cx - cw / 2), ax1 - cw)
         y0 = min(max(ay0, cy - ch / 2), ay1 - ch)

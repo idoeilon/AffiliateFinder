@@ -365,9 +365,12 @@ def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=
                       music=track, music_offset=offset, voice=voice,
                       voice_seconds=draft.voice_seconds, words=words,
                       captions=bool(cfg.get("word_captions", True)), **video, **intro)
-        flagged = vet_product_images(draft, cfg, client)   # לוגו / לא המוצר / מטושטשת / קולאז' - לא נכנסות
+        hints: dict = {}
+        flagged = vet_product_images(draft, cfg, client, hints)   # לוגו / לא המוצר / מטושטשת / קולאז' - לא נכנסות
         if flagged:
             kwargs["exclude_images"] = sorted(flagged)
+        if hints:
+            kwargs["image_hints"] = hints
         manifest: dict = {}
         draft.video_path = str(render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"],
                                            timings=timings, manifest=manifest, **kwargs))
@@ -447,9 +450,10 @@ def visual_qa(draft: Draft, out: Path, manifest: dict, kwargs: dict, cfg: dict, 
     log.info("בדיקה ויזואלית %s: %s", draft.product.id, reel_qa.qa_line(draft.visual_qa))
 
 
-def vet_product_images(draft: Draft, cfg: dict, client=None) -> dict[str, str]:
+def vet_product_images(draft: Draft, cfg: dict, client=None, hints: dict | None = None) -> dict[str, str]:
     """תמונות המקור של המוצר שלא נכנסות לריל ({image_N: issue}), לפני הרינדור: Claude vision על
-    כל התמונות בקריאה אחת (reel_qa.vet_images). כבוי (visual_qa.vision / vet_images) או כשל = {}."""
+    כל התמונות בקריאה אחת (reel_qa.vet_images). כבוי (visual_qa.vision / vet_images) או כשל = {}.
+    hints (מתמלא) = לוגו קטן לחיתוך, scene ופרט לתקריב - ל-render_reel(image_hints=...)."""
     import tempfile
 
     from src.content import reel_qa
@@ -462,7 +466,7 @@ def vet_product_images(draft: Draft, cfg: dict, client=None) -> dict[str, str]:
             media = collect_media(draft, Path(tmp), use_video=False)
             images = {k: v for k, v in media.items() if k.startswith("image_") and v.name != "background.jpg"}
             flagged = reel_qa.vet_images(client or _qa_client(), images, draft.short_name or draft.product.title,
-                                         qcfg)
+                                         qcfg, hints)
     except Exception as exc:   # בדיקה שנכשלה לא עוצרת את הרינדור
         log.warning("בדיקת תמונות המקור לא רצה ל-%s: %s", draft.product.id, str(exc)[:200])
         return {}

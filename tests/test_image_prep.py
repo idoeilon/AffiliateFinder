@@ -266,3 +266,47 @@ def test_collage_never_used_even_as_fallback(tmp_path):
     found = ip.prepare_images({"image_1": tmp_path / "collage.jpg",
                                "image_2": busy_product(tmp_path / "ok.png")}, tmp_path / "w2")
     assert [i.key for i in found] == ["image_2"]
+
+
+def test_logo_strip_cuts_the_thinnest_side():
+    # לוגו בפינה שמאלית עליונה, רחב ונמוך: הפס העליון (10%) ולא השמאלי (22%)
+    assert ip.logo_strip((800, 800), (0.02, 0.02, 0.2, 0.08)) == (0, 80, 800, 800)
+    # לוגו צר וגבוה בצד ימין: הפס הימני
+    assert ip.logo_strip((800, 800), (0.92, 0.3, 0.98, 0.6)) == (0, 0, 720, 800)
+
+
+def test_logo_hint_crops_image_and_keeps_focus(tmp_path):
+    path = busy_product(tmp_path / "b.jpg")
+    hint = {"logo": (0.02, 0.02, 0.2, 0.08), "scene": "in_use", "detail": (0.5, 0.5, 0.7, 0.7)}
+    info = ip.analyze("image_1", path, tmp_path, hint=hint)
+    assert info.size == (800, 720) and info.path.name == "image_1.nologo.jpg"
+    assert info.scene == "in_use"
+    assert info.focus == (400, 320, 560, 480)                      # מוזז לפי החיתוך
+    first = ip.detail_boxes(info)[0]                                # התקריב הראשון = הפרט
+    assert first[0] <= 400 and first[1] <= 320 and first[2] >= 560 and first[3] >= 480
+
+
+def test_in_use_images_come_first(tmp_path):
+    media = {"image_1": plain_product(tmp_path / "a.jpg"), "image_2": busy_product(tmp_path / "b.jpg")}
+    infos = ip.prepare_images(media, tmp_path / "w")
+    assert [i.key for i in infos] == ["image_1", "image_2"]        # בלי hints: לפי הציון (רקע נקי)
+    infos = ip.prepare_images(media, tmp_path / "w2", hints={"image_2": {"scene": "in_use"}})
+    assert [i.key for i in infos] == ["image_2", "image_1"]
+
+
+def test_in_use_image_keeps_scene_and_details_only_on_product(tmp_path):
+    """צילום בשימוש על רקע אחיד בצבע (שולחן עץ): בלי cutout, ותקריב רק על הפרט מה-vision."""
+    img = Image.new("RGB", (800, 800), (178, 157, 126))
+    ImageDraw.Draw(img).rounded_rectangle((250, 200, 550, 650), 40, fill=(60, 120, 200))
+    img.save(tmp_path / "u.jpg")
+    hint = {"scene": "in_use", "detail": (0.4, 0.7, 0.6, 0.8)}
+    info = ip.analyze("image_1", tmp_path / "u.jpg", tmp_path, hint=hint)
+    assert info.cutout is None and info.scene == "in_use"
+    boxes = ip.detail_boxes(info)
+    assert len(boxes) == 1 and boxes[0][1] <= 560 and boxes[0][3] >= 640
+
+
+def test_vision_product_box_centers_busy_image(tmp_path):
+    path = busy_product(tmp_path / "b.jpg")
+    info = ip.analyze("image_1", path, tmp_path, hint={"scene": "in_use", "product": (0.5, 0.5, 0.9, 0.9)})
+    assert info.bbox == (400, 400, 720, 720)

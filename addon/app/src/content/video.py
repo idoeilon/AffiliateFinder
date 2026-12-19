@@ -561,7 +561,7 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
                 video_file: Path | None = None, use_video: bool = True,
                 intro_faces: list | None = None, layout: dict | None = None,
                 manifest: dict | None = None, image_variant: str = "", ocr=None,
-                exclude_images: list[str] | None = None) -> Path:
+                exclude_images: list[str] | None = None, image_hints: dict | None = None) -> Path:
     """מרנדר את הריל של טיוטה אחת. זורק VideoError אם אין ffmpeg או שהרינדור נכשל.
 
     music = קובץ שיר לרקע (או None); music_offset = מאיזו שנייה בשיר להתחיל.
@@ -586,6 +586,8 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
     ocr = פונקציה שמחזירה מלבני טקסט בתמונה (image_prep.tesseract_boxes), לסינון תמונות עם טקסט.
     exclude_images = תמונות (image_N) שלא נכנסות לריל - אחרי שה-vision סימן אותן (לא המוצר, לוגו,
     מטושטשת, קולאז'). ב-manifest: image_spans = איזו תמונה מוצגת בכל רגע.
+    image_hints = מבדיקת ה-vision של תמונות המקור (reel_qa.vet_images): לוגו קטן בשוליים לחיתוך,
+    scene (in_use קודם) ופרט לתקריב.
     """
     excluded = set(exclude_images or [])
     spans: list[dict] = []
@@ -644,7 +646,7 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
             from src.content.image_prep import prepare_images
             images = {k: v for k, v in media.items()
                       if k.startswith("image_") and v.name != "background.jpg" and k not in excluded}
-            found = prepare_images(images, folder / "prep", ocr) if images else []
+            found = prepare_images(images, folder / "prep", ocr, image_hints) if images else []
             by_key.update({i.key: i for i in found})
             return found
 
