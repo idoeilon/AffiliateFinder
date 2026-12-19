@@ -219,13 +219,85 @@ def test_text_image_used_only_as_clean_crop(tmp_path):
     assert all(s["kind"] == "detail" for s in manifest["shots"] if s["image"] == "image_2")
 
 
-def test_parallax_layers_place_product_in_safe_zone(tmp_path):
+def _product_height(layer: Image.Image) -> int:
+    """גובה המוצר בשכבה (בלי הצל ובלי השוליים השקופים)."""
+    a = layer.getchannel("A").point(lambda v: 255 if v > 200 else 0).getbbox()
+    return a[3] - a[1]
+
+
+def test_parallax_layers_fill_60_percent_of_height(tmp_path):
     from src.content.image_prep import analyze
     i = analyze("image_1", plain_product(tmp_path / "a.jpg"), tmp_path)
     bg, fg, (cx, cy) = it.parallax_layers(i, tmp_path)
     with Image.open(bg) as b, Image.open(fg) as f:
         assert b.size == (1080, 1920) and f.mode == "RGBA"
-        assert SAFE_TOP <= cy - f.height / 2 + 60 and cy + f.height / 2 - 60 <= SAFE_BOTTOM
+        assert _product_height(f) >= 0.60 * 1920
+        assert cx == 540 and 0 < cy - _product_height(f) / 2 and cy + _product_height(f) / 2 < 1920
+
+
+def _corners(img: Image.Image) -> list[tuple]:
+    w, h = img.size
+    return [img.getpixel(p) for p in ((5, 5), (w - 6, 5), (5, h - 6), (w - 6, h - 6), (5, h // 2))]
+
+
+def test_white_background_becomes_studio_plate(tmp_path):
+    """תמונה על רקע לבן: המוצר חתוך על רקע מעוצב (לא לבן), ממלא 60% מהגובה, בלי מתיחה."""
+    from src.content.image_prep import analyze
+    i = analyze("image_1", plain_product(tmp_path / "a.jpg"), tmp_path)
+    assert i.white_bg
+    plate, focus, wide = it.hero_plate(i, tmp_path / "hero.jpg")
+    with Image.open(plate) as p:
+        img = p.convert("RGB")
+    assert img.size == (1080, 1920) and not wide
+    assert all(min(c) < 240 for c in _corners(img))          # אין פסים / שוליים לבנים
+    # המוצר הכחול: גובה >= 60% מהמסך, ויחס הרוחב/גובה נשמר (בלי מתיחה)
+    mask = img.convert("HSV").getchannel("S").point(lambda v: 255 if v > 120 else 0)
+    x0, y0, x1, y1 = mask.getbbox()
+    assert (y1 - y0) >= 0.60 * 1920
+    assert abs((x1 - x0) / (y1 - y0) - 300 / 450) < 0.03
+    assert abs(focus[1] - it.STUDIO_CY) < 0.01
+
+
+def test_wide_white_product_gets_wide_plate_and_keeps_60_percent(tmp_path):
+    from src.content.image_prep import analyze
+    img = Image.new("RGB", (1000, 600), (252, 252, 252))
+    from PIL import ImageDraw
+    ImageDraw.Draw(img).rectangle((80, 180, 920, 420), fill=(200, 60, 60))   # מוצר רחב (3.5:1)
+    img.save(tmp_path / "w.jpg")
+    i = analyze("image_1", tmp_path / "w.jpg", tmp_path)
+    plate, _, wide = it.hero_plate(i, tmp_path / "hero.jpg")
+    with Image.open(plate) as p:
+        assert p.height == 1920 and p.width <= round(1080 * it.MAX_WIDE / 2) * 2 + 2
+    assert wide        # מוצר רחב: הלוח רחב מהמסך וה-pan עובר לאורכו
+
+
+def test_white_detail_plate_replaces_white_background(tmp_path):
+    from src.content.image_prep import analyze, detail_boxes
+    i = analyze("image_1", plain_product(tmp_path / "a.jpg"), tmp_path)
+    box = (150, 100, 150 + 360, 100 + 640)        # תקריב שחורג מהמוצר אל הרקע הלבן
+    out = it.detail_plate(i, box, tmp_path / "d.jpg")
+    with Image.open(out) as p:
+        assert p.size == (1080, 1920)
+        assert all(min(c) < 240 for c in _corners(p.convert("RGB")))
+
+
+def test_colored_background_keeps_its_own_studio(tmp_path):
+    """רקע אחיד שאינו לבן (שולחן עץ, קיר צבעוני): לא "רקע לבן" - התמונה מוצגת כמו קודם."""
+    from src.content.image_prep import analyze
+    img = Image.new("RGB", (800, 800), (178, 157, 126))
+    from PIL import ImageDraw
+    ImageDraw.Draw(img).rounded_rectangle((250, 200, 550, 650), 40, fill=(60, 120, 200))
+    img.save(tmp_path / "c.jpg")
+    i = analyze("image_1", tmp_path / "c.jpg", tmp_path)
+    assert i.plain_bg and i.cutout and not i.white_bg
+
+
+def test_palette_contrasts_with_product():
+    from PIL import Image as I
+    steel = I.new("RGBA", (40, 40), (190, 192, 195, 255))
+    assert it.product_palette(steel) == "peach"
+    green = I.new("RGBA", (40, 40), (60, 160, 70, 255))
+    assert it.product_palette(green) != "sage"
 
 
 # ---------- "וידאו קודם" עם סרטון קצר מהקריינות ----------

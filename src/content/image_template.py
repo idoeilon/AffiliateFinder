@@ -325,12 +325,129 @@ def wide_window(region: Box, product: Box, window: Box, max_wide: float = MAX_WI
     return round(nx0), y0, round(nx0 + nw), y1
 
 
+# ---------- סטודיו: מוצר על רקע לבן -> חתוך על רקע מעוצב ----------
+# תמונה על רקע לבן לא מוצגת כמו שהיא (פסים לבנים, מוצר קטן): המוצר חתוך (בלי הרקע הלבן) על רקע
+# מעוצב, וממלא לפחות MIN_FILL מגובה המסך. הגדלה פרופורציונלית בלבד (בלי מתיחה), ובלי רקע מטושטש.
+STUDIO_FILL = 0.62      # גובה המוצר מגובה המסך (היעד)
+MIN_FILL = 0.60         # המינימום שמותר (מוצר רחב: הלוח מתרחב, ה-pan עובר לאורכו)
+STUDIO_CY = 0.40        # מרכז המוצר (חלק מגובה המסך) - מעל הכתוביות (~66%)
+STUDIO_MARGIN = 0.92    # המוצר תופס לכל היותר כזה מרוחב הלוח
+# רקעים: (למעלה, למטה, הילה מאחורי המוצר). מוצר בלי צבע (נירוסטה, לבן, שחור) - הראשון;
+# מוצר צבעוני - הרקע עם הגוון הרחוק ביותר משלו
+PALETTES = {
+    "peach": ((252, 230, 212), (226, 168, 136), (255, 243, 232)),
+    "sage": ((222, 234, 218), (150, 176, 150), (244, 250, 240)),
+    "sky": ((222, 234, 248), (142, 172, 210), (244, 249, 255)),
+    "butter": ((252, 240, 204), (222, 196, 122), (255, 250, 230)),
+}
+PALETTE_HUES = {"peach": 0.06, "sage": 0.33, "sky": 0.6, "butter": 0.13}
+
+
+def product_palette(cut) -> str:
+    """בחירת רקע לפי הגוון הממוצע של המוצר (פיקסלים לא שקופים)."""
+    import colorsys
+    small = cut.copy()
+    small.thumbnail((64, 64))
+    load = small.load()
+    px = [load[x, y] for y in range(small.height) for x in range(small.width) if load[x, y][3] > 200]
+    if not px:
+        return "peach"
+    r, g, b = (sum(p[c] for p in px) / len(px) / 255 for c in range(3))
+    h, s, _ = colorsys.rgb_to_hsv(r, g, b)
+    if s < 0.18:
+        return "peach"
+    return max(PALETTE_HUES, key=lambda k: min(abs(h - PALETTE_HUES[k]), 1 - abs(h - PALETTE_HUES[k])))
+
+
+def studio_background(size: tuple[int, int], palette: str = "peach", cy: float = STUDIO_CY):
+    """רקע מעוצב: מעבר צבע מלמעלה למטה, הילה בהירה מאחורי המוצר ו"משטח" בתחתית.
+    מחושב ברזולוציה נמוכה ומוגדל (מעברי צבע רכים - בלי טשטוש של תמונה)."""
+    from PIL import Image
+    top, bottom, glow = PALETTES.get(palette, PALETTES["peach"])
+    w, h = size
+    sw, sh = max(2, w // 8), max(2, h // 8)
+    img = Image.new("RGB", (sw, sh))
+    px = img.load()
+    gx, gy = sw / 2, sh * cy
+    reach = max(sw, sh) * 0.55
+    floor = 0.80
+    for y in range(sh):
+        v = y / (sh - 1)
+        base = [a + (b - a) * v for a, b in zip(top, bottom)]
+        if v > floor:   # משטח: קצת כהה יותר, כדי שלמוצר יהיה "על מה לעמוד"
+            base = [c * (1 - 0.10 * (v - floor) / (1 - floor)) for c in base]
+        for x in range(sw):
+            d = min(1.0, ((x - gx) ** 2 + ((y - gy) * 0.8) ** 2) ** 0.5 / reach)
+            k = (1 - d) ** 2 * 0.85
+            px[x, y] = tuple(round(c + (g - c) * k) for c, g in zip(base, glow))
+    return img.resize((w, h), Image.BICUBIC)
+
+
+def studio_product(cut, plate_w: int, fill: float = STUDIO_FILL):
+    """המוצר החתוך בגודל הלוח (פרופורציונלי) עם צל רך מתחתיו. מחזיר (שכבה, שוליים, גובה המוצר)."""
+    from PIL import Image, ImageFilter
+    from src.content.video import H
+    box = cut.getchannel("A").point(lambda v: 255 if v > 40 else 0).getbbox() or (0, 0, *cut.size)
+    cut = cut.crop(box)
+    scale = min(H * fill / cut.height, plate_w * STUDIO_MARGIN / cut.width)
+    size = (max(1, round(cut.width * scale)), max(1, round(cut.height * scale)))
+    cut = cut.resize(size, Image.LANCZOS)
+    if scale > 1.25:   # הגדלה: חידוד קל, כדי שהמוצר לא ייראה רך
+        cut = cut.filter(ImageFilter.UnsharpMask(radius=2, percent=70, threshold=2))
+    pad = 70
+    canvas = Image.new("RGBA", (cut.width + 2 * pad, cut.height + 2 * pad), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    alpha = cut.getchannel("A").point(lambda v: round(v * 0.34))
+    shadow.paste(Image.new("RGBA", cut.size, (60, 40, 30, 255)), (pad + 10, pad + 26), alpha)
+    canvas = Image.alpha_composite(canvas, shadow.filter(ImageFilter.GaussianBlur(20)))
+    canvas.alpha_composite(cut, (pad, pad))
+    return canvas, pad, cut.height
+
+
+def studio_width(cut) -> int:
+    """רוחב הלוח: 1080, או רחב יותר (עד MAX_WIDE) כשמוצר רחב לא מגיע ל-MIN_FILL בגובה."""
+    from src.content.video import H, W
+    box = cut.getchannel("A").point(lambda v: 255 if v > 40 else 0).getbbox() or (0, 0, *cut.size)
+    aspect = (box[2] - box[0]) / max(1, box[3] - box[1])
+    need = H * MIN_FILL * aspect / STUDIO_MARGIN
+    return W if need <= W else min(round(W * MAX_WIDE / 2) * 2, round(need / 2) * 2 + 2)
+
+
+def _problem_tone(plate):
+    """שלב ה"בעיה": דהוי, כהה וקר יותר."""
+    from PIL import Image, ImageEnhance
+    plate = ImageEnhance.Brightness(ImageEnhance.Color(plate).enhance(0.25)).enhance(0.82)
+    r, g, b = plate.split()
+    return Image.merge("RGB", (r.point(lambda v: v * 0.94), g, b.point(lambda v: min(255, v * 1.06 + 6))))
+
+
+def studio_plate(info: ImageInfo, out: Path, problem: bool = False) -> tuple[Path, tuple[float, float], bool]:
+    """הלוח של תמונה על רקע לבן: המוצר חתוך על רקע מעוצב, ממלא לפחות MIN_FILL מהגובה."""
+    from PIL import Image
+    from src.content.video import H, W
+    with Image.open(info.cutout) as raw:
+        cut = raw.convert("RGBA")
+    pw = studio_width(cut)
+    plate = studio_background((pw, H), product_palette(cut)).convert("RGBA")
+    layer, _, _ = studio_product(cut, pw)
+    # השכבה סימטרית (אותם שוליים מכל צד), אז מרכז השכבה = מרכז המוצר
+    plate.alpha_composite(layer, (round(pw / 2 - layer.width / 2), round(H * STUDIO_CY - layer.height / 2)))
+    plate = plate.convert("RGB")
+    if problem:
+        plate = _problem_tone(plate)
+    plate.save(out, "JPEG", quality=92)
+    return out, (0.5, STUDIO_CY), pw > W + 2
+
+
 def hero_plate(info: ImageInfo, out: Path, problem: bool = False) -> tuple[Path, tuple[float, float], bool]:
     """לוח שהתמונה ממלאת (crop חכם סביב המוצר), נקודת המוקד (מרכז המוצר, 0-1), והאם הלוח רחב
     מהמסך (מוצר רחב: pan מצד לצד). גובה הלוח תמיד 1920; רוחב 1080 עד 1080*MAX_WIDE.
+    רקע לבן: המוצר חתוך על רקע מעוצב (studio_plate).
     problem = דהוי, כהה וקר יותר (שלב ה"בעיה")."""
-    from PIL import Image, ImageEnhance
+    from PIL import Image
     from src.content.video import H, W
+    if info.white_bg:
+        return studio_plate(info, out, problem)
     with Image.open(info.path) as raw:
         img = raw.convert("RGB")
     region = info.clean_box or (0, 0, *img.size)
@@ -342,56 +459,63 @@ def hero_plate(info: ImageInfo, out: Path, problem: bool = False) -> tuple[Path,
     plate = img.crop(window).resize((pw, H), Image.LANCZOS)
     focus = (((bx0 + bx1) / 2 - window[0]) * sx / pw, ((by0 + by1) / 2 - window[1]) * sx / H)
     if problem:
-        plate = ImageEnhance.Brightness(ImageEnhance.Color(plate).enhance(0.25)).enhance(0.82)
-        r, g, b = plate.split()
-        plate = Image.merge("RGB", (r.point(lambda v: v * 0.94), g, b.point(lambda v: min(255, v * 1.06 + 6))))
+        plate = _problem_tone(plate)
     plate.save(out, "JPEG", quality=92)
     return out, (min(1.0, max(0.0, focus[0])), min(1.0, max(0.0, focus[1]))), pw > W + 2
 
 
 def detail_plate(info: ImageInfo, box: Box, out: Path) -> Path:
+    """תקריב (crop ביחס המסך). רקע לבן: הרקע הלבן שנכנס לתקריב מוחלף ברקע המעוצב."""
     from PIL import Image
     from src.content.video import H, W
     with Image.open(info.path) as raw:
-        raw.convert("RGB").crop(box).resize((W, H), Image.LANCZOS).save(out, "JPEG", quality=92)
+        img = raw.convert("RGB")
+    if not (info.white_bg and info.cutout_box):
+        img.crop(box).resize((W, H), Image.LANCZOS).save(out, "JPEG", quality=92)
+        return out
+    with Image.open(info.cutout) as raw:
+        cut = raw.convert("RGBA")
+    alpha = Image.new("L", img.size, 0)
+    alpha.paste(cut.getchannel("A"), info.cutout_box[:2])
+    rgba = img.convert("RGBA")
+    rgba.putalpha(alpha)
+    plate = studio_background((W, H), product_palette(cut)).convert("RGBA")
+    plate.alpha_composite(rgba.crop(box).resize((W, H), Image.LANCZOS))
+    plate.convert("RGB").save(out, "JPEG", quality=92)
     return out
 
 
 def parallax_layers(info: ImageInfo, folder: Path) -> tuple[Path, Path, tuple[int, int]]:
-    """שתי שכבות ל-2.5D: רקע "סטודיו" בצבע הרקע של התמונה, והמוצר המופרד עם צל רך.
+    """שתי שכבות ל-2.5D: רקע "סטודיו" והמוצר המופרד עם צל רך, בגובה STUDIO_FILL מהמסך.
+    רקע לבן - רקע מעוצב (studio_background); רקע אחיד בצבע - מעבר בצבע הרקע של התמונה.
     מחזיר (רקע, מוצר, מרכז המוצר על המסך)."""
-    from PIL import Image, ImageFilter
-    from src.content.video import H, SAFE_BOTTOM, SAFE_TOP, W
+    from PIL import Image
+    from src.content.video import H, W
     bg_path, fg_path = folder / f"{info.key}.studio.jpg", folder / f"{info.key}.fg.png"
-    base = info.bg_color
-    light = tuple(min(255, round(c + (255 - c) * 0.35)) for c in base)
-    dark = tuple(round(c * 0.72) for c in base)
-    # רדיאלי: בהיר במרכז-מעלה, כהה בשוליים (קטן ואז מוגדל - זול)
-    small_w, small_h = W // 8, H // 8
-    grad = Image.new("RGB", (small_w, small_h))
-    px = grad.load()
-    cx, cy = small_w / 2, small_h * 0.42
-    reach = (small_w ** 2 + small_h ** 2) ** 0.5 * 0.6
-    for y in range(small_h):
-        for x in range(small_w):
-            r = min(1.0, ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5 / reach)
-            px[x, y] = tuple(round(a + (b - a) * r) for a, b in zip(light, dark))
-    grad.resize((W, H), Image.BICUBIC).save(bg_path, "JPEG", quality=92)
-
     with Image.open(info.cutout) as raw:
         cut = raw.convert("RGBA")
-    box_w, box_h = round(W * 0.78), round((SAFE_BOTTOM - SAFE_TOP) * 0.80)
-    scale = min(box_w / cut.width, box_h / cut.height)
-    cut = cut.resize((max(1, round(cut.width * scale)), max(1, round(cut.height * scale))), Image.LANCZOS)
-    pad = 60
-    canvas = Image.new("RGBA", (cut.width + 2 * pad, cut.height + 2 * pad), (0, 0, 0, 0))
-    shadow = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
-    alpha = cut.getchannel("A").point(lambda v: round(v * 0.38))
-    shadow.paste(Image.new("RGBA", cut.size, (0, 0, 0, 255)), (pad + 12, pad + 28), alpha)
-    canvas = Image.alpha_composite(canvas, shadow.filter(ImageFilter.GaussianBlur(18)))
-    canvas.alpha_composite(cut, (pad, pad))
-    canvas.save(fg_path)
-    center = (W // 2, round(SAFE_TOP + (SAFE_BOTTOM - SAFE_TOP) * 0.42))
+    if info.white_bg:
+        studio_background((W, H), product_palette(cut)).save(bg_path, "JPEG", quality=92)
+    else:
+        base = info.bg_color
+        light = tuple(min(255, round(c + (255 - c) * 0.35)) for c in base)
+        dark = tuple(round(c * 0.72) for c in base)
+        # רדיאלי: בהיר במרכז-מעלה, כהה בשוליים (קטן ואז מוגדל - זול)
+        small_w, small_h = W // 8, H // 8
+        grad = Image.new("RGB", (small_w, small_h))
+        px = grad.load()
+        cx, cy = small_w / 2, small_h * 0.42
+        reach = (small_w ** 2 + small_h ** 2) ** 0.5 * 0.6
+        for y in range(small_h):
+            for x in range(small_w):
+                r = min(1.0, ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5 / reach)
+                px[x, y] = tuple(round(a + (b - a) * r) for a, b in zip(light, dark))
+        grad.resize((W, H), Image.BICUBIC).save(bg_path, "JPEG", quality=92)
+    # שכבת המוצר זזה (drift) וה"מצלמה" מתקרבת: בלי לוח רחב, ועם מרווח קטן בצדדים
+    layer, _, _ = studio_product(cut, round(W * 0.94))
+    layer.save(fg_path)
+    # overlay ממרכז את השכבה, והיא סימטרית - מרכז המוצר ב-STUDIO_CY
+    center = (W // 2, round(H * STUDIO_CY))
     return bg_path, fg_path, center
 
 

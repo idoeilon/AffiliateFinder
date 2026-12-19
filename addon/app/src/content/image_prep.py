@@ -29,6 +29,14 @@ SMALL = 256            # רזולוציית הניתוח (הצלע הארוכה)
 BORDER = 0.05          # רצועת השוליים לזיהוי צבע הרקע
 PLAIN_SHARE = 0.85     # חלק מפיקסלי השוליים שקרובים לצבע הרקע = רקע אחיד
 BG_DISTANCE = 34       # מרחק צבע מהרקע (מקסימום על הערוצים) = "מוצר"
+# רקע לבן (או כמעט לבן): המוצר מוצג חתוך על רקע מעוצב (image_template.studio_*), לא התמונה עצמה
+WHITE_MIN = 228        # הערוץ הכהה ביותר של צבע הרקע לפחות כזה
+WHITE_TINT = 20        # ובלי גוון (הפרש בין הערוצים) מעל זה
+# דליפה: מוצר בהיר (נירוסטה, פלסטיק לבן) על רקע לבן - הקו שלו חלש מ-BG_DISTANCE, ה-flood fill
+# נכנס פנימה והמוצר יוצא "חלול". ברקע נקי (כמעט כל השוליים קרובים מאוד לצבע הרקע) הגבול
+# של ה-flood fill הוא בסף הנמוך
+TIGHT_DISTANCE = 18
+TIGHT_SHARE = 0.97
 BIG_TEXT_HEIGHT = 0.055   # מילה בגובה כזה מגובה התמונה = טקסט גדול
 BIG_TEXT_AREA = 0.03      # או טקסט שמכסה חלק כזה מהתמונה
 MIN_CLEAN_AREA = 0.22     # אזור נקי קטן מזה = התמונה לא שמישה (כשהטקסט תופס 8% ומעלה)
@@ -73,6 +81,12 @@ class ImageInfo:
     score: float = 0.0
     collage: bool = False                 # כמה צילומים בתמונה אחת - לא שמישה
     trimmed: Box | None = None            # הפסים שנחתכו מהשוליים (מלבן החלק שנשאר במקור)
+    cutout_box: Box | None = None         # איפה ה-cutout יושב בתמונה (בשביל תקריבים על רקע מעוצב)
+
+    @property
+    def white_bg(self) -> bool:
+        """רקע לבן אחיד עם cutout: מציגים את המוצר חתוך על רקע מעוצב."""
+        return bool(self.plain_bg and self.cutout) and is_white(self.bg_color)
 
     @property
     def usable(self) -> bool:
@@ -185,24 +199,28 @@ def _small(img):
     return img.resize(size, Image.BILINEAR), scale
 
 
-def border_color(img) -> tuple[tuple[int, int, int], float]:
-    """צבע הרקע (חציון פיקסלי השוליים) וכמה מהשוליים קרובים אליו (0-1)."""
+def border_color(img, distance: int = BG_DISTANCE) -> tuple[tuple[int, int, int], float]:
+    """צבע הרקע (חציון פיקסלי השוליים) וכמה מהשוליים קרובים אליו (0-1, במרחק distance)."""
     w, h = img.size
     bw, bh = max(1, round(w * BORDER)), max(1, round(h * BORDER))
     px = img.load()
     pixels = [px[x, y] for y in range(h) for x in range(w)
               if x < bw or x >= w - bw or y < bh or y >= h - bh]
     color = tuple(sorted(p[c] for p in pixels)[len(pixels) // 2] for c in range(3))
-    close = sum(1 for p in pixels if max(abs(p[c] - color[c]) for c in range(3)) <= BG_DISTANCE)
+    close = sum(1 for p in pixels if max(abs(p[c] - color[c]) for c in range(3)) <= distance)
     return color, close / len(pixels)
 
 
-def _diff_mask(img, color):
+def is_white(color: tuple[int, int, int]) -> bool:
+    return min(color) >= WHITE_MIN and max(color) - min(color) <= WHITE_TINT
+
+
+def _diff_mask(img, color, distance: int = BG_DISTANCE):
     """255 = שונה מצבע הרקע (מוצר), 0 = רקע."""
     from PIL import Image, ImageChops
     diff = ImageChops.difference(img, Image.new("RGB", img.size, color))
     r, g, b = diff.split()
-    return ImageChops.lighter(ImageChops.lighter(r, g), b).point(lambda v: 255 if v > BG_DISTANCE else 0)
+    return ImageChops.lighter(ImageChops.lighter(r, g), b).point(lambda v: 255 if v > distance else 0)
 
 
 def _fill_from_border(mask):
@@ -228,7 +246,9 @@ def product_mask(img):
     color, share = border_color(small)
     if share < PLAIN_SHARE:
         return None
-    region = _fill_from_border(_diff_mask(small, color).filter(ImageFilter.MedianFilter(3)))
+    # רקע נקי: גבול ה-flood fill בסף הנמוך, כדי שלא ידלוף לתוך מוצר בהיר
+    barrier = TIGHT_DISTANCE if border_color(small, TIGHT_DISTANCE)[1] >= TIGHT_SHARE else BG_DISTANCE
+    region = _fill_from_border(_diff_mask(small, color, barrier).filter(ImageFilter.MedianFilter(3)))
     box = region.getbbox()
     if not box:
         return None
@@ -281,14 +301,18 @@ def edge_bbox(img) -> Box:
     return (round(x0 * inv), round(y0 * inv), min(img.width, round(x1 * inv)), min(img.height, round(y1 * inv)))
 
 
+def cutout_box(size: tuple[int, int], bbox: Box) -> Box:
+    """מלבן ה-cutout בתמונה: מלבן המוצר + שוליים קטנים."""
+    pad = round(max(size) * 0.02)
+    x0, y0, x1, y1 = bbox
+    return max(0, x0 - pad), max(0, y0 - pad), min(size[0], x1 + pad), min(size[1], y1 + pad)
+
+
 def save_cutout(img, mask, bbox: Box, out: Path) -> Path:
     """PNG שקוף של המוצר (חתוך למלבן שלו + שוליים קטנים)."""
     rgba = img.convert("RGBA")
     rgba.putalpha(mask)
-    pad = round(max(img.size) * 0.02)
-    x0, y0, x1, y1 = bbox
-    rgba.crop((max(0, x0 - pad), max(0, y0 - pad), min(img.width, x1 + pad),
-               min(img.height, y1 + pad))).save(out)
+    rgba.crop(cutout_box(img.size, bbox)).save(out)
     return out
 
 
@@ -461,6 +485,7 @@ def analyze(key: str, path: Path, workdir: Path, ocr: OcrBoxes | None = None) ->
         mask, info.bbox, info.bg_color = found
         info.plain_bg = True
         info.cutout = save_cutout(img, mask, info.bbox, workdir / f"{key}.cutout.png")
+        info.cutout_box = cutout_box(img.size, info.bbox)
     else:
         info.bbox = edge_bbox(img)
     if ocr:
@@ -480,7 +505,7 @@ def analyze(key: str, path: Path, workdir: Path, ocr: OcrBoxes | None = None) ->
         inter = (max(cb[0], info.bbox[0]), max(cb[1], info.bbox[1]),
                  min(cb[2], info.bbox[2]), min(cb[3], info.bbox[3]))
         info.bbox = inter if inter[0] < inter[2] and inter[1] < inter[3] else cb
-        info.cutout = None    # cutout של תמונה עם טקסט היה מביא את הטקסט איתו
+        info.cutout = info.cutout_box = None    # cutout של תמונה עם טקסט היה מביא את הטקסט איתו
     resolution = min(1.0, min(img.size) / 800)
     info.score = round(1.0 - (0.6 if info.big_text else 0.0) - min(0.3, area * 5)
                        + (0.2 if info.plain_bg else 0.0) + 0.3 * resolution, 3)

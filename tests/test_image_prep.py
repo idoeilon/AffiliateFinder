@@ -52,6 +52,23 @@ def test_plain_background_gives_cutout_with_filled_holes(tmp_path):
     assert info.full_frame_ok and not info.big_text
 
 
+def test_light_product_on_white_is_not_hollow(tmp_path):
+    """מוצר בהיר (נירוסטה) עם קו מתאר חלש על לבן: ה-cutout מלא, לא "חלול"."""
+    img = Image.new("RGB", (800, 800), (255, 255, 255))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((200, 100, 600, 700), 50, fill=(236, 236, 238), outline=(226, 226, 228), width=2)
+    d.rectangle((200, 100, 600, 150), fill=(120, 120, 125))       # פס כהה למעלה
+    d.rectangle((260, 600, 540, 660), fill=(30, 40, 90))          # צג למטה
+    img.save(tmp_path / "s.jpg")
+    info = ip.analyze("image_1", tmp_path / "s.jpg", tmp_path)
+    assert info.white_bg and info.cutout_box
+    with Image.open(info.cutout) as cut:
+        alpha = cut.getchannel("A")
+        x0, y0 = info.cutout_box[:2]
+        assert alpha.getpixel((400 - x0, 400 - y0)) == 255       # מרכז המוצר הבהיר לא שקוף
+        assert alpha.getpixel((2, 2)) == 0
+
+
 def test_busy_background_has_no_cutout_but_has_bbox(tmp_path):
     info = ip.analyze("image_1", busy_product(tmp_path / "b.jpg"), tmp_path)
     assert not info.plain_bg and info.cutout is None
