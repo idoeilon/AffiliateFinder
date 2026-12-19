@@ -458,3 +458,19 @@ def test_same_image_at_most_twice_in_a_row(variant, infos):
 def test_single_image_changes_framing_every_shot(variant):
     shots = it.plan_shots(variant, [info("image_1", cutout=True)], 20.0, [0.0, 5.0, 12.0], speech(20))
     assert _runs(shots, "look") == 1      # תמונה אחת: כל shot במסגור אחר מהקודם (תקריב / חלון אחר)
+
+
+@pytest.mark.parametrize("variant", list(it.VARIANTS))
+def test_in_use_image_with_detail_gets_one_wide_shot(variant):
+    """צילום בשימוש עם פרט מה-vision (המשקל מתחת לצלחת): shot רחב אחד, השאר על הפרט."""
+    jam = info("image_1")
+    jam.scene, jam.focus = "in_use", (300, 450, 500, 560)
+    infos = [jam, info("image_2", cutout=True)]
+    shots = it.plan_shots(variant, infos, 20.0, [0.0, 5.0, 12.0], speech(20))
+    body = [s for s in shots if s.kind not in ("hidden", "card")]
+    jam_wide = [s for s in body if s.image == "image_1" and not s.box]
+    jam_close = [s for s in body if s.image == "image_1" and s.box]
+    assert len(jam_wide) <= it.MAX_WIDE_IN_USE and jam_close
+    focus_box = it._Picker(infos).boxes["image_1"][0]
+    assert all(s.box == focus_box for s in jam_close)
+    assert _runs(shots) <= it.MAX_REPEAT and _runs(shots, "look") == 1

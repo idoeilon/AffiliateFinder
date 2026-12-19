@@ -203,3 +203,84 @@ def test_croppable_logo_rules():
     assert not reel_qa.croppable_logo([0.3, 0.3, 0.5, 0.4])        # במרכז
     assert not reel_qa.croppable_logo([0.0, 0.0, 0.5, 0.2])        # גדול (10%)
     assert not reel_qa.croppable_logo([])
+
+
+def _vet_client(rows, calls):
+    import json
+
+    def create(**kw):
+        calls.append(kw)
+        return SimpleNamespace(stop_reason="end_turn",
+                               content=[SimpleNamespace(type="text", text=json.dumps({"images": rows}))])
+    return SimpleNamespace(beta=SimpleNamespace(messages=SimpleNamespace(create=create)))
+
+
+def _three_images(tmp_path):
+    from PIL import Image
+    images = {}
+    for n, k in enumerate(("image_1", "image_2", "image_3")):
+        images[k] = tmp_path / f"{k}.jpg"
+        Image.new("RGB", (64, 64), (50 * n, 100, 200)).save(images[k])
+    return images
+
+
+def test_vet_verdict_is_cached_by_image_hash(tmp_path):
+    """אותה תמונה מוחלטת פעם אחת: הקריאה השנייה לא שואלת את ה-vision ומחזירה אותה החלטה."""
+    images = _three_images(tmp_path)
+    db = tmp_path / "lab.db"
+    rows = [{"image": "image_1", "issue": "logo", "logo_box": [0.02, 0.02, 0.2, 0.08], "scene": "in_use",
+             "detail_box": [], "product_box": []},
+            {"image": "image_2", "issue": "logo", "logo_box": [0.3, 0.3, 0.6, 0.6], "scene": "product",
+             "detail_box": [], "product_box": []},
+            {"image": "image_3", "issue": "ok", "logo_box": [], "scene": "product", "detail_box": [],
+             "product_box": []}]
+    calls: list = []
+    hints1: dict = {}
+    first = reel_qa.vet_images(_vet_client(rows, calls), images, "משקל", reel_qa.QA_DEFAULTS, hints1, db)
+    flipped = [dict(r, issue="ok", logo_box=[]) for r in rows]          # ה-vision "מתחרט" - לא משנה
+    hints2: dict = {}
+    second = reel_qa.vet_images(_vet_client(flipped, calls), images, "משקל", reel_qa.QA_DEFAULTS, hints2, db)
+    assert first == second == {"image_2": "logo"} and hints1 == hints2 and len(calls) == 1
+    # תמונה חדשה: רק היא נשלחת
+    from PIL import Image
+    images["image_4"] = tmp_path / "image_4.jpg"
+    Image.new("RGB", (64, 64), (9, 9, 9)).save(images["image_4"])
+    new_row = [{"image": "image_4", "issue": "ok", "logo_box": [], "scene": "product", "detail_box": [],
+                "product_box": []}]
+    reel_qa.vet_images(_vet_client(new_row, calls), images, "משקל", reel_qa.QA_DEFAULTS, {}, db)
+    sent = [c for c in calls[-1]["messages"][0]["content"] if c["type"] == "image"]
+    assert len(calls) == 2 and len(sent) == 1
+
+
+def test_logo_without_box_fails_closed(tmp_path):
+    images = _three_images(tmp_path)
+    rows = [{"image": "image_1", "issue": "logo", "logo_box": [], "scene": "product", "detail_box": [],
+             "product_box": []},
+            {"image": "image_2", "issue": "ok", "logo_box": [0.85, 0.9, 0.98, 0.98], "scene": "product",
+             "detail_box": [], "product_box": []},
+            {"image": "image_3", "issue": "ok", "logo_box": [], "scene": "product", "detail_box": [],
+             "product_box": []}]
+    hints: dict = {}
+    flagged = reel_qa.vet_images(_vet_client(rows, []), images, "משקל", reel_qa.QA_DEFAULTS, hints)
+    assert flagged == {"image_1": "logo"}                       # לוגו בלי מלבן = פוסלים
+    assert hints["image_2"]["logo"] == (0.85, 0.9, 0.98, 0.98)  # "ok" עם מלבן לוגו = חותכים
+
+
+def test_ok_severity_never_reaches_gallery():
+    """בעיה ok (נבדק ותקין) לא מופיעה בגלריה בכלל; minor - הערה בלי להכשיל; blocking - נכשל."""
+    ok = {name: good for name, good in reel_qa.CHECKLIST.items()}
+    verdict = reel_qa.vision_verdict({**ok, "fills_frame": False, "blurry": True, "problems": [
+        {"check": "fills_frame", "severity": "ok", "text": "רקע סטודיו בז' - תקין"},
+        {"check": "blurry", "severity": "ok", "text": "טשטוש מעבר - לא בעיה"},
+        {"check": "logo", "severity": "minor", "text": "סימן קטן בפינה"}]})
+    result = SimpleNamespace(vision=verdict, reasons=lambda: [], issues=[])
+    qa = {**reel_qa.summary(result, vision_ran=True), "ok": True}
+    rules = by_id(approved.check_video(MANIFEST, qa, TALK, WORDS, FONT))
+    shown = rules["full_frame"]["reason"] + rules["clean_images"]["reason"]
+    assert rules["full_frame"]["ok"] and rules["clean_images"]["ok"]
+    assert "סטודיו" not in shown and "טשטוש" not in shown and "מטושטש" not in shown
+    assert "הערה: סימן קטן בפינה" in rules["clean_images"]["reason"]
+    blocking = reel_qa.vision_verdict({**ok, "fills_frame": False, "problems": [
+        {"check": "fills_frame", "severity": "blocking", "text": "פס לבן למעלה"}]})
+    qa2 = reel_qa.summary(SimpleNamespace(vision=blocking, reasons=lambda: ["x"], issues=[]), vision_ran=True)
+    assert not by_id(approved.check_video(MANIFEST, qa2, TALK, WORDS, FONT))["full_frame"]["ok"]

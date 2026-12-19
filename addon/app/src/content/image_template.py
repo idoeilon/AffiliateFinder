@@ -254,37 +254,67 @@ def _look(shot: Shot) -> tuple:
     return shot.image, shot.box if shot.box else shot.kind
 
 
+MAX_WIDE_IN_USE = 1   # צילום בשימוש עם פרט מה-vision (צג, כפתורים): לכל היותר shot רחב אחד
+
+
+def _to_detail(shot: Shot, box: Box) -> None:
+    """shot -> תקריב על box (shot של "בעיה" נשאר בגוון הבעיה)."""
+    shot.box = box
+    if shot.kind != "problem":
+        shot.kind = "detail"
+
+
 def diversify(shots: list[Shot], picker: _Picker) -> None:
-    """גיוון: אותה תמונה לא יותר מ-MAX_REPEAT פעמים ברצף, ושני shots רצופים לא נראים אותו דבר.
-    כשאין תמונה אחרת (מעט תמונות): מסגור אחר של אותה תמונה - תקריב לפרט (הצג, הכפתורים) או חלון
-    תקריב אחר. shots מוסתרים (פתיחה) וכרטיס המחיר לא נספרים."""
+    """חוקי ה-shots אחרי התכנון, לפי הסדר:
+    1. אותה תמונה לא יותר מ-MAX_REPEAT פעמים ברצף (מחליפים לתמונה הכי פחות בשימוש; אין תמונה
+       שמותר להציג במלואה - תקריב מתמונה אחרת).
+    2. צילום בשימוש עם פרט (המשקל מתחת לצלחת): לכל היותר MAX_WIDE_IN_USE shots רחבים, השאר על הפרט
+       - אחרת רואים בעיקר את האוכל ולא את המוצר.
+    3. שני shots רצופים לא נראים אותו דבר: חלון תקריב אחר של אותה תמונה, או תקריב מתמונה אחרת.
+    shots מוסתרים (פתיחה) וכרטיס המחיר לא נספרים."""
+    by_key = {i.key: i for i in picker.infos}
+    wide: dict[str, int] = {}
+
+    def capped(key: str) -> bool:
+        info = by_key.get(key)
+        return bool(info and info.scene == "in_use" and info.focus and picker.boxes.get(key))
+
+    def wide_ok(key: str) -> bool:
+        return not capped(key) or wide.get(key, 0) < MAX_WIDE_IN_USE
+
     body = [s for s in shots if s.kind not in ("hidden", "card")]
     for i, shot in enumerate(body):
+        used = [b.image for b in body[:i]]
         recent = body[max(0, i - MAX_REPEAT):i]
         if len(recent) == MAX_REPEAT and all(r.image == shot.image for r in recent):
-            used = [b.image for b in body[:i]]
-            pool = picker.infos if shot.kind == "detail" else picker.full
-            others = [x for x in pool if x.key != shot.image and picker.boxes.get(x.key)]
-            # אין תמונה אחרת שמותר להציג במלואה: תקריב מתמונה אחרת (מותר מכל תמונה)
+            pool = picker.infos if shot.box else picker.full
+            others = [x for x in pool if x.key != shot.image and picker.boxes.get(x.key)
+                      and (shot.box or wide_ok(x.key))]
             close = [x for x in picker.infos if x.key != shot.image and picker.boxes.get(x.key)]
             if others or close:
                 alt = min(others or close, key=lambda x: used.count(x.key))   # הכי פחות בשימוש
                 shot.image = alt.key
                 if shot.box or not others:
-                    shot.box = picker.boxes[alt.key][0]
-                    if shot.kind != "problem":
-                        shot.kind = "detail"
+                    _to_detail(shot, picker.boxes[alt.key][0])
                 if shot.kind == "parallax" and not alt.cutout:
                     shot.kind = "hero"
+        if not shot.box and capped(shot.image):
+            if wide_ok(shot.image):
+                wide[shot.image] = wide.get(shot.image, 0) + 1
+            else:
+                _to_detail(shot, picker.boxes[shot.image][0])      # הפרט (הצג) מה-vision
         prev = body[i - 1] if i else None
         if prev and _look(prev) == _look(shot):
-            # אותו מראה כמו ה-shot הקודם: חלון תקריב אחר של אותה תמונה (קודם הפרט מה-vision)
             boxes = [b for b in picker.boxes.get(shot.image, []) if b != prev.box]
-            if boxes and shot.kind in ("hero", "parallax", "solution", "detail", "problem"):
+            if boxes:
                 taken = [b.box for b in body[:i] if b.image == shot.image]
-                shot.box = min(boxes, key=lambda b: taken.count(b))
-                if shot.kind != "problem":
-                    shot.kind = "detail"
+                _to_detail(shot, min(boxes, key=lambda b: taken.count(b)))
+            else:
+                alts = [x for x in picker.infos if x.key != shot.image and picker.boxes.get(x.key)]
+                if alts:
+                    alt = min(alts, key=lambda x: used.count(x.key))
+                    shot.image = alt.key
+                    _to_detail(shot, picker.boxes[alt.key][0])
 
 
 def plan_shots(variant: str, infos: list[ImageInfo], total: float, bounds: list[float],

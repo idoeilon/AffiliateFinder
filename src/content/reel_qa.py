@@ -214,10 +214,16 @@ VISION_SYSTEM = (
     "8. המוצר: כל פריים של מוצר מראה את המוצר שבשם המוצר - לא מוצר אחר (למשל מתקן צלחות כשהמוצר\n"
     "   הוא מתקן לספוג). פריים של האישה שמדברת בפתיחה (נועה) תקין\n"
     "9. חדות: המוצר לא מטושטש (טשטוש קצר של תנועת מעבר - בכוונה, לא בעיה)\n"
-    "bad_frames: לכל פריים עם בעיה בסעיפים 6-9 - מספר הפריים והסוג (collage / logo / not_product /\n"
-    "blurry). בלי בעיות כאלה - רשימה ריקה.\n"
-    "לכל סעיף תשובת כן/לא. problems = רק בעיות אמיתיות וברורות שצופה היה שם לב אליהן, בעברית,\n"
-    "קצרות, עם מספר הפריים. בלי בעיות - רשימה ריקה. פריים בלי טקסט הוא תקין.\n"
+    "bad_frames: לכל פריים עם בעיה בסעיפים 6-9 - מספר הפריים, הסוג (collage / logo / not_product /\n"
+    "blurry) וחומרה. בלי בעיות כאלה - רשימה ריקה.\n"
+    "לכל סעיף תשובת כן/לא. problems: לכל סעיף שסימנת כבעיה (ולכל הערה אחרת) - check (שם הסעיף,\n"
+    "או other), text (בעברית, קצר, עם מספר הפריים) ו-severity:\n"
+    "- blocking: צופה היה שם לב והריל לא ראוי לפרסום (טקסט לא קריא, טקסט על פנים, מוצר אחר,\n"
+    "  לוגו, קולאז', פס לבן / שחור אמיתי, מוצר מטושטש באמת)\n"
+    "- minor: פגם קטן שלא מונע פרסום (כיתוב שמכסה קצת מהמוצר, צפיפות קלה)\n"
+    "- ok: בדקת ומצאת שזה תקין או מכוון (טשטוש של מעבר, רקע סטודיו, גוון דהוי בשלב הבעיה).\n"
+    "  עדיף לא לרשום, ואם רשמת - ok, והסעיף עצמו מסומן תקין.\n"
+    "פריים בלי טקסט הוא תקין.\n"
     "סימן השקל ₪ ליד המחיר הוא חלק מהעיצוב."
 )
 
@@ -240,15 +246,24 @@ CHECK_NAMES = {"readable": "טקסט לא קריא", "text_on_face": "טקסט �
                "collage": "קולאז' בריל", "logo": "לוגו של מותג / מוכר", "wrong_product": "תמונה שאינה המוצר",
                "blurry": "המוצר מטושטש"}
 
+# חומרה לכל בעיה: רק blocking עוצר את "מוכן"; minor נשמר כהערה; ok = נבדק ותקין (למשל טשטוש מעבר)
+SEVERITIES = ("blocking", "minor", "ok")
+
 VISION_SCHEMA = {
     "type": "object",
     "properties": {
         **{name: {"type": "boolean"} for name in CHECKLIST},
-        "problems": {"type": "array", "items": {"type": "string"}},
+        "problems": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"check": {"type": "string", "enum": [*CHECKLIST, "other"]},
+                           "severity": {"type": "string", "enum": list(SEVERITIES)},
+                           "text": {"type": "string"}},
+            "required": ["check", "severity", "text"], "additionalProperties": False}},
         "bad_frames": {"type": "array", "items": {
             "type": "object",
-            "properties": {"frame": {"type": "integer"}, "issue": {"type": "string", "enum": list(IMAGE_ISSUES)}},
-            "required": ["frame", "issue"], "additionalProperties": False}},
+            "properties": {"frame": {"type": "integer"}, "issue": {"type": "string", "enum": list(IMAGE_ISSUES)},
+                           "severity": {"type": "string", "enum": list(SEVERITIES)}},
+            "required": ["frame", "issue", "severity"], "additionalProperties": False}},
     },
     "required": [*CHECKLIST, "problems", "bad_frames"],
     "additionalProperties": False,
@@ -303,20 +318,38 @@ def vision_check(client, frames: list[tuple[float, Path]], cfg: dict, voiceover:
         return {}
 
 
+def _problem(row, failed: list[str]) -> dict:
+    """בעיה אחת כ-{check, severity, text}. תשובה ישנה (מחרוזת): blocking רק כשיש סעיף שנכשל."""
+    if isinstance(row, dict):
+        severity = row.get("severity") if row.get("severity") in SEVERITIES else "blocking"
+        return {"check": str(row.get("check") or "other"), "severity": severity, "text": str(row.get("text") or "")}
+    return {"check": "other", "severity": "blocking" if failed else "minor", "text": str(row)}
+
+
 def vision_verdict(data: dict, times: list[float] | None = None) -> dict:
-    """pass נגזר מסעיפי הצ'קליסט (ולא מהמודל עצמו, שעלול לסתור את הנימוקים שלו).
-    times = זמני הפריימים שנשלחו (מספר פריים n = times[n-1]), למיפוי bad_frames לתמונות."""
+    """pass = אין בעיה blocking (ולא הדגל של המודל, שעלול לסתור את הנימוקים שלו).
+    סעיף שנכשל בלי בעיה minor / ok שמסבירה אותו - blocking (בלי הסבר לא מוותרים).
+    times = זמני הפריימים שנשלחו (מספר פריים n = times[n-1]), למיפוי bad_frames לתמונות.
+    failed = רק הסעיפים שעוצרים; minor = הערות שלא עוצרות ({check, text}); ok לא מוחזר."""
     failed = [name for name, good in CHECKLIST.items() if bool(data.get(name, good)) != good]
-    problems = [str(p) for p in data.get("problems") or [] if str(p).strip()]
-    reasons = (problems or [CHECK_NAMES[name] for name in failed])[:5] if failed else []
+    problems = [p for p in (_problem(r, failed) for r in data.get("problems") or []) if p["text"].strip()]
+    excused = {p["check"] for p in problems if p["severity"] in ("minor", "ok")}
+    blocking_checks = [name for name in failed
+                       if name not in excused or any(p["check"] == name and p["severity"] == "blocking"
+                                                     for p in problems)]
+    blocking = [p["text"] for p in problems if p["severity"] == "blocking"]
+    reasons = (blocking or [CHECK_NAMES[name] for name in blocking_checks])[:5] if (blocking or blocking_checks) else []
     bad = []
     for row in data.get("bad_frames") or []:
         n, issue = int(row.get("frame") or 0), str(row.get("issue") or "")
-        if times and 1 <= n <= len(times) and issue in IMAGE_ISSUES:
+        severity = row.get("severity") if row.get("severity") in SEVERITIES else "blocking"
+        if times and 1 <= n <= len(times) and issue in IMAGE_ISSUES and severity == "blocking":
             bad.append({"time": times[n - 1], "issue": issue})
-    return {"pass": not failed and not bad, "reasons": reasons or [f"{ISSUE_NAMES[b['issue']]} ({b['time']:.1f}s)"
-                                                                     for b in bad][:5],
-            "failed": failed, "bad": bad}
+    # failed = רק סעיפים שבאמת עוצרים; minor = הערות (עם הסעיף שלהן); ok - לא נשמר בכלל
+    return {"pass": not reasons and not bad,
+            "reasons": reasons or [f"{ISSUE_NAMES[b['issue']]} ({b['time']:.1f}s)" for b in bad][:5],
+            "failed": blocking_checks, "bad": bad,
+            "minor": [{"check": p["check"], "text": p["text"]} for p in problems if p["severity"] == "minor"][:5]}
 
 
 def image_at(manifest: dict, t: float) -> str:
@@ -341,7 +374,8 @@ def summary(result: QAResult | None, retried: bool = False, vision_ran: bool = F
             "vision": ("pass" if result.vision.get("pass") else "fail") if result.vision
             else ("error" if vision_ran else "skipped"),
             "vision_failed": list(result.vision.get("failed") or []),
-            "vision_bad": list(result.vision.get("bad") or [])}
+            "vision_bad": list(result.vision.get("bad") or []),
+            "vision_minor": list(result.vision.get("minor") or [])}
 
 
 def qa_line(visual_qa: dict | None) -> str:
@@ -426,17 +460,83 @@ def croppable_logo(box) -> bool:
     return small and (y1 <= LOGO_EDGE or y0 >= 1 - LOGO_EDGE or x1 <= LOGO_EDGE or x0 >= 1 - LOGO_EDGE)
 
 
+# ההחלטה על כל תמונה נשמרת לפי ה-hash שלה (טבלה ב-DB): אותה תמונה = אותה החלטה, בכל וריאנט ובכל
+# ריצה (ה-vision לא עקבי - פעם "לוגו", פעם "ok"). שינוי בפרומפט / בכללים = VET_VERSION חדש
+VET_VERSION = "2"
+VET_TABLE = """
+CREATE TABLE IF NOT EXISTS image_vets (
+    image_hash TEXT PRIMARY KEY,   -- sha256 של קובץ התמונה + VET_VERSION
+    row TEXT NOT NULL,             -- התשובה של ה-vision לתמונה (JSON)
+    checked_at TEXT
+);
+"""
+
+
+def image_hash(path: Path) -> str:
+    import hashlib
+    return hashlib.sha256(Path(path).read_bytes() + f"\nvet={VET_VERSION}".encode()).hexdigest()
+
+
+def _vet_cache(db_path: Path | None, hashes: list[str]) -> dict[str, dict]:
+    import sqlite3
+    if not db_path or not hashes:
+        return {}
+    try:
+        with sqlite3.connect(db_path, timeout=30) as conn:
+            conn.executescript(VET_TABLE)
+            marks = ",".join("?" * len(hashes))
+            rows = conn.execute(f"SELECT image_hash, row FROM image_vets WHERE image_hash IN ({marks})", hashes)
+            return {h: json.loads(r) for h, r in rows}
+    except Exception as exc:   # cache שנכשל = שואלים את ה-vision שוב
+        log.warning("cache בדיקת התמונות: %s", type(exc).__name__)
+        return {}
+
+
+def _vet_store(db_path: Path | None, found: dict[str, dict]) -> None:
+    import sqlite3
+    from datetime import datetime
+    if not db_path or not found:
+        return
+    try:
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(db_path, timeout=30) as conn:
+            conn.executescript(VET_TABLE)
+            now = datetime.now().isoformat(timespec="seconds")
+            conn.executemany("INSERT OR REPLACE INTO image_vets VALUES (?, ?, ?)",
+                             [(h, json.dumps(r, ensure_ascii=False), now) for h, r in found.items()])
+    except Exception as exc:
+        log.warning("שמירת בדיקת התמונות: %s", type(exc).__name__)
+
+
 def vet_images(client, images: dict[str, Path], product: str, cfg: dict,
-               hints: dict | None = None) -> dict[str, str]:
+               hints: dict | None = None, db_path: Path | None = None) -> dict[str, str]:
     """{image_N: issue} לתמונות מקור שלא נכנסות לריל (לוגו, לא המוצר, מטושטשת, קולאז').
     קריאה אחת לכל המוצר; כשל = {} (לא חוסם - בדיקת הפריימים אחרי הרינדור עדיין רצה).
     לא פוסלים את כל התמונות: אם כולן מסומנות - {} (והבדיקה אחרי הרינדור תכשיל עם הסיבה).
     לוגו קטן בשוליים לא נפסל: hints[image_N]["logo"] = המלבן לחיתוך.
     hints (מילון שמתמלא) = לכל תמונה: scene (in_use / product), logo (לחיתוך), detail (פרט לתקריב),
-    product (מלבן המוצר - למרכז החיתוך בצילום עמוס)."""
+    product (מלבן המוצר - למרכז החיתוך בצילום עמוס).
+    db_path = cache לפי hash של התמונה: נשלחות ל-vision רק תמונות שלא נבדקו."""
     from src.content.writer import _create
-    if not client or not images:
+    if not images:
         return {}
+    hashes = {key: image_hash(path) for key, path in images.items()}
+    cached = _vet_cache(db_path, list(hashes.values()))
+    by_key = {key: dict(cached[h], image=key) for key, h in hashes.items() if h in cached}
+    todo = {key: path for key, path in images.items() if key not in by_key}
+    if todo and client:
+        fresh = _ask_vet(client, todo, product, cfg, _create)
+        if fresh is None:
+            return {}       # כשל בקריאה: לא חוסם (בדיקת הפריימים אחרי הרינדור עדיין רצה)
+        _vet_store(db_path, {hashes[k]: {f: v for f, v in r.items() if f != "image"} for k, r in fresh.items()})
+        by_key.update(fresh)
+    elif todo and not by_key:
+        return {}
+    return _vet_decide(list(by_key.values()), images, hints)
+
+
+def _ask_vet(client, images: dict[str, Path], product: str, cfg: dict, _create) -> dict[str, dict] | None:
+    """קריאה אחת ל-vision על התמונות שלא ב-cache. {image_N: row}, או None בכשל."""
     content: list[dict] = [{"type": "text", "text": f"המוצר: {product}"}]
     for key, path in images.items():
         content.append({"type": "text", "text": f"{key}:"})
@@ -453,13 +553,21 @@ def vet_images(client, images: dict[str, Path], product: str, cfg: dict,
         rows = json.loads(text).get("images") or []
     except Exception as exc:
         log.warning("בדיקת תמונות המקור נכשלה: %s", str(exc)[:200])
-        return {}
+        return None
+    return {str(r["image"]): r for r in rows if r.get("image") in images}
+
+
+def _vet_decide(rows: list[dict], images: dict[str, Path], hints: dict | None) -> dict[str, str]:
+    """ההחלטה לכל תמונה מתשובת ה-vision (או מה-cache). לוגו בלי מלבן = פוסלים (fail closed);
+    מלבן לוגו גם כשה-issue לא "logo" = לוגו (המודל סתר את עצמו)."""
     flagged: dict[str, str] = {}
     for r in rows:
         key = r.get("image")
         if key not in images:
             continue
         issue = r.get("issue")
+        if issue == "ok" and _box01(r.get("logo_box")):
+            issue = "logo"
         hint = {"scene": r.get("scene") if r.get("scene") in ("in_use", "product") else "product"}
         if _box01(r.get("detail_box")):
             hint["detail"] = _box01(r.get("detail_box"))

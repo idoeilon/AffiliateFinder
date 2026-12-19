@@ -464,6 +464,8 @@ def text_stats(size: tuple[int, int], boxes: list[Box]) -> tuple[bool, float]:
 
 # ---------- ניתוח ודירוג ----------
 
+FOCUS_PAD = 1.1       # תקריב על הפרט מה-vision: רוחב החלון = רוחב הפרט × זה
+FOCUS_MIN = 0.30      # ולפחות חלק כזה מרוחב התמונה (לא להגדיל יותר מדי)
 LOGO_MARGIN = 0.02    # מרווח מעבר ללוגו כשחותכים את הפס שלו (חלק מהצלע)
 
 
@@ -493,6 +495,12 @@ def _to_pixels(box01, size: tuple[int, int], origin: Box) -> Box | None:
     if box[2] - box[0] < 4 or box[3] - box[1] < 4:
         return None
     return box[0] - ox0, box[1] - oy0, box[2] - ox0, box[3] - oy0
+
+
+def _mostly_inside(box: Box, outer: Box, share: float = 0.5) -> bool:
+    """לפחות share משטח box בתוך outer."""
+    area = max(1, (box[2] - box[0]) * (box[3] - box[1]))
+    return overlap(box, outer) >= share * area
 
 
 def _hint_box(box01, size: tuple[int, int], origin: Box, trimmed: Box | None) -> Box | None:
@@ -548,6 +556,10 @@ def analyze(key: str, path: Path, workdir: Path, ocr: OcrBoxes | None = None,
             info.text_boxes = filter_boxes(img.size, list(ocr(path)))
         except Exception as exc:   # OCR שנכשל לא עוצר את הריל - מתייחסים לתמונה כנקייה
             log.warning("OCR נכשל ל-%s: %s", path.name, str(exc)[:200])
+    focus = _hint_box(hint.get("detail"), full_size, origin, info.trimmed)
+    if focus and info.text_boxes:
+        # כיתוב בתוך הפרט של המוצר (ספרות בצג, "UNIT" על כפתור) הוא חלק מהמוצר, לא טקסט שיווקי
+        info.text_boxes = [b for b in info.text_boxes if not _mostly_inside(b, focus)]
     info.big_text, area = text_stats(img.size, info.text_boxes)
     info.text_area = round(area, 4)
     info.clean_box = clean_region(img.size, info.text_boxes, info.bbox) if info.big_text else (0, 0, *img.size)
@@ -565,7 +577,6 @@ def analyze(key: str, path: Path, workdir: Path, ocr: OcrBoxes | None = None,
     if info.scene == "in_use" and info.cutout and not info.white_bg:
         # המוצר בשימוש: הסצנה (שולחן, אוכל) היא העניין - מציגים את הצילום, לא cutout
         info.cutout = info.cutout_box = None
-    focus = _hint_box(hint.get("detail"), full_size, origin, info.trimmed)
     if focus and not any(intersects(focus, b) for b in info.text_boxes):
         info.focus = focus
     product = _hint_box(hint.get("product"), full_size, origin, info.trimmed)
@@ -633,9 +644,10 @@ def detail_boxes(info: ImageInfo, count: int = 3, aspect: float = 9 / 16) -> lis
                (bx0 + (bx1 - bx0) * 0.3, by0 + (by1 - by0) * 0.7)]
     boxes: list[Box] = []
     if info.focus:
-        # תקריב על הפרט (צג, כפתורים): החלון הקטן שמכיל אותו עם מרווח, לפחות 35% מרוחב האזור
+        # תקריב על הפרט (צג, כפתורים): חלון צמוד (מרווח FOCUS_PAD), לפחות FOCUS_MIN מרוחב האזור.
+        # פרט רחב (צג) בחלון 9:16 - הרוחב קובע; מרווח גדול היה מושך את החלון לכל גובה התמונה
         fx0, fy0, fx1, fy1 = info.focus
-        fw = min(aw, max(aw * 0.35, (fx1 - fx0) * 1.5, (fy1 - fy0) * 1.5 * aspect))
+        fw = min(aw, max(aw * FOCUS_MIN, (fx1 - fx0) * FOCUS_PAD, (fy1 - fy0) * FOCUS_PAD * aspect))
         fh = fw / aspect
         if fh > ah:
             fh, fw = ah, ah * aspect

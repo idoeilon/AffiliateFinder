@@ -234,7 +234,7 @@ def test_validate_rejects_specific_day_in_draft():
 def test_vision_flags_frames_not_filling_screen_and_collages():
     ok = {"readable": True, "text_on_face": False, "cluttered": False, "text_matches_image": True,
           "fills_frame": True, "collage": False, "problems": []}
-    assert reel_qa.vision_verdict(ok) == {"pass": True, "reasons": [], "failed": [], "bad": []}
+    assert reel_qa.vision_verdict(ok) == {"pass": True, "reasons": [], "failed": [], "bad": [], "minor": []}
     strip = reel_qa.vision_verdict({**ok, "fills_frame": False})
     assert not strip["pass"] and strip["reasons"] == ["התמונה לא ממלאת את המסך"]
     assert not reel_qa.vision_verdict({**ok, "collage": True})["pass"]
@@ -247,3 +247,26 @@ def test_vision_frames_skip_whip_transitions():
     assert len(picked) == 6 and picked[0][0] == 0.0 and picked[-1][0] == 10.0
     assert all(abs(t - c) > reel_qa.CUT_GAP for t, _ in picked for c in (2.0, 4.0, 6.0, 8.0))
     assert reel_qa.pick_frames(frames, 6) == [frames[i] for i in (0, 4, 8, 12, 16, 20)]
+
+
+def test_vision_severity_only_blocking_blocks():
+    """רק בעיה blocking עוצרת; minor = הערה; ok = נבדק ותקין. סעיף שנכשל בלי הסבר = blocking."""
+    ok = {name: good for name, good in reel_qa.CHECKLIST.items()}
+    noise = reel_qa.vision_verdict({**ok, "fills_frame": False, "problems": [
+        {"check": "fills_frame", "severity": "ok", "text": "פריים 3: רקע סטודיו - תקין"},
+        {"check": "blurry", "severity": "ok", "text": "פריים 4: טשטוש מעבר - לא בעיה"},
+        {"check": "readable", "severity": "minor", "text": "פריים 2: הכיתוב מכסה קצת את הצג"}],
+        "bad_frames": [{"frame": 1, "issue": "blurry", "severity": "ok"}]}, [0.0, 2.0])
+    assert noise["pass"] and noise["bad"] == [] and noise["failed"] == []      # ok לא נשאר בכלל
+    assert noise["minor"] == [{"check": "readable", "text": "פריים 2: הכיתוב מכסה קצת את הצג"}]
+    real = reel_qa.vision_verdict({**ok, "logo": True, "problems": [
+        {"check": "logo", "severity": "blocking", "text": "פריים 5: לוגו בפינה"},
+        {"check": "readable", "severity": "minor", "text": "פריים 2: קצת קטן"}]})
+    assert not real["pass"] and real["reasons"] == ["פריים 5: לוגו בפינה"]
+    unexplained = reel_qa.vision_verdict({**ok, "text_on_face": True, "problems": [
+        {"check": "readable", "severity": "ok", "text": "קריא"}]})
+    assert not unexplained["pass"] and unexplained["reasons"] == ["טקסט על פנים"]
+    frame = reel_qa.vision_verdict({**ok, "problems": [], "bad_frames": [
+        {"frame": 2, "issue": "logo", "severity": "blocking"}]}, [0.0, 3.0])
+    assert not frame["pass"] and frame["bad"] == [{"time": 3.0, "issue": "logo"}]
+    assert "severity" in reel_qa.VISION_SCHEMA["properties"]["problems"]["items"]["required"]

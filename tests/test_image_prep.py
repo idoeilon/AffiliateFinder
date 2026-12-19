@@ -310,3 +310,14 @@ def test_vision_product_box_centers_busy_image(tmp_path):
     path = busy_product(tmp_path / "b.jpg")
     info = ip.analyze("image_1", path, tmp_path, hint={"scene": "in_use", "product": (0.5, 0.5, 0.9, 0.9)})
     assert info.bbox == (400, 400, 720, 720)
+
+
+def test_text_inside_product_detail_is_not_marketing_text(tmp_path):
+    """ספרות בצג של המשקל (OCR מזהה אותן) בתוך הפרט מה-vision: לא "טקסט גדול", והפרט נשאר לתקריב."""
+    path = busy_product(tmp_path / "b.jpg")
+    screen = (300, 560, 400, 620)                 # "186" בצג
+    hint = {"scene": "in_use", "detail": (0.35, 0.68, 0.55, 0.8)}
+    info = ip.analyze("image_1", path, tmp_path, lambda p: [screen], hint)
+    assert not info.big_text and info.text_boxes == [] and info.focus == (280, 544, 440, 640)
+    other = ip.analyze("image_2", path, tmp_path, lambda p: [screen])      # בלי hint - כמו קודם
+    assert other.text_boxes == [screen]

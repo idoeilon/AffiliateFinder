@@ -83,12 +83,20 @@ def _vision_checks(qa: dict) -> list[tuple]:
     bad = qa.get("vision_bad") or []
     removed = qa.get("removed_images") or []
     note = f" · הוצאו: {', '.join(r['image'] + ' (' + r['issue'] + ')' for r in removed)}" if removed else ""
+    # הערות minor - ליד השורה של הסעיף שלהן, בלי להכשיל. בעיות ok (נבדק ותקין) לא מוצגות בכלל
+    minor = [m for m in qa.get("vision_minor") or [] if isinstance(m, dict)]
+
+    def notes(checks: tuple) -> str:
+        found = [m["text"] for m in minor if m.get("check") in checks]
+        return f" · הערה: {'; '.join(found[:2])}" if found else ""
+
     out = [("full_frame", "fills_frame" not in failed,
-            "התמונה לא ממלאת את המסך" if "fills_frame" in failed else "מסך מלא")]
+            ("התמונה לא ממלאת את המסך" if "fills_frame" in failed else "מסך מלא") + notes(("fills_frame",)))]
     names = {"logo": "לוגו", "collage": "קולאז'", "wrong_product": "לא המוצר", "blurry": "מטושטש"}
     issues = [names[n] for n in ("logo", "collage", "wrong_product", "blurry") if n in failed]
     issues += [f"{b['issue']} ({b['time']:.1f}s)" for b in bad]
-    out.append(("clean_images", not issues, ("; ".join(issues) if issues else "תקין") + note))
+    out.append(("clean_images", not issues,
+                ("; ".join(issues) if issues else "תקין") + note + notes(tuple(names))))
     return out
 
 

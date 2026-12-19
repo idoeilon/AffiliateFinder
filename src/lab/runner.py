@@ -511,7 +511,7 @@ def render_variant(draft: Draft, variant: str, pdir: Path, ctx: Context, track=N
         if d.product.id not in ctx.excluded:
             ctx.budget.need(float(ctx.lab["estimates"]["vision_per_video"]), f"בדיקת התמונות של {d.product.id}")
             ctx.excluded[d.product.id] = vet_product_images(d, cfg, ctx.client,
-                                                            ctx.hints.setdefault(d.product.id, {}))
+                                                            ctx.hints.setdefault(d.product.id, {}), ctx.db)
         if ctx.excluded[d.product.id]:
             kwargs["exclude_images"] = sorted(ctx.excluded[d.product.id])
         if ctx.hints.get(d.product.id):
