@@ -55,11 +55,11 @@ def maker(tmp_path, monkeypatch):
     monkeypatch.setattr("src.finance.ledger.track_fal_usd", lambda *a, **k: spent.append(a[2]))
     ok = identity.IdentityResult(True, 0.9, 0.85, 8, 8, method="השוואה לקליפ המאומת")
 
-    def build(fal=None, check=ok, rng=None):
+    def build(fal=None, check=ok, rng=None, sync=None):
         clips = talk.load_library(_library(tmp_path))
         m = talk.TalkOpening(fal or FakeFal(), talk.talk_settings({}), clips, tmp_path / "noa.png",
                              tmp_path / "cache", rng=rng or random.Random(1), sface=lambda p: ok,
-                             consistency=lambda p, c: check)
+                             consistency=lambda p, c: check, sync=sync or (lambda video, audio: None))
         m.spent = spent
         return m
     return build
@@ -235,3 +235,27 @@ def test_cache_ignored_when_library_clip_was_replaced(maker, tmp_path):
     newer = first["intro"].stat().st_mtime + 60
     os.utime(clip.path, (newer, newer))               # הקליפ בספרייה הוחלף אחרי שה-cache נוצר
     assert m.cached(first["talk"]["text"]) is None
+
+
+def test_low_sync_score_retries_once_and_keeps_the_better(maker, tmp_path):
+    scores = iter([0.05, 0.41])
+    m = maker(sync=lambda video, audio: next(scores))
+    intro = m.opening(WORDS, tmp_path / "voice.mp3", tmp_path / "work")
+    assert len(m.fal.runs) == 2 and intro["talk"]["sync"] == 0.41 and intro["talk"]["sync_tries"] == [0.05, 0.41]
+    assert intro["talk"]["cost_usd"] == pytest.approx(2 * 1.6 * 0.0833, abs=1e-3) and len(m.spent) == 2
+    assert intro["intro"].exists() and not list((tmp_path / "cache").glob("*.try*.mp4"))
+
+
+def test_retry_worse_keeps_the_first(maker, tmp_path):
+    scores = iter([0.2, 0.1])
+    m = maker(sync=lambda video, audio: next(scores))
+    intro = m.opening(WORDS, tmp_path / "voice.mp3", tmp_path / "work")
+    assert len(m.fal.runs) == 2 and intro["talk"]["sync"] == 0.2
+
+
+@pytest.mark.parametrize("score", [0.36, None])
+def test_good_or_unmeasured_sync_needs_one_lipsync(maker, tmp_path, score):
+    """מעל הסף - בלי ניסיון נוסף; לא נמדד (ה-Pi, בלי mediapipe) - לא חוסם ולא משלם עוד."""
+    m = maker(sync=lambda video, audio: score)
+    intro = m.opening(WORDS, tmp_path / "voice.mp3", tmp_path / "work")
+    assert len(m.fal.runs) == 1 and intro["talk"]["sync"] == score

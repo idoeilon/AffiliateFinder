@@ -58,6 +58,9 @@ TALK_DEFAULTS = {
     # והשוואה לקליפ המקורי (החלק העליון של הפנים כמעט זהה אחרי lip-sync). כיול על lip-sync אמיתי:
     # מול הקליפ המקורי 0.96-0.97, מול קליפים אחרים של נועה מהספרייה 0.73-0.85
     "identity": {"threshold": 0.60, "frames": 8, "consistency": 0.92},
+    # שער סנכרון פה-קול (src/avatar/mouth.py): מתחת ל-min - lip-sync נוסף אחד (~$0.17), ונשאר הטוב
+    # מהשניים. בלי mediapipe (ה-Pi) - לא נמדד ולא חוסם
+    "sync_gate": {"min": 0.25, "retries": 1},
 }
 
 
@@ -164,8 +167,9 @@ class TalkOpening:
     """פתיחת "נועה מדברת" לריל: בחירה מהספרייה, lip-sync, בדיקת זהות, cache."""
 
     def __init__(self, fal: FalAvatar, cfg: dict, clips: list[LibraryClip], reference: Path, cache_dir: Path,
-                 ffmpeg: str = "ffmpeg", rng=random, sface=None, consistency=None):
-        """sface(path) / consistency(path, clip) -> IdentityResult: לבדיקות (ברירת מחדל: האמיתיות)."""
+                 ffmpeg: str = "ffmpeg", rng=random, sface=None, consistency=None, sync=None):
+        """sface(path) / consistency(path, clip) -> IdentityResult, sync(video, audio) -> float | None:
+        לבדיקות (ברירת מחדל: האמיתיות)."""
         if not clips:
             raise TalkError("ספריית נועה מדברת ריקה")
         self.fal = fal
@@ -177,6 +181,7 @@ class TalkOpening:
         self.rng = rng
         self._sface = sface
         self._consistency = consistency
+        self._sync = sync
 
     # ----- cache ו"לא פעמיים ברצף" -----
 
@@ -246,13 +251,18 @@ class TalkOpening:
         found = self.cached(text)
         cost = 0.0
         identity_text = ""
+        tries: list = []
         if found:
             out, clip = found
             log.info("נועה מדברת מה-cache: \"%s\" (%s)", text, clip.name)
+            try:   # מדד הסנכרון לדיווח בלבד (חינם, מקומי) - בלי lip-sync נוסף
+                score = self.sync_score(out, cut_audio(voice, seconds, workdir / "talk_hook.mp3", self.ffmpeg))
+            except (AvatarError, OSError):
+                score = None
         else:
             fitting = [c for c in self.clips if (c.seconds or 4.0) - 0.2 >= seconds] or self.clips
             clip = pick(fitting, self.last(), self.rng, emotion_for(hook_type))
-            out, cost, identity_text = self._make(clip, text, seconds, voice, workdir)
+            out, cost, identity_text, score, tries = self._make(clip, text, seconds, voice, workdir)
         self._remember(clip)
         clip_seconds = _clip_seconds(out, self.ffmpeg)
         intro_seconds, hook_end, next_start = intro_window(words, text, seconds, clip_seconds)
@@ -260,37 +270,70 @@ class TalkOpening:
                 "crossfade": float(self.cfg["crossfade"]), "intro_faces": [clip.face_box()],
                 "talk": {"clip": clip.name, "emotion": clip.emotion, "text": text, "cost_usd": cost,
                          "identity": identity_text, "hook_end": hook_end, "next_start": next_start,
-                         "clip_seconds": round(clip_seconds, 3)}}
+                         "clip_seconds": round(clip_seconds, 3), "sync": score, "sync_tries": tries}}
+
+    def sync_score(self, video: Path, audio: Path) -> float | None:
+        if self._sync is not None:
+            return self._sync(video, audio)
+        from src.avatar.mouth import sync_score
+        return sync_score(video, audio, self.ffmpeg)
 
     def _make(self, clip: LibraryClip, text: str, seconds: float, voice: Path,
-              workdir: Path) -> tuple[Path, float, str]:
+              workdir: Path) -> tuple[Path, float, str, float | None, list]:
+        """lip-sync + בדיקת זהות + שער הסנכרון. מחזיר (קליפ, עלות, זהות, מדד סנכרון, המדדים של כל ניסיון)."""
         c = self.cfg
+        gate = {**TALK_DEFAULTS["sync_gate"], **(c.get("sync_gate") or {})}
         workdir.mkdir(parents=True, exist_ok=True)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         out = self.cache_dir / f"talk_{self._hook_key(text)}_{clip.name}.mp4"
-        tmp = out.with_suffix(".part.mp4")
         try:
             audio = cut_audio(voice, seconds, workdir / "talk_hook.mp3", self.ffmpeg)
             # sync-lipsync מקבל רק כתובות https ציבוריות: שני הקבצים מועלים לאחסון של fal
             payload = {"video_url": self.fal.upload(clip.path), "audio_url": self.fal.upload(audio),
                        "sync_mode": c["sync_mode"]}
-            log.info("נועה מדברת: lip-sync (%s, %s) - \"%s\"", c["lipsync_model"], clip.name, text)
-            result = self.fal.run(c["lipsync_model"], payload)
-            self.fal.save_video(result, tmp)
         except AvatarError as exc:
-            tmp.unlink(missing_ok=True)
             raise TalkError(str(exc)) from None
-        billed = _duration(result) or seconds
-        cost = round(billed * float(c["lipsync_per_second"]), 4)
-        from src.finance.ledger import track_fal_usd
-        track_fal_usd(billed, "seconds", cost, f"{c['lipsync_model']} (נועה מדברת)")
-        try:
-            identity_text = self.verify(tmp, clip)
-        except (TalkError, IdentityError, OSError) as exc:
-            tmp.replace(out.with_name(out.stem + ".rejected.mp4"))   # לא נשאר ב-cache
-            raise TalkError(f"בדיקת הזהות נכשלה: {exc}") from None
+        cost, best, tries = 0.0, None, []
+        for attempt in range(1 + max(0, int(gate["retries"]))):
+            tmp = out.with_name(f"{out.stem}.try{attempt}.mp4")
+            try:
+                log.info("נועה מדברת: lip-sync (%s, %s) - \"%s\"%s", c["lipsync_model"], clip.name, text,
+                         f" - ניסיון {attempt + 1}" if attempt else "")
+                result = self.fal.run(c["lipsync_model"], payload)
+                self.fal.save_video(result, tmp)
+            except AvatarError as exc:
+                tmp.unlink(missing_ok=True)
+                if best:
+                    break          # הניסיון החוזר נכשל - נשארים עם הראשון
+                raise TalkError(str(exc)) from None
+            billed = _duration(result) or seconds
+            price = round(billed * float(c["lipsync_per_second"]), 4)
+            cost += price
+            from src.finance.ledger import track_fal_usd
+            track_fal_usd(billed, "seconds", price, f"{c['lipsync_model']} (נועה מדברת)")
+            try:
+                identity_text = self.verify(tmp, clip)
+            except (TalkError, IdentityError, OSError) as exc:
+                tmp.replace(out.with_name(out.stem + ".rejected.mp4"))   # לא נשאר ב-cache
+                if best:
+                    break
+                raise TalkError(f"בדיקת הזהות נכשלה: {exc}") from None
+            score = self.sync_score(tmp, audio)
+            tries.append(score)
+            if best is None or (score is not None and (best[2] is None or score > best[2])):
+                if best:
+                    best[0].unlink(missing_ok=True)
+                best = (tmp, identity_text, score)
+            else:
+                tmp.unlink(missing_ok=True)
+            if score is None or score >= float(gate["min"]):
+                break
+            log.info("נועה מדברת: סנכרון פה-קול %.2f מתחת ל-%.2f", score, float(gate["min"]))
+        tmp, identity_text, score = best
         tmp.replace(out)
-        return out, cost, identity_text
+        log.info("נועה מדברת: סנכרון פה-קול %s (ניסיונות: %s)", "לא נמדד" if score is None else f"{score:.2f}",
+                 ", ".join("-" if t is None else f"{t:.2f}" for t in tries))
+        return out, round(cost, 4), identity_text, score, tries
 
 
 def build_talk(config: dict, credentials: dict, cache_dir: Path, options: dict | None = None,

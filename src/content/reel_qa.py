@@ -203,7 +203,8 @@ VISION_SYSTEM = (
     "אתה בודק QA ויזואלי של ריל אנכי (Reels) לפני פרסום. תקבל פריימים מייצגים ואת טקסט הקריינות.\n"
     "צ'קליסט:\n"
     "1. קריאוּת: הטקסט על המסך קריא (גודל, ניגודיות, לא חתוך)\n"
-    "2. טקסט על פנים: שום טקסט לא מכסה פנים של אדם\n"
+    "2. טקסט על פנים: שום כיתוב שלנו (כתוביות / כרטיס) לא מכסה פנים של אדם אמיתי שמופיע בפריים.\n"
+    "   בלי פנים של אדם בפריים - תקין. כותרת או טקסט שהם חלק מתמונת המוצר - לא כאן, ראו סעיף 10\n"
     "3. עומס: לכל היותר שכבת טקסט אחת בכל פריים, המסך לא עמוס\n"
     "4. התאמה: הטקסט מתאים למה שרואים בתמונה (אותו מוצר, לא סותר)\n"
     "5. מסך מלא: התמונה ממלאת את כל הפריים - בלי פס מטושטש, פס לבן / צבע אחיד או פסים שחורים\n"
@@ -214,12 +215,15 @@ VISION_SYSTEM = (
     "8. המוצר: כל פריים של מוצר מראה את המוצר שבשם המוצר - לא מוצר אחר (למשל מתקן צלחות כשהמוצר\n"
     "   הוא מתקן לספוג). פריים של האישה שמדברת בפתיחה (נועה) תקין\n"
     "9. חדות: המוצר לא מטושטש (טשטוש קצר של תנועת מעבר - בכוונה, לא בעיה)\n"
-    "bad_frames: לכל פריים עם בעיה בסעיפים 6-9 - מספר הפריים, הסוג (collage / logo / not_product /\n"
-    "blurry) וחומרה. בלי בעיות כאלה - רשימה ריקה.\n"
+    "10. טקסט שיווקי: אין פריים שתמונת המוצר בו היא גרפיקה שיווקית - כותרת גדולה (\"3-IN-1\"),\n"
+    "    אינפוגרפיקה (אייקונים עם כיתובים) או שרטוט מידות (\"5cm\" עם חיצים). הכתוביות שלנו וכרטיס\n"
+    "    המחיר - לא נחשבים. ספרות על הצג של המוצר עצמו - חלק מהמוצר, תקין\n"
+    "bad_frames: לכל פריים עם בעיה בסעיפים 6-10 - מספר הפריים, הסוג (collage / logo / not_product /\n"
+    "blurry / text_graphic) וחומרה. בלי בעיות כאלה - רשימה ריקה.\n"
     "לכל סעיף תשובת כן/לא. problems: לכל סעיף שסימנת כבעיה (ולכל הערה אחרת) - check (שם הסעיף,\n"
     "או other), text (בעברית, קצר, עם מספר הפריים) ו-severity:\n"
     "- blocking: צופה היה שם לב והריל לא ראוי לפרסום (טקסט לא קריא, טקסט על פנים, מוצר אחר,\n"
-    "  לוגו, קולאז', פס לבן / שחור אמיתי, מוצר מטושטש באמת)\n"
+    "  לוגו, קולאז', פס לבן / שחור אמיתי, מוצר מטושטש באמת, כותרת שיווקית / שרטוט מידות מהמקור)\n"
     "- minor: פגם קטן שלא מונע פרסום (כיתוב שמכסה קצת מהמוצר, צפיפות קלה)\n"
     "- ok: בדקת ומצאת שזה תקין או מכוון (טשטוש של מעבר, רקע סטודיו, גוון דהוי בשלב הבעיה).\n"
     "  עדיף לא לרשום, ואם רשמת - ok, והסעיף עצמו מסומן תקין.\n"
@@ -237,14 +241,16 @@ CHECKLIST = {   # שדה -> הערך התקין
     "logo": False,             # לוגו של מותג / מוכר / סימן מים
     "wrong_product": False,    # פריים של מוצר אחר
     "blurry": False,           # המוצר מטושטש (לא מעבר)
+    "text_graphic": False,     # כותרת שיווקית / אינפוגרפיקה / שרטוט מידות מתמונת המקור
 }
 # בעיות של תמונה מסוימת: התמונה יוצאת מהריל ומרנדרים מחדש (visual_qa ב-src/content/runner.py)
-IMAGE_ISSUES = ("collage", "logo", "not_product", "blurry")
-ISSUE_NAMES = {"collage": "קולאז'", "logo": "לוגו", "not_product": "לא המוצר", "blurry": "מטושטשת"}
+IMAGE_ISSUES = ("collage", "logo", "not_product", "blurry", "text_graphic")
+ISSUE_NAMES = {"collage": "קולאז'", "logo": "לוגו", "not_product": "לא המוצר", "blurry": "מטושטשת",
+               "text_graphic": "טקסט שיווקי / שרטוט"}
 CHECK_NAMES = {"readable": "טקסט לא קריא", "text_on_face": "טקסט על פנים", "cluttered": "עומס טקסט",
                "text_matches_image": "הטקסט לא מתאים לתמונה", "fills_frame": "התמונה לא ממלאת את המסך",
                "collage": "קולאז' בריל", "logo": "לוגו של מותג / מוכר", "wrong_product": "תמונה שאינה המוצר",
-               "blurry": "המוצר מטושטש"}
+               "blurry": "המוצר מטושטש", "text_graphic": "כותרת שיווקית / אינפוגרפיקה / שרטוט מידות"}
 
 # חומרה לכל בעיה: רק blocking עוצר את "מוכן"; minor נשמר כהערה; ok = נבדק ותקין (למשל טשטוש מעבר)
 SEVERITIES = ("blocking", "minor", "ok")
@@ -360,7 +366,8 @@ def _verdict(failed: list[str], blocking: list[dict], bad: list[dict], minor: li
 
 # "מטושטשת" ו"קולאז'" של ה-vision נחשבים רק כשבדיקה דטרמיניסטית מסכימה (image_prep: מדד חדות,
 # זיהוי קו הפרדה). אחרת - מתעלמים (ה-vision טועה בהם: התזה של מים, תנועת מעבר)
-DETERMINISTIC = ("blurry", "collage")
+DETERMINISTIC = ("blurry", "collage", "text_graphic")   # "text_graphic" = שטח הטקסט ב-OCR
+FRAME_ONLY = ("text_graphic",)   # נחשב רק עם פריים מאושר (התמונה שמוצגת בו מסומנת ב-OCR)
 
 
 def confirm_images(vision: dict, manifest: dict) -> dict:
@@ -377,8 +384,16 @@ def confirm_images(vision: dict, manifest: dict) -> dict:
 
     bad = [b for b in vision.get("bad") or []
            if b["issue"] not in DETERMINISTIC or confirmed(b["issue"], image_at(manifest, b["time"]))]
-    failed = [n for n in vision.get("failed") or [] if n not in DETERMINISTIC or confirmed(n)]
-    blocking = [p for p in vision.get("blocking") or [] if p["check"] not in DETERMINISTIC or confirmed(p["check"])]
+    # "text_graphic" שייך לפריים מסוים: סעיף כללי בלי פריים מאושר - לא נחשב (ה-vision מסמן לפעמים את
+    # כרטיס המחיר / הכתוביות שלנו ומסביר בעצמו שזה לא נחשב)
+    framed = {b["issue"] for b in bad}
+
+    def kept(name: str) -> bool:
+        if name not in DETERMINISTIC:
+            return True
+        return name in framed if name in FRAME_ONLY else confirmed(name)
+    failed = [n for n in vision.get("failed") or [] if kept(n)]
+    blocking = [p for p in vision.get("blocking") or [] if kept(p["check"])]
     ignored = ([f"{b['issue']} ({b['time']:.1f}s)" for b in vision.get("bad") or [] if b not in bad]
                + [n for n in vision.get("failed") or [] if n not in failed])
     if not ignored and len(blocking) == len(vision.get("blocking") or []):
@@ -411,7 +426,9 @@ def summary(result: QAResult | None, retried: bool = False, vision_ran: bool = F
             else ("error" if vision_ran else "skipped"),
             "vision_failed": list(result.vision.get("failed") or []),
             "vision_bad": list(result.vision.get("bad") or []),
-            "vision_minor": list(result.vision.get("minor") or [])}
+            "vision_minor": list(result.vision.get("minor") or []),
+            "vision_blocking": list(result.vision.get("blocking") or []),
+            "vision_reasons": list(result.vision.get("reasons") or [])[:5]}
 
 
 def qa_line(visual_qa: dict | None) -> str:
@@ -433,7 +450,10 @@ VET_SYSTEM = (
     "- not_product: המוצר העיקרי בתמונה הוא לא המוצר שבשם (מוצר אחר, אביזר אחר, מוצר של מותג אחר)\n"
     "- blurry: המוצר מטושטש או באיכות נמוכה מאוד\n"
     "- collage: התמונה מורכבת מכמה צילומים (לפני / אחרי, רשת, זה מעל זה)\n"
-    "- ok: אף אחד מאלה. טקסט שיווקי על התמונה - לא הבעיה שלך כאן (מטופל בנפרד).\n"
+    "- text_graphic: התמונה היא בעיקר גרפיקה שיווקית - כותרת גדולה (\"3-IN-1\", \"20 BAR\"),\n"
+    "  אינפוגרפיקה (אייקונים עם כיתובים, רשימת יתרונות) או שרטוט מידות (\"21.5cm\" עם חיצים).\n"
+    "  ספרות על הצג של המוצר או כיתוב קטן על הכפתורים - חלק מהמוצר, לא text_graphic\n"
+    "- ok: אף אחד מאלה.\n"
     "סמן רק בעיה ברורה שצופה היה שם לב אליה.\n"
     "logo_box: כשיש לוגו - המלבן שלו [x0, y0, x1, y1] בשברים 0-1 מרוחב / גובה התמונה (0,0 = למעלה\n"
     "משמאל), כולל כל הלוגואים בתמונה. בלי לוגו - רשימה ריקה.\n"
@@ -510,7 +530,7 @@ def _needs_logo_recheck(row: dict) -> bool:
 
 # ההחלטה על כל תמונה נשמרת לפי ה-hash שלה (טבלה ב-DB): אותה תמונה = אותה החלטה, בכל וריאנט ובכל
 # ריצה (ה-vision לא עקבי - פעם "לוגו", פעם "ok"). שינוי בפרומפט / בכללים = VET_VERSION חדש
-VET_VERSION = "3"     # 3: לוגו בלי מלבן נשאל שוב (תשובות ישנות נשמרו בלי השאלה החוזרת)
+VET_VERSION = "4"     # 3: לוגו בלי מלבן נשאל שוב; 4: text_graphic (כותרת / אינפוגרפיקה / שרטוט מידות)
 VET_TABLE = """
 CREATE TABLE IF NOT EXISTS image_vets (
     image_hash TEXT PRIMARY KEY,   -- sha256 של קובץ התמונה + VET_VERSION

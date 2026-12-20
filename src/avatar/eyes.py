@@ -1,7 +1,8 @@
 """עיניים פקוחות בקליפ מדבר: Eye Aspect Ratio (EAR) לכל פריים ובחירת חלון בלי עיניים עצומות.
 
 Veo נוטה "לשחק" אנחה עם עיניים עצומות, בעיקר בהתחלה. מכל קליפ של 4 שניות בוחרים את החלון באורך
-ה-hook עם הכי מעט פריימים של עיניים עצומות. חלון נפסל אם יש בו עיניים עצומות ברצף יותר מ-0.15s,
+ה-hook עם הכי מעט פריימים של עיניים עצומות, ומבין החלונות שעוברים - זה שהפה בו הכי שקט (סגור / לא זז):
+פה שזז בעצמו בקליפ הבסיס "נלחם" ב-lip-sync (נמדד 19.12.2026, src/avatar/mouth.py). חלון נפסל אם יש בו עיניים עצומות ברצף יותר מ-0.15s,
 או יותר מ-10% מהפריימים עצומים, או זהות (חציון SFace מול הקנונית) מתחת ל-0.75. תמיד מדלגים על
 0.5 השניות הראשונות.
 
@@ -38,6 +39,7 @@ class Frame:
     t: float
     ear: float | None            # None = לא נמצאו פנים
     identity: float | None = None
+    mouth: float | None = None   # פתיחת הפה (src/avatar/mouth.py), None = לא נמדד
 
     @property
     def closed(self) -> bool:
@@ -53,6 +55,8 @@ class Window:
     identity: float
     identity_min: float
     reasons: list[str] = field(default_factory=list)
+    mouth_motion: float = 0.0    # תנועת הפה הממוצעת בין פריימים
+    mouth_open: float = 0.0      # חלק הפריימים עם פה פתוח
 
     @property
     def ok(self) -> bool:
@@ -84,12 +88,15 @@ def judge(frames: list[Frame], fps: float, start: float, end: float) -> Window:
         reasons.append(f"{share:.0%} מהפריימים עם עיניים עצומות")
     if idn < MIN_IDENTITY:
         reasons.append(f"זהות {idn:.2f} מתחת ל-{MIN_IDENTITY}")
+    from src.avatar.mouth import motion
+    moves, opened = motion([f.mouth for f in inside])
     return Window(round(start, 3), round(end, 3), round(share, 3), round(run, 3), round(idn, 3),
-                  round(min(ids), 3) if ids else 0.0, reasons)
+                  round(min(ids), 3) if ids else 0.0, reasons, round(moves, 4), round(opened, 3))
 
 
 def best_window(frames: list[Frame], fps: float, length: float, duration: float) -> Window | None:
-    """החלון באורך length עם הכי מעט פריימים עצומים (שובר שוויון: זהות גבוהה, ואז מוקדם יותר).
+    """החלון שעובר (עיניים + זהות) עם הפה הכי שקט: הכי מעט תנועת פה, ואז הכי מעט פה פתוח. אחר כך
+    הכי מעט פריימים עצומים, זהות גבוהה, ומוקדם יותר. בלי מדידת פה - כמו קודם (עיניים, זהות, מוקדם).
 
     מחזיר את החלון הכי טוב גם אם נפסל (window.reasons מסביר למה); None אם הקליפ קצר מדי.
     """
@@ -101,7 +108,8 @@ def best_window(frames: list[Frame], fps: float, length: float, duration: float)
     start = SKIP_START
     while start <= last + 1e-6:
         w = judge(frames, fps, start, start + length)
-        key = (not w.ok, w.closed_share, w.closed_run, -w.identity, w.start)
+        key = (not w.ok, round(w.mouth_motion, 3), round(w.mouth_open, 2), w.closed_share, w.closed_run,
+               -w.identity, w.start)
         if best is None or key < best[0]:
             best = (key, w)
         start += step
@@ -114,6 +122,8 @@ def measure(video: Path, model: Path, matcher=None, identity_every: int = 3) -> 
     import mediapipe as mp
     from mediapipe.tasks.python import BaseOptions
     from mediapipe.tasks.python import vision
+
+    from src.avatar.mouth import opening
 
     options = vision.FaceLandmarkerOptions(base_options=BaseOptions(model_asset_path=str(model)),
                                            running_mode=vision.RunningMode.VIDEO, num_faces=1)
@@ -129,16 +139,17 @@ def measure(video: Path, model: Path, matcher=None, identity_every: int = 3) -> 
             h, w = bgr.shape[:2]
             image = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
             found = marker.detect_for_video(image, int(n * 1000 / fps))
-            value = None
+            value = mouth = None
             if found.face_landmarks:
                 lm = found.face_landmarks[0]
                 pts = lambda idx: [(lm[i].x * w, lm[i].y * h) for i in idx]  # noqa: E731
                 value = round((ear(pts(RIGHT_EYE)) + ear(pts(LEFT_EYE))) / 2, 4)
+                mouth = round(opening(lm, w, h), 4)
             score = None
             if matcher is not None and n % identity_every == 0:
                 score = matcher.score(bgr)
                 score = None if score is None else round(score, 3)
-            frames.append(Frame(round(n / fps, 4), value, score))
+            frames.append(Frame(round(n / fps, 4), value, score, mouth))
             n += 1
     cap.release()
     return frames, fps

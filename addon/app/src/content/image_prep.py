@@ -85,10 +85,23 @@ class ImageInfo:
     scene: str = "product"                # in_use (המוצר בשימוש) / product (המוצר לבד) - מה-vision
     sharpness: int = 255                  # עוצמת הקצוות (אחוזון 99) - ראו sharpness()
     focus: Box | None = None              # הפרט המעניין (צג, כפתורים) - לתקריב, מה-vision
+    raw_text_area: float = 0.0            # שטח הטקסט לפני הפטור של הפרט (לאישור "text_graphic")
+    raw_text_boxes: list[Box] = field(default_factory=list)   # מלבני הטקסט לפני הפטור
 
     @property
     def blurry(self) -> bool:
         return self.sharpness < BLUR_EDGE
+
+    @property
+    def text_graphic(self) -> bool:
+        """טקסט (לפי ה-OCR, לפני הפטור של הפרט) באזור שמוצג בריל - לפחות TEXT_GRAPHIC_AREA ממנו.
+        תמונה עם כותרת שהריל מציג רק את החלק הנקי שלה - לא נחשבת."""
+        if not self.clean_box:
+            return False
+        x0, y0, x1, y1 = self.clean_box
+        shown = sum(max(0, min(b[2], x1) - max(b[0], x0)) * max(0, min(b[3], y1) - max(b[1], y0))
+                    for b in self.raw_text_boxes)
+        return shown >= TEXT_GRAPHIC_AREA * max(1, (x1 - x0) * (y1 - y0))
 
     @property
     def white_bg(self) -> bool:
@@ -474,6 +487,10 @@ FOCUS_MIN = 0.30      # ולפחות חלק כזה מרוחב התמונה (לא
 # חדות: אחוזון 99 של עוצמת הקצוות (Laplacian) בגרסה של 512px. צילום חד (גם נירוסטה חלקה) ~120-128;
 # טשטוש של רדיוס 2 ומעלה יורד מתחת ל-40. "מטושטשת" מה-vision פוסלת תמונה רק אם המדד מסכים
 BLUR_EDGE = 45
+# "text_graphic" (כותרת שיווקית / אינפוגרפיקה / שרטוט מידות) מה-vision פוסל רק אם ה-OCR מסכים: טקסט על
+# לפחות 2% מהתמונה (לפני הפטור של הפרט). נמדד: צילומי מוצר בלי טקסט 0-0.8%; שרטוטי מידות 2.5%-4.9%;
+# "3-IN-1" 17%. צג המשקל עם ספרות - 4.4%, ולכן צריך גם את התווית של ה-vision (שלא מסמנת צג)
+TEXT_GRAPHIC_AREA = 0.02
 LOGO_MARGIN = 0.02    # מרווח מעבר ללוגו כשחותכים את הפס שלו (חלק מהצלע)
 # "לוגו" על שטח חלק (נירוסטה, רקע): לוגו אמיתי = טקסט / סמל, עם ניגוד וקצוות. מדידה על הסקלה:
 # לוגואים אמיתיים - סטיית תקן 54-76 ו-19%-32% קצוות חזקים; נירוסטה ריקה - 2.6 ו-3%
@@ -525,10 +542,30 @@ def sharpness(img) -> int:
     return 0
 
 
-def deterministic_issue(path: Path, issue: str) -> bool:
-    """אישור דטרמיניסטי ל-"blurry" / "collage" של ה-vision: מדד החדות / זיהוי קו ההפרדה.
-    סוג אחר - True (אין בדיקה דטרמיניסטית, סומכים על ה-vision)."""
+_OCR: list = []    # פונקציית ה-OCR לאישור "text_graphic" (נבנית פעם אחת)
+
+
+def raw_text_area(path: Path, ocr: OcrBoxes | None = None) -> float | None:
+    """חלק התמונה שהטקסט מכסה לפי ה-OCR (כל התמונה, בלי פטורים). None = אין OCR."""
     from PIL import Image
+    if ocr is None:
+        if not _OCR:
+            _OCR.append(make_ocr_boxes())
+        ocr = _OCR[0]
+    if ocr is None:
+        return None
+    with Image.open(path) as raw:
+        size = raw.size
+    return text_stats(size, filter_boxes(size, list(ocr(path))))[1]
+
+
+def deterministic_issue(path: Path, issue: str, ocr: OcrBoxes | None = None) -> bool:
+    """אישור דטרמיניסטי ל-"blurry" / "collage" / "text_graphic" של ה-vision: מדד החדות / זיהוי קו
+    ההפרדה / שטח הטקסט ב-OCR. סוג אחר (או אין OCR) - True (סומכים על ה-vision)."""
+    from PIL import Image
+    if issue == "text_graphic":
+        area = raw_text_area(path, ocr)
+        return True if area is None else area >= TEXT_GRAPHIC_AREA
     if issue not in ("blurry", "collage"):
         return True
     with Image.open(path) as raw:
@@ -617,6 +654,8 @@ def analyze(key: str, path: Path, workdir: Path, ocr: OcrBoxes | None = None,
             info.text_boxes = filter_boxes(img.size, list(ocr(path)))
         except Exception as exc:   # OCR שנכשל לא עוצר את הריל - מתייחסים לתמונה כנקייה
             log.warning("OCR נכשל ל-%s: %s", path.name, str(exc)[:200])
+    info.raw_text_boxes = list(info.text_boxes)
+    info.raw_text_area = round(text_stats(img.size, info.text_boxes)[1], 4)
     focus = _hint_box(hint.get("detail"), full_size, origin, info.trimmed)
     if focus and info.text_boxes:
         # כיתוב בתוך הפרט של המוצר (ספרות בצג, "UNIT" על כפתור) הוא חלק מהמוצר, לא טקסט שיווקי

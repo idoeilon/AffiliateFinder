@@ -247,6 +247,7 @@ def plan_body(start: float, end: float, gaps: list[float], kinds: list[str] | No
 
 
 MAX_REPEAT = 2    # אותה תמונה לכל היותר פעמיים ברצף
+MAX_PER_VIDEO = 3   # ואותה תמונה לכל היותר ב-3 shots בכל הסרטון (כשיש תמונות אחרות)
 
 
 def _look(shot: Shot) -> tuple:
@@ -266,6 +267,8 @@ def _to_detail(shot: Shot, box: Box) -> None:
 
 def diversify(shots: list[Shot], picker: _Picker) -> None:
     """חוקי ה-shots אחרי התכנון, לפי הסדר:
+    0. אותה תמונה לכל היותר ב-MAX_PER_VIDEO shots בכל הסרטון: מעבר לזה - תמונה שעוד לא הגיעה לתקרה
+       (רחב אם מותר להציג אותה במלואה, אחרת תקריב). כשכל התמונות בתקרה - נשאר (אין ברירה).
     1. אותה תמונה לא יותר מ-MAX_REPEAT פעמים ברצף (מחליפים לתמונה הכי פחות בשימוש; אין תמונה
        שמותר להציג במלואה - תקריב מתמונה אחרת).
     2. צילום בשימוש עם פרט (המשקל מתחת לצלחת): לכל היותר MAX_WIDE_IN_USE shots רחבים, השאר על הפרט
@@ -283,14 +286,29 @@ def diversify(shots: list[Shot], picker: _Picker) -> None:
         return not capped(key) or wide.get(key, 0) < MAX_WIDE_IN_USE
 
     body = [s for s in shots if s.kind not in ("hidden", "card")]
+
+    def room(used: list[str], exclude: str) -> list:
+        return [x for x in picker.infos if x.key != exclude and picker.boxes.get(x.key)
+                and used.count(x.key) < MAX_PER_VIDEO]
+
     for i, shot in enumerate(body):
         used = [b.image for b in body[:i]]
+        if used.count(shot.image) >= MAX_PER_VIDEO and room(used, shot.image):
+            alt = min(room(used, shot.image), key=lambda x: used.count(x.key))
+            wide_alt = not shot.box and alt in picker.full and wide_ok(alt.key)
+            shot.image = alt.key
+            if not wide_alt:
+                _to_detail(shot, picker.boxes[alt.key][0])
+            if shot.kind == "parallax" and not alt.cutout:
+                shot.kind = "hero"
         recent = body[max(0, i - MAX_REPEAT):i]
         if len(recent) == MAX_REPEAT and all(r.image == shot.image for r in recent):
             pool = picker.infos if shot.box else picker.full
             others = [x for x in pool if x.key != shot.image and picker.boxes.get(x.key)
                       and (shot.box or wide_ok(x.key))]
             close = [x for x in picker.infos if x.key != shot.image and picker.boxes.get(x.key)]
+            others = [x for x in others if used.count(x.key) < MAX_PER_VIDEO] or others
+            close = [x for x in close if used.count(x.key) < MAX_PER_VIDEO] or close
             if others or close:
                 alt = min(others or close, key=lambda x: used.count(x.key))   # הכי פחות בשימוש
                 shot.image = alt.key
@@ -311,6 +329,7 @@ def diversify(shots: list[Shot], picker: _Picker) -> None:
                 _to_detail(shot, min(boxes, key=lambda b: taken.count(b)))
             else:
                 alts = [x for x in picker.infos if x.key != shot.image and picker.boxes.get(x.key)]
+                alts = [x for x in alts if used.count(x.key) < MAX_PER_VIDEO] or alts
                 if alts:
                     alt = min(alts, key=lambda x: used.count(x.key))
                     shot.image = alt.key
@@ -538,6 +557,22 @@ def hero_plate(info: ImageInfo, out: Path, problem: bool = False) -> tuple[Path,
     return out, (min(1.0, max(0.0, focus[0])), min(1.0, max(0.0, focus[1]))), pw > W + 2
 
 
+def _white_crop_on_studio(crop):
+    """תקריב שהרקע שלו לבן ואחיד (גם מתמונה שכולה לא "רקע לבן", למשל שרטוט / צילום עם טקסט):
+    המוצר מופרד מהרקע הלבן של החלון עצמו ומונח על הרקע המעוצב. אחרת None."""
+    from PIL import Image
+    from src.content.image_prep import is_white, product_mask
+    from src.content.video import H, W
+    found = product_mask(crop)
+    if not found or not is_white(found[2]):
+        return None
+    rgba = crop.convert("RGBA")
+    rgba.putalpha(found[0])
+    plate = studio_background((W, H), product_palette(rgba)).convert("RGBA")
+    plate.alpha_composite(rgba.resize((W, H), Image.LANCZOS))
+    return plate.convert("RGB")
+
+
 def detail_plate(info: ImageInfo, box: Box, out: Path, problem: bool = False) -> Path:
     """תקריב (crop ביחס המסך). רקע לבן: הרקע הלבן שנכנס לתקריב מוחלף ברקע המעוצב.
     problem = בגוון של שלב ה"בעיה" (מסגור אחר כשיש מעט תמונות)."""
@@ -546,7 +581,8 @@ def detail_plate(info: ImageInfo, box: Box, out: Path, problem: bool = False) ->
     with Image.open(info.path) as raw:
         img = raw.convert("RGB")
     if not (info.white_bg and info.cutout_box):
-        plate = img.crop(box).resize((W, H), Image.LANCZOS)
+        crop = img.crop(box)
+        plate = _white_crop_on_studio(crop) or crop.resize((W, H), Image.LANCZOS)
         (_problem_tone(plate) if problem else plate).save(out, "JPEG", quality=92)
         return out
     with Image.open(info.cutout) as raw:

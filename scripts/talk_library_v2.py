@@ -57,15 +57,15 @@ EMOTIONS = ("problem", "curious", "fact", "excited")
 
 R2V_PROMPT = ("The woman from the reference images, with exactly her face, in a bright home kitchen, wearing a "
               "plain white t-shirt, loose shoulder-length wavy hair, framed from the chest up in a vertical phone "
-              "video. Eyes open, looking directly into the camera the whole time, natural blinking only, she "
-              "speaks to the viewer. Subtle, natural expression and small natural head movements, like a real "
-              "person talking to a phone camera. Static camera. No closed eyes, no sigh, no squinting, no looking "
+              "video. Eyes open, looking directly into the camera the whole time, natural blinking only, lips "
+              "gently closed, listening, slight smile. Subtle, natural expression and small natural head "
+              "movements, like a real person listening in front of a phone camera. Static camera. No closed eyes, no sigh, no squinting, no looking "
               "away, no exaggerated expression. ")
 PROMPT = ("Keep the woman exactly as in the image: the same face, the same loose shoulder-length wavy hair, "
           "the same plain white t-shirt, the same kitchen and lighting. Do not change her identity, hairstyle "
           "or clothes. Eyes open, looking directly into the camera the whole time, natural blinking only, "
-          "she speaks to the viewer. Subtle, natural expression and small natural head movements, like a real "
-          "person talking to a phone camera. Static camera. ")
+          "lips gently closed, listening, slight smile. Subtle, natural expression and small natural head "
+          "movements, like a real person listening in front of a phone camera. Static camera. ")
 FEELING = {
     "problem": "From the very first frame she has a mildly frustrated, disappointed expression, eyebrows drawn "
                "together a little, as if complaining about an everyday kitchen annoyance. No smiling.",
@@ -81,10 +81,11 @@ IDENTITY = ("Keep the woman exactly as in the image: the same face, the same loo
             "the same plain white t-shirt, the same kitchen and lighting. Do not change her identity, hairstyle "
             "or clothes. ")
 PROMPT_B = (IDENTITY + "Subtle, relatable expression: a slight knowing half-smile with one eyebrow raised, like "
-            "asking a friend 'you know this?'. Calm, warm, natural. Eyes open looking into the camera. Minimal "
-            "head movement. Static camera.")
+            "asking a friend 'you know this?'. Calm, warm, natural. Lips gently closed, listening, slight smile. "
+            "Eyes open looking into the camera. Minimal head movement. Static camera.")
 NEGATIVE_B_EXTRA = ", wide eyes, fear, grimace, distorted mouth, wink, head turn, exaggerated emotion"
-NEGATIVE = ("closed eyes, eye roll, sigh, squinting, looking away, exaggerated expression, different person, "
+# פה שזז בעצמו בקליפ הבסיס נלחם ב-lip-sync (src/avatar/mouth.py) - שפתיים סגורות, מקשיבה
+NEGATIVE = ("talking, speaking, lip movement, open mouth, closed eyes, eye roll, sigh, squinting, looking away, exaggerated expression, different person, "
             "face change, identity change, different hairstyle, tied hair, ponytail, bun, different clothes, "
             "big grin, over-acting, laughing, camera movement, zoom, text, subtitles, watermark, distorted face")
 

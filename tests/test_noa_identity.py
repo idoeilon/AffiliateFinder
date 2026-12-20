@@ -51,11 +51,16 @@ def test_pinned_voice_values():
     assert (ROOT / data["voice"]["reference"]).is_file()
 
 
-def test_problem_prompt_is_exactly_what_problem_1_was_made_from():
+def test_problem_prompt_keeps_lips_closed_for_lipsync():
+    """19.12.2026: קליפים חדשים בשפתיים סגורות (פה שזז בעצמו נלחם ב-lip-sync); הנוסח שממנו נוצר
+    problem_1 נשאר מתועד בקובץ הזהות."""
     prompt = noa_identity.veo_prompt("problem")
     assert prompt.startswith("Keep the woman exactly as in the image")
-    assert "'you know this?'. Calm, warm, natural. Eyes open looking into the camera." in prompt
+    assert "'you know this?'. Calm, warm, natural. Lips gently closed, listening, slight smile." in prompt
     assert prompt.endswith("Minimal head movement. Static camera.")
+    assert noa_identity.veo_negative().startswith("talking, speaking, lip movement, open mouth")
+    text = Path("assets/avatar/noa_identity.yaml").read_text(encoding="utf-8")
+    assert "Calm, warm, natural. Eyes open looking into the camera. Minimal head" in text   # הנוסח של problem_1
     with pytest.raises(KeyError):
         noa_identity.veo_prompt("excited")      # אין עדיין פרומפט מאושר - לא ממציאים
 

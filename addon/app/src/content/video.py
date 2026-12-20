@@ -817,8 +817,11 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
         if filled:
             manifest["image_fill"] = filled
         manifest["image_spans"] = sorted(spans, key=lambda x: x["start"])
-        if by_key:   # לאישור "מטושטשת" / "קולאז'" של ה-vision (reel_qa.confirm_images)
-            manifest["image_flags"] = {k: {"blurry": i.blurry, "collage": i.collage} for k, i in by_key.items()}
+        if by_key:   # לאישור "מטושטשת" / "קולאז'" / "טקסט שיווקי" של ה-vision (reel_qa.confirm_images)
+            # בלי OCR אין מדידת טקסט - סומכים על ה-vision
+            manifest["image_flags"] = {k: {"blurry": i.blurry, "collage": i.collage,
+                                           "text_graphic": i.text_graphic if ocr else True}
+                                       for k, i in by_key.items()}
 
     timings["final"] = round(time.monotonic() - final_started, 1)
     timings["total"] = round(time.monotonic() - started, 1)

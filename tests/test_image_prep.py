@@ -321,3 +321,16 @@ def test_text_inside_product_detail_is_not_marketing_text(tmp_path):
     assert not info.big_text and info.text_boxes == [] and info.focus == (280, 544, 440, 640)
     other = ip.analyze("image_2", path, tmp_path, lambda p: [screen])      # בלי hint - כמו קודם
     assert other.text_boxes == [screen]
+    # שטח הטקסט "הגולמי" (לאישור text_graphic) נמדד לפני הפטור של הפרט
+    assert info.raw_text_area == other.raw_text_area > 0
+
+
+def test_text_graphic_flag_counts_only_the_shown_region(tmp_path):
+    """כותרת גדולה למעלה והריל מציג רק את החלק הנקי - לא "text_graphic"; כותרת בתוך הפרט (פטורה
+    כטקסט של המוצר ולכן מוצגת) - כן."""
+    path = busy_product(tmp_path / "b.jpg")
+    title = (100, 20, 700, 120)
+    shown_clean = ip.analyze("image_1", path, tmp_path, lambda p: [title])
+    assert shown_clean.raw_text_area > ip.TEXT_GRAPHIC_AREA and not shown_clean.text_graphic
+    inside = ip.analyze("image_2", path, tmp_path, lambda p: [title], {"detail": (0.1, 0.0, 0.9, 0.2)})
+    assert inside.text_graphic

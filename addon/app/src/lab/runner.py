@@ -579,9 +579,14 @@ def product_talk(d: Draft, ctx: Context) -> dict:
         return {**fail, "error": "אין משפט פתיחה קצר מספיק בקריינות",
                 "line": "❌ נועה מדברת: אין משפט פתיחה קצר מספיק"}
     cost = "מה-cache, $0" if not clip.cost_usd else f"${clip.cost_usd:.2f}"
+    info = clip.info or {}
+    sync = info.get("sync")
+    tries = [t for t in info.get("sync_tries") or [] if t is not None]
+    sync_text = ("סנכרון פה-קול: לא נמדד" if sync is None else f"סנכרון פה-קול {sync:.2f}"
+                 + (f" (ניסיונות: {', '.join(f'{t:.2f}' for t in tries)})" if len(tries) > 1 else ""))
     line = (f"נועה אומרת: \"{clip.text}\"" + (f" · רגש: {clip.emotion}" if clip.emotion else "")
-            + f" · {cost}" + (f" · {clip.identity}" if clip.identity else ""))
-    ctx.talk_lines.append(f"{d.product.id}: \"{clip.text}\" · {clip.seconds:.2f}s · {cost}")
+            + f" · {cost} · {sync_text}" + (f" · {clip.identity}" if clip.identity else ""))
+    ctx.talk_lines.append(f"{d.product.id}: \"{clip.text}\" · {clip.seconds:.2f}s · {cost} · {sync_text}")
     return {"ok": True, "intro": clip.intro(float(ctx.lab["talk"]["crossfade"])), "line": line, "error": "",
             "text": clip.text, "emotion": clip.emotion, "info": dict(clip.info or {})}
 

@@ -16,11 +16,14 @@ RULES = [
     ("full_frame", "התמונות ממלאות את כל המסך, בלי פס מטושטש"),
     ("captions", "כתוביות לפי צירופים: אף כתובית לא מתחילה במילה שמשלימה את הקודמת "
                  "(\"ותשעה\", \"שקלים\", \"בחודש\"); מספר + \"שקלים\" / \"הזמנות\" באותה כתובית"),
-    ("clean_images", "בלי לוגו של מותג או מוכר, בלי קולאז' ובלי תמונה שאינה המוצר"),
+    ("clean_images", "בלי לוגו של מותג או מוכר, בלי קולאז', בלי תמונה שאינה המוצר ובלי כותרת שיווקית / "
+                     "אינפוגרפיקה / שרטוט מידות מתמונת המקור"),
+    ("vision", "אין בעיה חוסמת (blocking) בבדיקת Claude vision: גם סעיף שאין לו חוק משלו (קריאוּת, טקסט על "
+               "פנים, עומס, התאמה) מכשיל. אף פעם לא ✅ כשהבדיקה הוויזואלית נכשלה"),
     ("whip", "מעבר whip לא משאיר את המוצר מטושטש יותר מ-0.2 שניות"),
 ]
 SHORT = {"talk_opening": "נועה מדברת", "no_silent_face": "בלי פה סגור", "full_frame": "מסך מלא",
-         "captions": "כתוביות", "clean_images": "תמונות נקיות", "whip": "whip"}
+         "captions": "כתוביות", "clean_images": "תמונות נקיות", "vision": "vision", "whip": "whip"}
 TOLERANCE = 0.05     # שניות
 
 
@@ -78,7 +81,7 @@ def _vision_checks(qa: dict) -> list[tuple]:
             reason = "לא נבדק - הבדיקה האוטומטית נכשלה: " + qa["reasons"][0]
         else:
             reason = "Claude vision לא רץ - לא נבדק"
-        return [("full_frame", False, reason), ("clean_images", False, reason)]
+        return [("full_frame", False, reason), ("clean_images", False, reason), ("vision", False, reason)]
     failed = set(qa.get("vision_failed") or [])
     bad = qa.get("vision_bad") or []
     removed = qa.get("removed_images") or []
@@ -92,11 +95,21 @@ def _vision_checks(qa: dict) -> list[tuple]:
 
     out = [("full_frame", "fills_frame" not in failed,
             ("התמונה לא ממלאת את המסך" if "fills_frame" in failed else "מסך מלא") + notes(("fills_frame",)))]
-    names = {"logo": "לוגו", "collage": "קולאז'", "wrong_product": "לא המוצר", "blurry": "מטושטש"}
-    issues = [names[n] for n in ("logo", "collage", "wrong_product", "blurry") if n in failed]
+    names = {"logo": "לוגו", "collage": "קולאז'", "wrong_product": "לא המוצר", "blurry": "מטושטש",
+             "text_graphic": "כותרת שיווקית / שרטוט"}
+    issues = [names[n] for n in names if n in failed]
     issues += [f"{b['issue']} ({b['time']:.1f}s)" for b in bad]
     out.append(("clean_images", not issues,
                 ("; ".join(issues) if issues else "תקין") + note + notes(tuple(names))))
+    # כל סעיף חוסם אחר (קריאוּת, טקסט על פנים, עומס, התאמה) - ואף פעם לא ✅ כש-vision נכשל
+    from src.content.reel_qa import CHECK_NAMES
+    covered = {"fills_frame", *names}
+    other = [CHECK_NAMES.get(n, n) for n in failed if n not in covered]
+    other += [p.get("text") or p.get("check", "") for p in qa.get("vision_blocking") or []
+              if isinstance(p, dict) and p.get("check") not in covered and p.get("check") not in failed]
+    if vision == "fail" and not other and all(ok for _, ok, _ in out):
+        other = list(qa.get("vision_reasons") or []) or ["Claude vision נכשל"]
+    out.append(("vision", not other, "; ".join(other[:3]) if other else "אין בעיה חוסמת" + notes(("other",))))
     return out
 
 

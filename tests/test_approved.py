@@ -405,3 +405,59 @@ def test_logo_box_on_flat_area_is_not_a_logo(tmp_path, box):
     answer = {"has_logo": True, "logo_box": box}       # גם השאלה החוזרת "מתעקשת"
     assert reel_qa.vet_images(_vet_client(rows, [], answer), images, "משקל", reel_qa.QA_DEFAULTS, hints) == {}
     assert "logo" not in hints["image_1"]
+
+
+def test_blocking_vision_fail_never_reports_ready():
+    """vision נכשל על סעיף בלי חוק משלו (טקסט על פנים / עומס) - החוק "vision" נכשל, ואף פעם לא ✅."""
+    ok = {name: good for name, good in reel_qa.CHECKLIST.items()}
+    verdict = reel_qa.vision_verdict({**ok, "text_on_face": True, "problems": [
+        {"check": "text_on_face", "severity": "blocking", "text": "כתובית על הפנים בפריים 1"}]})
+    qa = reel_qa.summary(SimpleNamespace(vision=verdict, reasons=lambda: [], issues=[]), vision_ran=True)
+    rules = by_id(approved.check_video(MANIFEST, qa, TALK, WORDS, FONT))
+    assert not rules["vision"]["ok"] and "טקסט על פנים" in rules["vision"]["reason"]
+    assert not approved.all_ok(list(rules.values()))
+    # גם בלי סעיף מזוהה: vision "fail" לא יכול לצאת ✅
+    bare = {"ok": False, "vision": "fail", "vision_failed": [], "vision_bad": [], "vision_reasons": ["משהו"]}
+    assert not approved.all_ok(approved.check_video(MANIFEST, bare, TALK, WORDS, FONT))
+    # minor בלבד - עובר
+    minor = reel_qa.vision_verdict({**ok, "problems": [{"check": "cluttered", "severity": "minor", "text": "צפוף"}]})
+    qa2 = reel_qa.summary(SimpleNamespace(vision=minor, reasons=lambda: [], issues=[]), vision_ran=True)
+    assert by_id(approved.check_video(MANIFEST, qa2, TALK, WORDS, FONT))["vision"]["ok"]
+
+
+def test_text_graphic_in_video_fails_clean_images():
+    ok = {name: good for name, good in reel_qa.CHECKLIST.items()}
+    verdict = reel_qa.vision_verdict({**ok, "text_graphic": True, "problems": [
+        {"check": "text_graphic", "severity": "blocking", "text": "כותרת 3-IN-1 בפריים 2"}]})
+    qa = reel_qa.summary(SimpleNamespace(vision=verdict, reasons=lambda: [], issues=[]), vision_ran=True)
+    rules = by_id(approved.check_video(MANIFEST, qa, TALK, WORDS, FONT))
+    assert not rules["clean_images"]["ok"] and "כותרת שיווקית" in rules["clean_images"]["reason"]
+    assert rules["vision"]["ok"]                 # מכוסה ב-clean_images - לא נספר פעמיים
+
+
+def test_vet_text_graphic_needs_ocr_text_area(tmp_path, monkeypatch):
+    """text_graphic מה-vision פוסל רק כשה-OCR מוצא טקסט על לפחות 2% מהתמונה."""
+    from src.content import image_prep
+    images = _three_images(tmp_path)
+    areas = {"image_1": 0.17, "image_2": 0.004, "image_3": 0.0}
+    monkeypatch.setattr(image_prep, "raw_text_area", lambda path, ocr=None: areas[Path(path).stem])
+    rows = [{"image": k, "issue": "text_graphic" if k != "image_3" else "ok", "logo_box": [], "scene": "product",
+             "detail_box": [], "product_box": []} for k in images]
+    flagged = reel_qa.vet_images(_vet_client(rows, []), images, "מכונת אספרסו", reel_qa.QA_DEFAULTS, {})
+    assert flagged == {"image_1": "text_graphic"}
+    # בלי OCR אין מדידה - סומכים על ה-vision
+    monkeypatch.setattr(image_prep, "raw_text_area", lambda path, ocr=None: None)
+    flagged = reel_qa.vet_images(_vet_client(rows, []), images, "מכונת אספרסו", reel_qa.QA_DEFAULTS, {})
+    assert flagged == {"image_1": "text_graphic", "image_2": "text_graphic"}
+
+
+def test_deterministic_text_graphic_uses_ocr_area(tmp_path):
+    from PIL import Image
+
+    from src.content import image_prep
+    path = tmp_path / "a.jpg"
+    Image.new("RGB", (1000, 1000), (240, 240, 240)).save(path)
+    title = lambda p: [(200, 300, 800, 480)]           # "3-IN-1": 10.8% מהתמונה  # noqa: E731
+    tiny = lambda p: [(900, 950, 990, 990)]            # כיתוב קטן: 0.36%  # noqa: E731
+    assert image_prep.deterministic_issue(path, "text_graphic", title)
+    assert not image_prep.deterministic_issue(path, "text_graphic", tiny)

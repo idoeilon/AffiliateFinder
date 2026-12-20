@@ -474,3 +474,47 @@ def test_in_use_image_with_detail_gets_one_wide_shot(variant):
     focus_box = it._Picker(infos).boxes["image_1"][0]
     assert all(s.box == focus_box for s in jam_close)
     assert _runs(shots) <= it.MAX_REPEAT and _runs(shots, "look") == 1
+
+
+@pytest.mark.parametrize("variant", list(it.VARIANTS))
+def test_same_image_at_most_three_times_per_video(variant):
+    """תמונה אחת שמותר להציג במלואה + ארבע לתקריבים בלבד: אף תמונה לא ביותר מ-3 shots."""
+    infos = [info("image_1", cutout=True), *(info(f"image_{n}", full=False) for n in range(2, 6))]
+    shots = it.plan_shots(variant, infos, 20.0, [0.0, 5.0, 12.0], speech(20))
+    body = [s.image for s in shots if s.kind not in ("hidden", "card")]
+    assert len(body) > 3 * 2 and max(body.count(k) for k in set(body)) <= it.MAX_PER_VIDEO
+    assert _runs(shots) <= it.MAX_REPEAT
+
+
+def test_cap_gives_way_when_there_is_no_other_image():
+    shots = it.plan_shots("img_details", [info("image_1", cutout=True)], 20.0, [0.0, 5.0, 12.0], speech(20))
+    assert len([s for s in shots if s.kind not in ("hidden", "card")]) > it.MAX_PER_VIDEO   # אין ברירה
+
+
+def test_white_close_up_of_non_white_image_goes_on_studio(tmp_path):
+    """תמונה שכולה לא "רקע לבן" (צילום בצד שמאל, כמו "Step 1 / Step 2"), ותקריב על החלק הלבן שלה:
+    הרקע הלבן של התקריב מוחלף ברקע המעוצב."""
+    import random
+
+    from PIL import ImageDraw
+
+    from src.content.image_prep import analyze
+    rnd = random.Random(3)
+    img = Image.new("RGB", (800, 800), (252, 252, 252))
+    draw = ImageDraw.Draw(img)
+    for y in range(0, 800, 10):                                     # צילום "עמוס" בחצי השמאלי
+        for x in range(0, 380, 10):
+            draw.rectangle((x, y, x + 9, y + 9), fill=(rnd.randint(40, 200), rnd.randint(60, 160), 90))
+    draw.rectangle((520, 400, 700, 650), fill=(40, 40, 40))         # המוצר (מסננת כהה) על הלבן
+    img.save(tmp_path / "s.jpg")
+    i = analyze("image_1", tmp_path / "s.jpg", tmp_path)
+    assert not i.white_bg
+    out = it.detail_plate(i, (430, 300, i.size[0], 780), tmp_path / "d.jpg")   # בתוך התמונה (אחרי חיתוך השוליים)
+    with Image.open(out) as p:
+        assert all(min(c) < 240 for c in _corners(p.convert("RGB")))     # לא לבן בשוליים
+    # תקריב על הצילום העמוס - כמו קודם (crop רגיל)
+    out2 = it.detail_plate(i, (0, 0, 360, 640), tmp_path / "d2.jpg")
+    with Image.open(out2) as p, Image.open(tmp_path / "s.jpg") as src:
+        a = p.convert("RGB").resize((360, 640)).getpixel((185, 205))
+        b = src.convert("RGB").getpixel((185, 205))
+        assert sum(abs(x - y) for x, y in zip(a, b)) < 60

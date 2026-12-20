@@ -293,3 +293,28 @@ def test_blurry_and_collage_need_deterministic_agreement():
     logo = reel_qa.vision_verdict({**ok, "logo": True, "problems": [], "bad_frames": [
         {"frame": 1, "issue": "logo", "severity": "blocking"}]}, [1.0])
     assert reel_qa.confirm_images(logo, manifest) is logo
+
+
+def test_text_graphic_frame_needs_ocr_flag():
+    """פריים "text_graphic" מה-vision נשאר רק אם לתמונה שמוצגת בו יש טקסט לפי ה-OCR."""
+    ok = {name: good for name, good in reel_qa.CHECKLIST.items()}
+    vision = reel_qa.vision_verdict({**ok, "text_graphic": True, "problems": [
+        {"check": "text_graphic", "severity": "blocking", "text": "שרטוט מידות"}],
+        "bad_frames": [{"frame": 1, "issue": "text_graphic", "severity": "blocking"}]}, times=[3.0])
+    manifest = {"image_spans": [{"start": 0.0, "end": 5.0, "image": "image_1"}],
+                "image_flags": {"image_1": {"blurry": False, "collage": False, "text_graphic": False}}}
+    confirmed = reel_qa.confirm_images(vision, manifest)
+    assert confirmed["pass"] and not confirmed["bad"] and "text_graphic" in " ".join(confirmed["ignored"])
+    manifest["image_flags"]["image_1"]["text_graphic"] = True
+    kept = reel_qa.confirm_images(vision, manifest)
+    assert not kept["pass"] and kept["bad"][0]["issue"] == "text_graphic"
+
+
+def test_text_graphic_without_a_frame_is_ignored():
+    """סעיף text_graphic בלי פריים (ה-vision סימן את כרטיס המחיר שלנו) - לא נחשב, גם כשלתמונה בריל יש טקסט."""
+    ok = {name: good for name, good in reel_qa.CHECKLIST.items()}
+    vision = reel_qa.vision_verdict({**ok, "text_graphic": True, "problems": [
+        {"check": "text_graphic", "severity": "blocking", "text": "כרטיס המחיר ₪17 - שלנו, לא נחשב"}]}, times=[3.0])
+    manifest = {"image_spans": [{"start": 0.0, "end": 5.0, "image": "image_1"}],
+                "image_flags": {"image_1": {"blurry": False, "collage": False, "text_graphic": True}}}
+    assert reel_qa.confirm_images(vision, manifest)["pass"]
