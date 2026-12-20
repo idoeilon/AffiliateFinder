@@ -69,6 +69,50 @@ def test_production_imports_without_mediapipe_or_opencv():
     assert not extra, f"חבילות שנטענות בייצור ולא ב-requirements.txt: {sorted(extra)}"
 
 
+CHECK_PROBE = r"""
+import json, sys
+BLOCKED = set(json.loads(sys.argv[1]))
+
+class Block:
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] in BLOCKED:
+            raise ImportError(f"{name} לא זמין על ה-Pi (נחסם בטסט)")
+
+sys.meta_path.insert(0, Block())
+sys.path.insert(0, ".")
+import main
+from src.core.settings import load_config
+from src.supervisor import watchdog
+from src.voice import elevenlabs
+KEY = "el-test-key-0123456789"
+# רק הרשת מדומה: כל השאר - הנתיב האמיתי של /check (check_text -> check_noa_voice -> build_voice)
+calls = []
+elevenlabs.check_voice = lambda key, voice_id, model, session=None: calls.append((voice_id, model)) or "Maya · " + model
+watchdog.elevenlabs_quota = lambda key, session=None: (0, 1000)
+main.load_ha_options = lambda: {}
+main.get_credentials = lambda: {}
+main.get_content_credentials = lambda: {"elevenlabs_api_key": KEY}
+main.build_order_source = lambda config: None
+text = main.check_text(load_config("settings.yaml"))
+print(json.dumps({"text": text, "calls": calls,
+                  "blocked_loaded": sorted(n for n in sys.modules if n.split(".")[0] in BLOCKED)}))
+"""
+
+
+def test_check_noa_voice_runs_on_pi_without_dev_packages():
+    """רגרסיה (0.20.0 על ה-Pi): "❌ קול נועה: NameError" - content_settings לא היה מוגדר ב-main.check_text.
+    הבדיקה האמיתית של /check, בלי mediapipe / cv2 / numpy, ובלי רשת (רק ElevenLabs מדומה)."""
+    out = subprocess.run([sys.executable, "-c", CHECK_PROBE, json.dumps(UNAVAILABLE_ON_PI)], cwd=ROOT,
+                         capture_output=True, text=True, timeout=180, encoding="utf-8")
+    assert out.returncode == 0, out.stderr[-3000:]
+    result = json.loads(out.stdout.strip().splitlines()[-1])
+    line = next(row for row in result["text"].splitlines() if "קול נועה" in row)
+    assert line.startswith("✅"), line
+    assert result["calls"] and result["calls"][0][1] == "eleven_v4_turbo"     # הקול מקובץ הזהות
+    assert "NameError" not in result["text"] and "el-test-key" not in result["text"]
+    assert result["blocked_loaded"] == []
+
+
 @pytest.fixture
 def no_cv(monkeypatch):
     """כמו על ה-Pi: import cv2 / mediapipe נכשל."""

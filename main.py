@@ -560,6 +560,7 @@ def categories_text(config: dict) -> str:
 
 def check_text(config: dict) -> str:
     """/check: כל החיבורים. הסודות רק לבדיקה ולמיסוך - לא נכנסים להודעה."""
+    from src.content.runner import content_settings
     from src.publish.bio_page import get_token as github_token
     from src.publish.meta import build_publisher
     from src.publish.queue import local_now

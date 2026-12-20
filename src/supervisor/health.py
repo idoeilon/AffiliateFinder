@@ -40,12 +40,15 @@ def _mask(text: str, secrets: list[str]) -> str:
 
 
 def _error(exc: Exception, secrets: list[str]) -> str:
-    """שגיאות שלנו (כבר ממוסכות) - הטקסט; כל השאר (רשת, SDK) - רק שם הסוג."""
-    from src.publish.meta import MetaError
-    from src.sources.aliexpress import AliExpressError
-    if isinstance(exc, (MetaError, AliExpressError, RuntimeError)) and type(exc).__module__.startswith(("src.", "builtins")):
-        return _mask(str(exc), secrets)[:160]
-    return type(exc).__name__
+    """הסוג וההודעה של השגיאה (ממוסכת), כדי ש-/check יגיד מה קרה ולא רק "NameError"."""
+    message = _mask(str(exc), secrets).strip()
+    return f"{type(exc).__name__}: {message}"[:200] if message else type(exc).__name__
+
+
+def _traceback(exc: Exception, secrets: list[str]) -> str:
+    """ה-traceback המלא ללוג, ממוסך (הודעות של ספריות עלולות לכלול ערכים)."""
+    import traceback
+    return _mask("".join(traceback.format_exception(exc)), secrets)
 
 
 def check_meta(publisher) -> tuple[str, str]:
@@ -79,6 +82,7 @@ def check_noa_voice(config: dict, credentials: dict, profile: str, session=None)
     try:
         detail = verify_voice(config, credentials, profile, session=session)
     except VoiceUnavailable as exc:
+        log.warning("בדיקת קול נועה: %s", exc, exc_info=True)
         return FAIL, f"{exc} · התוכן נעצר עד שזה מתוקן (אין מעבר לקול אחר)"
     if not detail:
         return OFF, "הקריינות כבויה או שאין מפתח"
@@ -100,7 +104,9 @@ def check_fal(key: str, session=None) -> tuple[str, str]:
     try:
         resp = session.get(FAL_PROBE, headers={"Authorization": f"Key {key}"}, timeout=20)
     except requests.RequestException as exc:
-        return FAIL, f"שגיאת רשת ({type(exc).__name__})"
+        from src.supervisor.watchdog import net_message
+        log.warning("בדיקת fal: %s", net_message(exc, key), exc_info=True)
+        return FAIL, f"שגיאת רשת ({net_message(exc, key)})"
     if resp.status_code in (401, 403):
         return FAIL, f"המפתח נדחה (HTTP {resp.status_code})"
     return OK, f"המפתח התקבל (HTTP {resp.status_code}, בדיקה עקיפה)"
@@ -140,7 +146,7 @@ def run_checks(checks: dict, secrets: list[str]) -> str:
         try:
             status, detail = fn()
         except Exception as exc:
-            log.warning("בדיקת %s נכשלה: %s", name, type(exc).__name__)
+            log.warning("בדיקת %s נכשלה: %s\n%s", name, _error(exc, secrets), _traceback(exc, secrets))
             status, detail = FAIL, _error(exc, secrets)
         lines.append(f"{status} <b>{html.escape(name)}</b>: {html.escape(_mask(detail, secrets))}")
     return "\n".join(lines)

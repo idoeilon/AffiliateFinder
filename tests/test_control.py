@@ -167,7 +167,7 @@ def test_check_reports_each_service_without_secrets():
     lines = out.split("\n")
     assert lines[1].startswith("✅ <b>Meta</b>") and "DM באינסטגרם: חסר instagram_manage_messages" in lines[1]
     assert lines[2].startswith("❌ <b>Meta חסר</b>")
-    assert lines[3] == "❌ <b>fal</b>: NetFail"
+    assert lines[3] == "❌ <b>fal</b>: NetFail: https://x/?key=***"     # הסוג וההודעה, הסוד ממוסך
     assert "SECRETKEY" not in out and "FALSECRET" not in out and "***" in lines[4]
     assert lines[5].startswith("⚪ <b>ElevenLabs</b>")
 

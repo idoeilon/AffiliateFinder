@@ -163,6 +163,15 @@ def check_aliexpress(db_path: Path) -> str | None:
     return f"🛒 שגיאה מ-AliExpress ({related[-1]['kind']}): {message}"
 
 
+def net_message(exc: Exception, secret: str = "") -> str:
+    """שגיאת רשת להודעה: הסוג וההודעה, בלי ה-URL (ובלי הסוד, ליתר ביטחון)."""
+    import re
+    text = str(exc).replace(secret, "***") if secret else str(exc)
+    text = re.sub(r"https?://\S+", "<url>", text)
+    text = re.sub(r"(?i)(url: )\S+", r"\1<url>", text)
+    return f"{type(exc).__name__}: {text}"[:200]
+
+
 def elevenlabs_quota(api_key: str, session=None) -> tuple[int, int]:
     """(תווים שנוצלו, מגבלה) מהמנוי. המפתח ב-header בלבד."""
     import requests
@@ -170,8 +179,8 @@ def elevenlabs_quota(api_key: str, session=None) -> tuple[int, int]:
     try:
         resp = session.get(f"{ELEVENLABS_API}/v1/user/subscription",
                            headers={"xi-api-key": api_key}, timeout=30)
-    except requests.RequestException as exc:   # הטקסט של requests כולל URL - רק שם הסוג
-        raise RuntimeError(f"ElevenLabs subscription: {type(exc).__name__}") from None
+    except requests.RequestException as exc:   # המפתח ב-header, לא ב-URL; ממסכים בכל זאת
+        raise RuntimeError(f"ElevenLabs subscription: {net_message(exc, api_key)}") from exc
     if resp.status_code != 200:
         raise RuntimeError(f"ElevenLabs subscription: HTTP {resp.status_code}")
     try:
@@ -185,7 +194,8 @@ def check_elevenlabs(api_key: str, min_ratio: float, session=None) -> str | None
     try:
         used, limit = elevenlabs_quota(api_key, session)
     except Exception as exc:
-        return f"🎙️ בדיקת המכסה ב-ElevenLabs נכשלה: {html.escape(str(exc))[:200]}"
+        log.warning("בדיקת המכסה ב-ElevenLabs נכשלה: %s", str(exc).replace(api_key, "***"), exc_info=True)
+        return f"🎙️ בדיקת המכסה ב-ElevenLabs נכשלה: {html.escape(str(exc).replace(api_key, '***'))[:200]}"
     if limit <= 0:
         return None
     left = max(limit - used, 0) / limit
@@ -216,8 +226,8 @@ def github_token_expiration(token: str, session=None) -> datetime | None:
         resp = session.get(f"{GITHUB_API}/rate_limit", timeout=30,
                            headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
                                     "X-GitHub-Api-Version": "2022-11-28"})
-    except requests.RequestException as exc:   # הטקסט של requests כולל URL - רק שם הסוג
-        raise RuntimeError(f"GitHub: {type(exc).__name__}") from None
+    except requests.RequestException as exc:   # הטוקן ב-header, לא ב-URL; ממסכים בכל זאת
+        raise RuntimeError(f"GitHub: {net_message(exc, token)}") from exc
     if resp.status_code == 401:
         raise RuntimeError("GitHub: הטוקן נדחה (HTTP 401) - פג או בוטל")
     if resp.status_code != 200:
@@ -245,6 +255,7 @@ def check_github_token(token: str, db_path: Path, now: datetime, warn_days: int,
     try:
         expiry = github_token_expiration(token, session)
     except RuntimeError as exc:
+        log.warning("בדיקת הטוקן של GitHub נכשלה: %s", exc, exc_info=True)
         return f"🐙 בדיקת הטוקן של GitHub (דף הביו) נכשלה: {html.escape(str(exc))[:200]}"
     set_state(db_path, STATE_GITHUB_EXPIRY, expiry.isoformat() if expiry else "")
     if expiry is None:

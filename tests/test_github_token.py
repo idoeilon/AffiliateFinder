@@ -92,3 +92,18 @@ def test_check_text_includes_github(monkeypatch):
                         lambda token, session=None: watchdog.parse_github_expiry("2099-01-01 00:00:00 UTC"))
     text = main.check_text({})
     assert "GitHub (דף ביו)" in text and "01.01.2099" in text and GH_TOKEN not in text
+
+
+def test_failed_check_shows_message_and_logs_masked_traceback(caplog):
+    secret = "sk-secret-123456"
+
+    def broken():
+        raise NameError(f"name 'content_settings' is not defined ({secret})")
+    with caplog.at_level("WARNING"):
+        text = health.run_checks({"קול נועה": broken}, [secret])
+    assert "NameError: name &#x27;content_settings&#x27; is not defined" in text or \
+        "NameError: name 'content_settings' is not defined" in text
+    assert secret not in text
+    record = next(r for r in caplog.records if "קול נועה" in r.getMessage())
+    assert "Traceback" in record.getMessage() and "broken" in record.getMessage()   # ה-traceback המלא
+    assert secret not in record.getMessage()

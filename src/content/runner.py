@@ -330,6 +330,11 @@ def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetim
                    float(((now.toordinal() + i) * 7) % 20), rcfg, db_path, alert, client=client, talk=talk)
 
 
+def content_settings(config: dict) -> dict:
+    """content מ-settings.yaml מעל CONTENT_DEFAULTS (למשל voice_profile ל-/check)."""
+    return {**CONTENT_DEFAULTS, **((config or {}).get("content") or {})}
+
+
 def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=None, track=None,
                offset: float = 0.0, rcfg: dict | None = None, db_path: Path | None = None,
                alert=None, client=None, talk=None, noa: bool = True) -> str:
