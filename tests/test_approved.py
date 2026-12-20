@@ -316,6 +316,8 @@ def test_logo_without_box_is_asked_once_more(tmp_path, answer, flagged, logo):
     assert reel_qa.vet_images(_vet_client(rows, calls, answer), images, "משקל", reel_qa.QA_DEFAULTS, hints, db) == flagged
     logo_calls = [c for c in calls if c.get("system") == reel_qa.LOGO_SYSTEM]
     assert len(logo_calls) == 1 and len([c for c in logo_calls[0]["messages"][0]["content"] if c["type"] == "image"]) == 1
+    # מקום לחשיבה של המודל: עם 300 הבדיקה נכשלה על max_tokens והתמונה נפסלה כ"לוגו" בטעות
+    assert logo_calls[0]["max_tokens"] >= 1000
     assert hints["image_1"].get("logo") == logo
     # ההחלטה נשמרה: בפעם הבאה בלי שום קריאה
     again: list = []

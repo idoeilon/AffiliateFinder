@@ -237,28 +237,15 @@ def test_cache_ignored_when_library_clip_was_replaced(maker, tmp_path):
     assert m.cached(first["talk"]["text"]) is None
 
 
-def test_low_sync_score_retries_once_and_keeps_the_better(maker, tmp_path):
-    scores = iter([0.05, 0.41])
-    m = maker(sync=lambda video, audio: next(scores))
-    intro = m.opening(WORDS, tmp_path / "voice.mp3", tmp_path / "work")
-    assert len(m.fal.runs) == 2 and intro["talk"]["sync"] == 0.41 and intro["talk"]["sync_tries"] == [0.05, 0.41]
-    assert intro["talk"]["cost_usd"] == pytest.approx(2 * 2 * 0.0833, abs=1e-4) and len(m.spent) == 2   # 1.6s = 2 שניות, פעמיים
-    assert intro["intro"].exists() and not list((tmp_path / "cache").glob("*.try*.mp4"))
-
-
-def test_retry_worse_keeps_the_first(maker, tmp_path):
-    scores = iter([0.2, 0.1])
-    m = maker(sync=lambda video, audio: next(scores))
-    intro = m.opening(WORDS, tmp_path / "voice.mp3", tmp_path / "work")
-    assert len(m.fal.runs) == 2 and intro["talk"]["sync"] == 0.2
-
-
-@pytest.mark.parametrize("score", [0.36, None])
-def test_good_or_unmeasured_sync_needs_one_lipsync(maker, tmp_path, score):
-    """מעל הסף - בלי ניסיון נוסף; לא נמדד (ה-Pi, בלי mediapipe) - לא חוסם ולא משלם עוד."""
+@pytest.mark.parametrize("score", [0.05, -0.04, 0.36, None])
+def test_sync_score_is_info_only_one_lipsync(maker, tmp_path, score):
+    """בלי שער ובלי ניסיון חוזר: lip-sync אחד בכל ציון (גם נמוך). הציון נשמר לדיווח; לא נמדד (ה-Pi) = None."""
     m = maker(sync=lambda video, audio: score)
     intro = m.opening(WORDS, tmp_path / "voice.mp3", tmp_path / "work")
-    assert len(m.fal.runs) == 1 and intro["talk"]["sync"] == score
+    assert len(m.fal.runs) == 1 and intro["talk"]["sync"] == score and intro["talk"]["sync_tries"] == [score]
+    assert intro["talk"]["cost_usd"] == pytest.approx(2 * 0.0833, abs=1e-4) and len(m.spent) == 1
+    assert intro["intro"].exists() and not list((tmp_path / "cache").glob("*.part.mp4"))
+    assert "sync_gate" not in talk.TALK_DEFAULTS
 
 
 def test_new_voiceover_for_same_hook_is_not_served_from_cache(maker, tmp_path):

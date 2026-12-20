@@ -530,7 +530,8 @@ def _needs_logo_recheck(row: dict) -> bool:
 
 # ההחלטה על כל תמונה נשמרת לפי ה-hash שלה (טבלה ב-DB): אותה תמונה = אותה החלטה, בכל וריאנט ובכל
 # ריצה (ה-vision לא עקבי - פעם "לוגו", פעם "ok"). שינוי בפרומפט / בכללים = VET_VERSION חדש
-VET_VERSION = "4"     # 3: לוגו בלי מלבן נשאל שוב; 4: text_graphic (כותרת / אינפוגרפיקה / שרטוט מידות)
+VET_VERSION = "5"     # 3: לוגו בלי מלבן נשאל שוב; 4: text_graphic (כותרת / אינפוגרפיקה / שרטוט מידות);
+# 5: הבדיקה החוזרת של הלוגו נכשלה על max_tokens (החשיבה של המודל) - פסקי "לוגו" שגויים נזרקים
 VET_TABLE = """
 CREATE TABLE IF NOT EXISTS image_vets (
     image_hash TEXT PRIMARY KEY,   -- sha256 של קובץ התמונה + VET_VERSION
@@ -619,13 +620,17 @@ LOGO_SCHEMA = {
 }
 
 
+# כולל את החשיבה של המודל (adaptive כברירת מחדל): 300 נגמרו לפני התשובה, והתמונה נשארה "לוגו"
+LOGO_MAX_TOKENS = 1500
+
+
 def _recheck_logo(client, key: str, path: Path, product: str, cfg: dict, row: dict, _create) -> None:
     """לוגו בלי מלבן / רחוק מהשוליים: שואלים שוב פעם אחת, על התמונה הזו בלבד ורק על מלבן הלוגו. אין לוגו - ok;
     יש מלבן - הוא נכנס לתשובה (חיתוך / פסילה לפי הכללים); שוב בלי מלבן או כשל - נשאר לוגו (פוסלים)."""
     content = [{"type": "text", "text": f"המוצר: {product}"},
                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": _thumb_b64(path)}}]
     try:
-        response = _create(client, model=cfg["vision_model"], max_tokens=300, system=LOGO_SYSTEM,
+        response = _create(client, model=cfg["vision_model"], max_tokens=LOGO_MAX_TOKENS, system=LOGO_SYSTEM,
                            messages=[{"role": "user", "content": content}],
                            output_config={"effort": cfg.get("vision_effort", "low"),
                                           "format": {"type": "json_schema", "schema": LOGO_SCHEMA}})

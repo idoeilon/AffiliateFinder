@@ -632,7 +632,7 @@ def product_talk(d: Draft, ctx: Context) -> dict:
     info = clip.info or {}
     sync = info.get("sync")
     tries = [t for t in info.get("sync_tries") or [] if t is not None]
-    sync_text = ("סנכרון פה-קול: לא נמדד" if sync is None else f"סנכרון פה-קול {sync:.2f}"
+    sync_text = ("סנכרון פה-קול: לא נמדד" if sync is None else f"סנכרון פה-קול {sync:.2f} (מידע בלבד)"
                  + (f" (ניסיונות: {', '.join(f'{t:.2f}' for t in tries)})" if len(tries) > 1 else ""))
     line = (f"נועה אומרת: \"{clip.text}\"" + (f" · רגש: {clip.emotion}" if clip.emotion else "")
             + f" · {cost} · {sync_text}" + (f" · {clip.identity}" if clip.identity else ""))
