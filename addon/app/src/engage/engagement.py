@@ -320,15 +320,26 @@ class EngagementAgent:
         last = cl._parse_time(ev.get_state(self.db_path, FETCH_KEY))
         return last is None or cl._aware(now) - last >= timedelta(minutes=float(self.cfg["fetch_minutes"]))
 
+    def _get_comments(self, path: str, token: str, params: dict) -> dict:
+        """GET של התגובות לפוסט. הפוסט נמחק = PostGone (רק כאן: שגיאה על הדף / הטוקן היא לא פוסט שנמחק)."""
+        from src.analytics.insights import PostGone, post_gone
+        try:
+            return self.publisher._request("GET", path, token, params=params)
+        except MetaError as exc:
+            if post_gone(exc):
+                raise PostGone(str(exc)) from None
+            raise
+
     def _comments(self, platform: str, row: dict) -> list[dict]:
         """תגובות על פוסט אחד, בצורה אחידה. בלי התגובות שלנו."""
         pub = self.publisher
         if platform == "facebook":
             if not (pub.facebook_enabled and row.get("fb_post_id")):
                 return []
-            data = pub._request("GET", f"{pub.page_id}_{row['fb_post_id']}/comments", pub.page_token(),
-                                params={"fields": "id,message,from{id,name},created_time,parent{id}",
-                                        "limit": 100, "filter": "stream"})
+            token = pub.page_token()
+            data = self._get_comments(f"{pub.page_id}_{row['fb_post_id']}/comments", token,
+                                      {"fields": "id,message,from{id,name},created_time,parent{id}",
+                                       "limit": 100, "filter": "stream"})
             own = pub.page_id
             items = [{"id": c.get("id"), "text": c.get("message") or "", "user": str((c.get("from") or {}).get("id") or ""),
                       "name": (c.get("from") or {}).get("name") or "", "written": c.get("created_time"),
@@ -336,8 +347,8 @@ class EngagementAgent:
         else:
             if not (pub.instagram_enabled and row.get("ig_media_id")):
                 return []
-            data = pub._request("GET", f"{row['ig_media_id']}/comments", pub.token,
-                                params={"fields": "id,text,username,from{id,username},timestamp", "limit": 100})
+            data = self._get_comments(f"{row['ig_media_id']}/comments", pub.token,
+                                      {"fields": "id,text,username,from{id,username},timestamp", "limit": 100})
             own = pub.ig_user_id
             items = [{"id": c.get("id"), "text": c.get("text") or "",
                       "user": str((c.get("from") or {}).get("id") or c.get("username") or ""),
@@ -347,15 +358,18 @@ class EngagementAgent:
 
     def collect(self, now: datetime) -> int:
         """שומר תגובות חדשות (state=new). ישנות מ-max_age_hours נשמרות כ-old, בלי טיפול."""
-        from src.analytics.insights import recent_posts
+        from src.analytics.insights import PostGone, is_deleted, mark_deleted, recent_posts
         added = 0
         oldest = cl._aware(now) - timedelta(hours=float(self.cfg["max_age_hours"]))
         for row in recent_posts(self.db_path, now, int(self.cfg["lookback_days"])):
             for platform in ("facebook", "instagram"):
-                if platform in self.blocked:
+                if platform in self.blocked or is_deleted(row, platform):
                     continue
                 try:
                     comments = self._comments(platform, row)
+                except PostGone as exc:   # הפוסט נמחק: מסמנים פעם אחת ולא בודקים יותר
+                    mark_deleted(self.db_path, row["id"], platform, now, exc)
+                    continue
                 except MetaError as exc:
                     self._meta_failed(platform, exc, f"קריאת תגובות לטיוטה {row['id']}")
                     continue

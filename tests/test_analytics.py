@@ -222,3 +222,34 @@ def test_report_marks_uncollected_views_and_lists_posts_without_data(tmp_path):
     text = "\n".join(performance_lines(db, now=at(14, 21)))
     assert "📘 —" in text and "📸 30" in text
     assert "⏳ עוד בלי נתונים:" in text                                  # הפוסט השני לא נעלם
+
+
+class DeletedIgGraph(FakeInsightsGraph):
+    """הריל באינסטגרם נמחק: כל בקשה ל-M1 מחזירה GraphMethodException 100."""
+
+    def request(self, method, url, headers=None, timeout=None, params=None, data=None):
+        path = url.replace("https://graph.facebook.com/", "")
+        if path.startswith("M1"):
+            self.calls.append({"path": path, "params": params, "headers": headers})
+            return self._resp({"error": {"type": "GraphMethodException", "code": 100, "error_subcode": 33,
+                                         "message": "Unsupported get request. Object with ID 'M1' does not exist"}})
+        return super().request(method, url, headers, timeout, params, data)
+
+
+def test_deleted_post_is_marked_and_not_polled_again(tmp_path, caplog):
+    db = tmp_path / "db.sqlite"
+    draft_id = published(db)
+    graph = DeletedIgGraph()
+    with caplog.at_level("INFO"):
+        saved = InsightsCollector(publisher(graph), db).collect(at(14, 21))
+    assert saved["facebook"] == 3 and saved["instagram"] == 0
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len([c for c in graph.calls if c["path"].startswith("M1")]) == 1   # בלי ניסיון metric-metric
+    with queue._connect(db) as conn:
+        row = dict(conn.execute("SELECT * FROM drafts WHERE id = ?", (draft_id,)).fetchone())
+    assert row["ig_deleted_at"] and not row["fb_deleted_at"]
+
+    graph.calls.clear()
+    InsightsCollector(publisher(graph), db).collect(at(15, 21))
+    assert not [c for c in graph.calls if c["path"].startswith("M1")]
+    assert any(c["path"] == "V1/video_insights" for c in graph.calls)   # פייסבוק ממשיך

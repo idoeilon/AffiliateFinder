@@ -96,7 +96,7 @@ def test_opening_lipsyncs_hook_and_caches(maker, tmp_path):
     assert intro["intro_faces"] == [(324, 384, 756, 864)]
     model, payload = m.fal.runs[0]
     assert model == "fal-ai/sync-lipsync/v2/pro" and payload["video_url"].startswith("https://")
-    assert m.spent == [pytest.approx(1.6 * 0.0833, abs=1e-3)]
+    assert m.spent == [pytest.approx(2 * 0.0833, abs=1e-4)]   # 1.6s מחויב כ-2 שניות שלמות
     first = intro["talk"]["clip"]
     # אותו hook שוב: מה-cache, בלי fal ובלי עלות
     again = m.opening(WORDS, tmp_path / "voice.mp3", tmp_path / "work")
@@ -242,7 +242,7 @@ def test_low_sync_score_retries_once_and_keeps_the_better(maker, tmp_path):
     m = maker(sync=lambda video, audio: next(scores))
     intro = m.opening(WORDS, tmp_path / "voice.mp3", tmp_path / "work")
     assert len(m.fal.runs) == 2 and intro["talk"]["sync"] == 0.41 and intro["talk"]["sync_tries"] == [0.05, 0.41]
-    assert intro["talk"]["cost_usd"] == pytest.approx(2 * 1.6 * 0.0833, abs=1e-3) and len(m.spent) == 2
+    assert intro["talk"]["cost_usd"] == pytest.approx(2 * 2 * 0.0833, abs=1e-4) and len(m.spent) == 2   # 1.6s = 2 שניות, פעמיים
     assert intro["intro"].exists() and not list((tmp_path / "cache").glob("*.try*.mp4"))
 
 

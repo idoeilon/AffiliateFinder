@@ -67,6 +67,8 @@ CREATE TABLE IF NOT EXISTS drafts (
     tt_error TEXT,
     tt_at TEXT,
     sub_id TEXT,             -- המזהה בלינק השותפים (custom_parameters), לקישור הזמנות
+    fb_deleted_at TEXT,      -- Graph החזיר שהפוסט כבר לא קיים (נמחק): מפסיקים לבדוק אותו
+    ig_deleted_at TEXT,
     account_id TEXT NOT NULL DEFAULT 'default'   -- חשבון (ריבוי חשבונות)
 );
 CREATE INDEX IF NOT EXISTS drafts_status ON drafts(status);
@@ -88,7 +90,8 @@ PUBLISH_MODES = ("auto", "approve")
 _ADDED_COLUMNS = ["music_track", "short_name", "fb_video_id", "fb_post_id", "fb_url", "fb_comment_id",
                   "fb_comment_url", "fb_published_at", "ig_container_id", "ig_media_id", "ig_url",
                   "ig_published_at", "ig_error", "editor_score", "auto", "reminder_sent_at",
-                  "reminder_message_id", "tt_publish_id", "tt_status", "tt_post_id", "tt_error", "tt_at", "sub_id"]
+                  "reminder_message_id", "tt_publish_id", "tt_status", "tt_post_id", "tt_error", "tt_at", "sub_id",
+                  "fb_deleted_at", "ig_deleted_at"]
 
 # סטטוסים שתופסים סלוט
 _SLOT_TAKEN = ("queued", "publishing", "published")

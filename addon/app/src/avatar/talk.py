@@ -306,10 +306,10 @@ class TalkOpening:
                 if best:
                     break          # הניסיון החוזר נכשל - נשארים עם הראשון
                 raise TalkError(str(exc)) from None
-            billed = _duration(result) or seconds
-            price = round(billed * float(c["lipsync_per_second"]), 4)
+            from src.finance.ledger import lipsync_cost, track_fal_usd
+            # sync-lipsync מחויב לפי כל שנייה שהתחילה (1.6s = 2 שניות)
+            billed, price = lipsync_cost(_duration(result) or seconds, c["lipsync_per_second"])
             cost += price
-            from src.finance.ledger import track_fal_usd
             track_fal_usd(billed, "seconds", price, f"{c['lipsync_model']} (נועה מדברת)")
             try:
                 identity_text = self.verify(tmp, clip)

@@ -450,3 +450,52 @@ def test_bio_updater_passes_engagement_to_privacy_page(tmp_path, monkeypatch):
     assert updater is not None
     updater()
     assert seen["engagement"] == {"enabled": True, "scrub_days": 14, "retention_days": 90}
+
+
+# ---------- פוסט שנמחק ----------
+
+GONE = {"error": {"type": "GraphMethodException", "code": 100, "error_subcode": 33,
+                  "message": "Unsupported get request. Object with ID 'PAGE1_POST1' does not exist, cannot be"
+                             " loaded due to missing permissions, or does not support this operation."}}
+
+
+class GoneGraph(Graph):
+    """הפוסט בפייסבוק נמחק: Graph מחזיר GraphMethodException 100. אינסטגרם עדיין קיים."""
+
+    def request(self, method, url, headers=None, timeout=None, params=None, data=None, json=None):
+        if method == "GET" and url.endswith("PAGE1_POST1/comments"):
+            self.calls.append({"method": method, "path": "PAGE1_POST1/comments"})
+            return self._resp(GONE)
+        return super().request(method, url, headers, timeout, params, data, json)
+
+
+def test_deleted_post_is_marked_and_not_polled_again(tmp_path, caplog):
+    from src.publish import queue
+    db = tmp_path / "db.sqlite"
+    draft_id = published(db)
+    graph = GoneGraph(ig=[ig("i1", "U1", "יפה")])
+    client = FakeClient(claude((1, "praise", "תודה", True)))
+    with caplog.at_level("INFO"):
+        agent(db, graph, client).collect(NOW)
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]   # בלי אזהרה
+    assert "i1" in rows(db)                                                # אינסטגרם ממשיך
+    with queue._connect(db) as conn:
+        row = conn.execute("SELECT fb_deleted_at, ig_deleted_at FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+    assert row["fb_deleted_at"] and row["ig_deleted_at"] is None
+
+    caplog.clear()
+    graph.calls.clear()
+    with caplog.at_level("INFO"):
+        agent(db, graph, client).collect(NOW + timedelta(minutes=30))
+    assert not [c for c in graph.calls if c["path"] == "PAGE1_POST1/comments"]   # לא נבדק שוב
+    assert any(c["path"] == "IGMEDIA1/comments" for c in graph.calls)
+    assert not [r for r in caplog.records if "נמחק" in r.getMessage() or r.levelname == "WARNING"]
+
+
+def test_other_code_100_is_not_a_deleted_post(tmp_path):
+    from src.analytics.insights import post_gone
+    from src.publish.meta import MetaError
+    assert post_gone(MetaError("GraphMethodException 100: Unsupported get request.", code=100))
+    assert post_gone(MetaError("x: Object with ID '1' does not exist", code=100))
+    assert not post_gone(MetaError("OAuthException 100: (#100) The value must be a valid insights metric", code=100))
+    assert not post_gone(MetaError("OAuthException 10: no", code=10))
