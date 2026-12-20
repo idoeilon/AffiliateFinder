@@ -81,8 +81,9 @@ content:
     ocr: true
   # פתיחת נועה מקליפ תגובה מוכן (בשתי התבניות, בלי עלות לריל). זמני המחוות ב-YAML ליד הקליפ;
   # הקריינות מיושרת אליהם (המילה הראשונה על הרמת האצבע, ההמשך על ההצבעה).
+  # כבוי: בקליפ נועה עם פה סגור בזמן שדנית מדברת. יוצא משימוש עד שתהיה לו גרסה מסונכרנת.
   reaction:
-    enabled: true
+    enabled: false
     clip: assets/avatar/reactions/wait.yaml
     crossfade: 0.3
   # בדיקה ויזואלית לכל ריל לפני השליחה לאישור (src/content/reel_qa.py): פריים כל interval שניות,
@@ -131,14 +132,10 @@ voice:
   provider: elevenlabs
   # קול ומודל לכל חשבון/שפה (חשבון באנגלית בהמשך = פרופיל נוסף, למשל noa_en)
   profiles:
+    # הקול של נועה (Maya: voice_id, מודל, מהירות והגדרות) נעול ב-assets/avatar/noa_identity.yaml.
+    # שינוי = עריכה שם + python -m src.core.noa_identity relock. אין כאן ערכים כדי שלא יהיו שני מקורות.
     noa_he:
-      voice_id: s0T0DT6EAPeX57MQpn3I   # Danit - Natural Israeli Hebrew
-      model: eleven_v4_turbo           # חצי מחיר של eleven_v4 (0.5 קרדיט לתו)
-      language_code: he
-      speed: 1.1                       # קצב של ריל
-      stability: 0.4
-      similarity_boost: 0.8
-      style: 0.4
+      identity: noa
 
 publish:
   # שלב 3: אישור בטלגרם (✅ פרסם / ❌ דלג) ותור פרסום
@@ -172,9 +169,9 @@ analytics:
 avatar:
   # פתיחה עם נועה: קליפ talking-head של עד 3 שניות (תמונת נועה + אודיו משפט הפתיחה מהקריינות)
   # בתחילת הריל, עם crossfade לסצנות. דורש FAL_KEY (fal_key ב-add-on). ברירת מחדל: כבוי.
-  # avatar_enabled / avatar_image_path ב-add-on דורסים. משפט פתיחה זהה = מה-cache, בלי לייצר מחדש.
+  # avatar_enabled ב-add-on דורס. משפט פתיחה זהה = מה-cache, בלי לייצר מחדש.
   enabled: false
-  image_path: assets/avatar/noa_canonical.png   # הדמות הקנונית של נועה (כמו בלוגו): שיער פזור, טישירט לבן
+  # התמונה של נועה: noa_identity.yaml (image.canonical). avatar_image_path ב-add-on לא דורס יותר
   # מודל talking-head ב-fal (ניתן להחלפה). ברירת מחדל: Kling AI Avatar v2 Standard
   model: fal-ai/kling-video/ai-avatar/v2/standard
   image_field: image_url                # שם שדה התמונה בקלט המודל
@@ -182,6 +179,17 @@ avatar:
   extra_input: {prompt: "."}            # פרמטרים נוספים למודל
   max_seconds: 3
   crossfade: 0.4
+  # פתיחת הריל: talk = "נועה מדברת" (ברירת מחדל): קליפ אקראי מהספרייה (assets/avatar/talk_library,
+  # לא אותו קליפ פעמיים ברצף) + lip-sync רק על ה-hook (~0.15$ לריל, fal) + בדיקת זהות על התוצאה.
+  # נכשל / אין FAL_KEY / ספרייה ריקה = ריל בלי פנים של נועה (קליפ התגובה כבוי: פה סגור בזמן הקריינות).
+  # avatar_mode ב-add-on דורס.
+  mode: talk
+  talk:
+    # הספרייה: noa_identity.yaml (talk_library)
+    lipsync_model: fal-ai/sync-lipsync/v2/pro
+    crossfade: 0.3
+    # SFace מול תמונת הבסיס (כשיש OpenCV) + השוואה לקליפ המקורי מהספרייה (גם ב-Pi)
+    identity: {threshold: 0.60, frames: 8, consistency: 0.92}   # כיול: מול המקור 0.96+, קליפ אחר עד 0.85
 
 # ריבוי חשבונות (תשתית): חשבון = פרסונה, נישות, שפה, פלטפורמות ו-credentials, על אותו מנוע.
 # החשבון "default" נבנה אוטומטית מההגדרות למעלה (content / pipeline / publish), כך שאין שינוי

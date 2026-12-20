@@ -225,3 +225,29 @@ def test_round_log_counts_posts_and_only_new_comments(tmp_path, caplog):
     graph.fb.append({**fb("c2", "U2", "מהמם"), "created_time": "2026-12-13T09:00:00+0000"})  # 11:00 בישראל
     responder(graph, db).run(at(13, 12))
     assert "תגובות: נבדקו 1 פוסטים, 1 תגובות חדשות" in caplog.text        # רק c2 נכתבה מאז
+
+
+def test_deleted_post_is_marked_and_skipped(tmp_path, caplog):
+    db = tmp_path / "db.sqlite"
+    draft_id = published(db)
+    graph = FakeCommentsGraph(ig_comments=[ig("i1", "U1", "יפה")])
+    gone = {"error": {"type": "GraphMethodException", "code": 100,
+                      "message": "Object with ID 'IGMEDIA1' does not exist"}}
+    original = graph.request
+
+    def request(method, url, **kw):
+        if method == "GET" and url.endswith("IGMEDIA1/comments"):
+            graph.calls.append({"method": method, "path": "IGMEDIA1/comments"})
+            return graph._resp(gone)
+        return original(method, url, **kw)
+
+    graph.request = request
+    with caplog.at_level("INFO"):
+        responder(graph, db).run(at(12, 13))
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT ig_deleted_at FROM drafts WHERE id = ?", (draft_id,)).fetchone()[0]
+    graph.calls.clear()
+    responder(graph, db).run(at(12, 14))
+    assert [c["path"] for c in graph.calls if c["method"] == "GET" and "comments" in c["path"]] == \
+        ["PAGE1_POST1/comments"]

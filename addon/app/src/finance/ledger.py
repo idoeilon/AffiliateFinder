@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import sqlite3
 from datetime import datetime
 from pathlib import Path
@@ -156,6 +157,17 @@ def track_fal_usd(units: float, unit: str, amount_usd: float, detail: str = "") 
     """fal במחיר שחושב מחוץ למחירון (מעבדת התוכן: Veo / lip-sync לפי שנייה)."""
     if _active is not None:
         _active.record("fal", float(units), unit, float(amount_usd), detail)
+
+
+def started_seconds(seconds: float) -> int:
+    """שניות לחיוב לפי שנייה שהתחילה (ceil): 1.6s = 2, 2.0s = 2. עיגול ל-ms קודם, כדי ש-2.0000001 לא יהפוך ל-3."""
+    return max(0, math.ceil(round(float(seconds or 0), 3)))
+
+
+def lipsync_cost(seconds: float, per_second: float) -> tuple[int, float]:
+    """fal sync-lipsync מחויב לפי כל שנייה שהתחילה. מחזיר (שניות לחיוב, עלות בדולרים)."""
+    billed = started_seconds(seconds)
+    return billed, round(billed * float(per_second), 4)
 
 
 def track_fal_seconds(seconds: float | None, detail: str = "") -> None:

@@ -25,9 +25,19 @@ def orders_number(orders: int) -> str:
     return str(orders)
 
 
-def orders_text(orders: int) -> str:
-    """הניסוח האחיד בכל הטקסטים: "15,000+ הזמנות בחודש"."""
-    return f"{orders_number(orders)} הזמנות בחודש"
+# על איזו תקופה מספר ההזמנות: month = AliExpress (lastest_volume = מכירות 30 הימים האחרונים),
+# total = סך כל ההזמנות (מקור אחר) - אז בלי "בחודש" / "בשבוע"
+PERIOD_WORDS = {"month": " בחודש", "total": ""}
+ORDERS_PERIOD = {"aliexpress": "month", "mock": "month"}   # מקור שלא ברשימה = סך כל ההזמנות
+
+
+def orders_period(source: str) -> str:
+    return ORDERS_PERIOD.get(str(source or "").lower(), "total")
+
+
+def orders_text(orders: int, period: str = "month") -> str:
+    """הניסוח האחיד בכל הטקסטים: "15,000+ הזמנות בחודש" (total: "15,000+ הזמנות")."""
+    return f"{orders_number(orders)} הזמנות{PERIOD_WORDS.get(period, '')}"
 
 
 # ---------- מספרים במילים (לקריינות) ----------
@@ -60,11 +70,15 @@ def _below_thousand(n: int, feminine: bool) -> list[str]:
     return parts
 
 
-def _thousands(k: int) -> str:
+def _thousands(k: int, feminine: bool = False) -> str:
+    """k אלפים. feminine = כשסופרים שם עצם בנקבה ("הזמנות"): צורת נקבה גם לפני "אלף" -
+    "עשר אלף הזמנות", "חמש עשרה אלף הזמנות" (ולא "עשרת אלפים" / "חמישה עשר אלף")."""
     if k == 1:
         return "אלף"
     if k == 2:
         return "אלפיים"
+    if feminine and k >= 10:
+        return f"{hebrew_number(k, feminine=True)} אלף"
     if k in _THOUSANDS_CONSTRUCT:
         return f"{_THOUSANDS_CONSTRUCT[k]} אלפים"
     return f"{hebrew_number(k)} אלף"
@@ -77,7 +91,7 @@ def hebrew_number(n: int, feminine: bool = False) -> str:
     """
     if not 0 < n < 1_000_000:
         return str(n)
-    parts = ([_thousands(n // 1000)] if n >= 1000 else []) + _below_thousand(n % 1000, feminine)
+    parts = ([_thousands(n // 1000, feminine)] if n >= 1000 else []) + _below_thousand(n % 1000, feminine)
     if len(parts) > 1:
         parts[-1] = "ו" + parts[-1]
     return " ".join(parts)
@@ -92,12 +106,12 @@ def price_spoken(price_ils: int) -> str:
     return f"{hebrew_number(price_ils)} שקלים"
 
 
-def orders_spoken(orders: int) -> str:
-    """אותו עיגול כמו orders_text, במילים: "יותר מחמישה עשר אלף הזמנות בחודש"."""
+def orders_spoken(orders: int, period: str = "month") -> str:
+    """אותו עיגול כמו orders_text, במילים ובנקבה (הזמנות): "יותר מחמש עשרה אלף הזמנות בחודש"."""
     if orders >= 1000:
-        amount = "יותר מ" + _thousands(orders // 1000)
+        amount = "יותר מ" + _thousands(orders // 1000, feminine=True)
     elif orders >= 100:
         amount = "יותר מ" + _HUNDREDS[orders // 100]
     else:
         amount = hebrew_number(orders, feminine=True)
-    return f"{amount} הזמנות בחודש"
+    return f"{amount} הזמנות{PERIOD_WORDS.get(period, '')}"

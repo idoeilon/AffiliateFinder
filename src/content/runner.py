@@ -122,7 +122,7 @@ def _phrases_in(draft: Draft, phrases: list[str]) -> list[str]:
 def synthesize_voices(drafts: list[Draft], voice, cfg: dict, output_dir: Path, now: datetime) -> None:
     """קריינות לכל טיוטה. כשל לא עוצר את התוכן: הריל ייצא בלי קול, עם אזהרה בטלגרם."""
     from src.content.video import cleanup_videos
-    from src.voice import VoiceError
+    from src.voice import VoiceError, VoiceUnavailable
 
     folder = output_dir / "content" / "voice"
     for pattern in ("*.mp3", "*.words.json"):
@@ -139,6 +139,8 @@ def synthesize_voices(drafts: list[Draft], voice, cfg: dict, output_dir: Path, n
             track_elevenlabs(result.characters, draft.product.id)
             draft.voice_path, draft.voice_seconds = str(result.audio_path), result.duration
             draft.render_timings = {"voice": round(time.monotonic() - started, 1)}
+        except VoiceUnavailable:
+            raise    # הקול / המודל של נועה לא זמינים: עוצרים את התוכן, לא ריל בלי קול ולא קול אחר
         except (VoiceError, OSError) as exc:
             log.warning("הקריינות נכשלה ל-%s: %s", draft.product.id, exc)
             draft.warnings.append(f"הקריינות נכשלה, הריל בלי קול: {exc}")
@@ -229,6 +231,25 @@ def _choose_template(draft: Draft, cfg: dict, output_dir: Path, db_path: Path | 
     return {"use_video": False}
 
 
+def talk_for(draft: Draft, talk, words: list, voice: Path | None, workdir: Path) -> dict:
+    """פתיחת "נועה מדברת" (src/avatar/talk.py). נכשל = {} ואזהרה, והריל בלי פנים של נועה
+    (קליפ התגובה כבוי כברירת מחדל: פה סגור בזמן שדנית מדברת)."""
+    if not talk or not voice or not words:
+        return {}
+    from src.avatar.talk import TalkError
+    try:
+        intro = talk.opening(words, voice, workdir, getattr(draft, "hook_type", ""))
+    except (TalkError, OSError, ValueError) as exc:
+        log.warning("נועה מדברת נכשלה ל-%s: %s", draft.product.id, exc)
+        draft.warnings.append(f"נועה מדברת נכשלה, הריל בלי פתיחה של נועה: {exc}")
+        return {}
+    info = intro.pop("talk", None)
+    if info:
+        log.info("נועה מדברת ל-%s: \"%s\" (%s/%s, $%.2f)", draft.product.id, info["text"], info["emotion"],
+                 info["clip"], info["cost_usd"])
+    return intro
+
+
 def opening_for(draft: Draft, cfg: dict, words: list, voice: Path | None, workdir: Path) -> dict:
     """פתיחת נועה מקליפ התגובה (בשתי התבניות), עם קריינות מיושרת למחוות. כשל = בלי, עם לוג."""
     from src.avatar.reaction import ReactionError, opening, reaction_settings
@@ -288,10 +309,10 @@ def media_penalty(products: list[Product], cfg: dict, db_path: Path, exclude: se
 
 def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetime, avatar=None,
                   rcfg: dict | None = None, db_path: Path | None = None, alert=None,
-                  client=None) -> None:
+                  client=None, talk=None) -> None:
     """מרנדר ריל לכל טיוטה. כשל ברינדור לא מפיל את התוכן: הטיוטה נשלחת בלי סרטון.
 
-    avatar = FalAvatar (פתיחה עם נועה) או None. rcfg = הגדרות הרינדור (src/content/render.py):
+    avatar = FalAvatar (פתיחה עם נועה) או None. talk = TalkOpening (נועה מדברת) או None. rcfg = הגדרות הרינדור (src/content/render.py):
     preset / threads, ומדידה + התראה (alert(text)) על רינדור שנכשל או איטי.
     """
     from src.content.video import cleanup_videos, pick_music
@@ -306,14 +327,16 @@ def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetim
         log.info("אין שירים ב-%s - הריל ייצא בלי אודיו", cfg.get("music_dir"))
     for i, draft in enumerate(drafts):
         render_one(draft, cfg, output_dir, now, avatar, tracks[i] if tracks else None,
-                   float(((now.toordinal() + i) * 7) % 20), rcfg, db_path, alert, client=client)
+                   float(((now.toordinal() + i) * 7) % 20), rcfg, db_path, alert, client=client, talk=talk)
 
 
 def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=None, track=None,
                offset: float = 0.0, rcfg: dict | None = None, db_path: Path | None = None,
-               alert=None, client=None) -> str:
+               alert=None, client=None, talk=None, noa: bool = True) -> str:
     """ריל לטיוטה אחת, עם מדידת זמנים ובדיקה ויזואלית. מחזיר את הנתיב ("" בכשל).
 
+    noa=False = בלי נועה בכלל (לא מדברת, לא קליפ התגובה, לא fal): הריל נפתח בתמונת המוצר.
+    כפתור "🔇 בלי נועה" בטלגרם - בלי עלות fal.
     offset = מאיזו שנייה בשיר (כל ריל מתחיל מנקודה אחרת בקטע של 45 שניות).
     client = לקוח Claude לבדיקת ה-vision (None = נבנה מהמפתח, אם יש)."""
     import time
@@ -330,8 +353,13 @@ def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=
         words = load_words(voice) if voice else []
         video = choose_template(draft, cfg, output_dir, db_path, alert)
         started = time.monotonic()
-        intro = opening_for(draft, cfg, words, voice, output_dir / "content" / "avatar")
-        if not intro:   # בלי קליפ התגובה: talking-head מ-fal (אם מוגדר)
+        # פתיחה: נועה מדברת (avatar.mode talk) -> קליפ התגובה -> talking-head של fal (אם מוגדר)
+        intro = talk_for(draft, talk, words, voice, output_dir / "content" / "avatar") if noa else {}
+        if intro:
+            timings["avatar"] = round(time.monotonic() - started, 1)
+        elif noa:
+            intro = opening_for(draft, cfg, words, voice, output_dir / "content" / "avatar")
+        if not intro and noa:   # בלי קליפ התגובה: talking-head מ-fal (אם מוגדר)
             intro = intro_for(draft, avatar, words, voice, output_dir / "content" / "avatar")
             if avatar and voice:
                 timings["avatar"] = round(time.monotonic() - started, 1)
@@ -339,6 +367,12 @@ def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=
                       music=track, music_offset=offset, voice=voice,
                       voice_seconds=draft.voice_seconds, words=words,
                       captions=bool(cfg.get("word_captions", True)), **video, **intro)
+        hints: dict = {}
+        flagged = vet_product_images(draft, cfg, client, hints, db_path)   # לוגו / לא המוצר / מטושטשת / קולאז' - לא נכנסות
+        if flagged:
+            kwargs["exclude_images"] = sorted(flagged)
+        if hints:
+            kwargs["image_hints"] = hints
         manifest: dict = {}
         draft.video_path = str(render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"],
                                            timings=timings, manifest=manifest, **kwargs))
@@ -357,7 +391,9 @@ def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=
 def visual_qa(draft: Draft, out: Path, manifest: dict, kwargs: dict, cfg: dict, output_dir: Path,
               client=None) -> None:
     """בדיקה ויזואלית (src/content/reel_qa.py): אוטומטית, רינדור חוזר אחד עם תיקון פריסה,
-    ואז Claude vision. התוצאה ב-draft.visual_qa (ומשם להודעה בטלגרם). כשל בבדיקה לא מפיל."""
+    ואז Claude vision. ה-vision פועל, לא רק מדווח: תמונה שהוא מסמן (לא המוצר, לוגו, מטושטשת,
+    קולאז') יוצאת מהריל ומרנדרים מחדש - עד image_fixes פעמים (ברירת מחדל 2); אחרי זה נכשל עם הסיבה.
+    התוצאה ב-draft.visual_qa (ומשם להודעה בטלגרם). כשל בבדיקה לא מפיל."""
     from src.content import reel_qa
     from src.content.video import find_tool, render_reel
     qcfg = reel_qa.qa_settings(cfg)
@@ -366,6 +402,7 @@ def visual_qa(draft: Draft, out: Path, manifest: dict, kwargs: dict, cfg: dict, 
     ffmpeg = find_tool(cfg["ffmpeg"])
     workdir = output_dir / "content" / "qa" / out.stem
     retried = False
+    removed: list[dict] = []
     try:
         result = reel_qa.check(out, manifest, qcfg, workdir, ffmpeg)
         if not result.ok and qcfg["retry"]:
@@ -374,21 +411,74 @@ def visual_qa(draft: Draft, out: Path, manifest: dict, kwargs: dict, cfg: dict, 
                       **reel_qa.layout_fix(result.issues, manifest, result.faces)}
             log.warning("בדיקה ויזואלית נכשלה ל-%s (%s) - רינדור מחדש עם %s", draft.product.id,
                         "; ".join(i.text for i in result.issues[:3]), layout)
-            manifest = {}
-            render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"], manifest=manifest,
-                        **{**kwargs, "layout": layout})
+            manifest.clear()     # אותו מילון: מי שקרא (המעבדה) רואה את ה-manifest של הרינדור האחרון
+            kwargs = {**kwargs, "layout": layout}
+            render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"], manifest=manifest, **kwargs)
             retried = True
             result = reel_qa.check(out, manifest, qcfg, workdir, ffmpeg)
         vision_ran = False
+        product = draft.short_name or draft.product.title
         if result.ok and qcfg["vision"]:
             vision_ran = True
-            result.vision = reel_qa.vision_check(client or _qa_client(), result.frames, qcfg, draft.voiceover)
+            vclient = client or _qa_client()
+            result.vision = reel_qa.confirm_images(
+                reel_qa.vision_check(vclient, result.frames, qcfg, draft.voiceover, result.cuts, product), manifest)
+            for _ in range(int(qcfg.get("image_fixes", 2))):
+                bad = [dict(b, image=reel_qa.image_at(manifest, b["time"])) for b in result.vision.get("bad") or []]
+                drop = sorted({b["image"] for b in bad if b["image"]})
+                if not drop:
+                    break      # אין תמונה להוציא (הבעיה בווידאו / בפתיחה) - נשאר נכשל עם הסיבה
+                removed += [{"image": b["image"], "issue": b["issue"]} for b in bad if b["image"]]
+                excluded = sorted(set(kwargs.get("exclude_images") or []) | set(drop))
+                log.warning("vision ל-%s: מוציאים %s (%s) ומרנדרים מחדש", draft.product.id, ", ".join(drop),
+                            ", ".join(sorted({b["issue"] for b in bad})))
+                kwargs = {**kwargs, "exclude_images": excluded}
+                manifest.clear()
+                render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"], manifest=manifest, **kwargs)
+                result = reel_qa.check(out, manifest, qcfg, workdir, ffmpeg)
+                if not result.ok:
+                    break
+                result.vision = reel_qa.confirm_images(
+                    reel_qa.vision_check(vclient, result.frames, qcfg, draft.voiceover, result.cuts, product), manifest)
         draft.visual_qa = reel_qa.summary(result, retried, vision_ran)
+        if removed:
+            draft.visual_qa["removed_images"] = removed
+            if not draft.visual_qa["ok"]:
+                draft.visual_qa["reasons"] = (draft.visual_qa["reasons"]
+                                              + [f"גם אחרי הוצאת {len({r['image'] for r in removed})} תמונות"])[:5]
     except Exception as exc:
         log.warning("הבדיקה הוויזואלית לא רצה ל-%s: %s", draft.product.id, str(exc)[:200])
         draft.visual_qa = {"ok": False, "reasons": [f"הבדיקה לא רצה: {str(exc)[:120]}"],
                            "retried": retried, "vision": "skipped"}
     log.info("בדיקה ויזואלית %s: %s", draft.product.id, reel_qa.qa_line(draft.visual_qa))
+
+
+def vet_product_images(draft: Draft, cfg: dict, client=None, hints: dict | None = None,
+                       db_path: Path | None = None) -> dict[str, str]:
+    """תמונות המקור של המוצר שלא נכנסות לריל ({image_N: issue}), לפני הרינדור: Claude vision על
+    כל התמונות בקריאה אחת (reel_qa.vet_images). כבוי (visual_qa.vision / vet_images) או כשל = {}.
+    hints (מתמלא) = לוגו קטן לחיתוך, scene ופרט לתקריב - ל-render_reel(image_hints=...).
+    db_path = cache ההחלטות לפי hash של התמונה (אותה תמונה מוחלטת פעם אחת)."""
+    import tempfile
+
+    from src.content import reel_qa
+    from src.content.video import collect_media
+    qcfg = reel_qa.qa_settings(cfg)
+    if not (qcfg["enabled"] and qcfg["vision"] and qcfg.get("vet_images", True)):
+        return {}
+    try:
+        with tempfile.TemporaryDirectory(prefix="vet_") as tmp:
+            media = collect_media(draft, Path(tmp), use_video=False)
+            images = {k: v for k, v in media.items() if k.startswith("image_") and v.name != "background.jpg"}
+            flagged = reel_qa.vet_images(client or _qa_client(), images, draft.short_name or draft.product.title,
+                                         qcfg, hints, db_path)
+    except Exception as exc:   # בדיקה שנכשלה לא עוצרת את הרינדור
+        log.warning("בדיקת תמונות המקור לא רצה ל-%s: %s", draft.product.id, str(exc)[:200])
+        return {}
+    if flagged:
+        log.info("תמונות מקור שלא בשימוש ל-%s: %s", draft.product.id,
+                 ", ".join(f"{k} ({v})" for k, v in sorted(flagged.items())))
+    return flagged
 
 
 def _qa_client():
@@ -401,6 +491,25 @@ def _qa_client():
         return make_client(key)
     except Exception:
         return None
+
+
+VOICE_STOP = ("❌ <b>הקול של נועה לא זמין - התוכן נעצר</b>\n{reason}\n"
+              "אין מעבר לקול או למודל אחר. לבדוק ב-ElevenLabs, ואם צריך להחליף - לעדכן במפורש את "
+              "assets/avatar/noa_identity.yaml (ו-relock). /check מראה את המצב.")
+
+
+def voice_gate(config: dict, credentials: dict, profile: str) -> str:
+    """לפני תוכן: הקול של נועה קיים וזמין והמודל לא הוצא משימוש. מחזיר הודעת עצירה, או "" = להמשיך.
+    תקלה זמנית (רשת, שרת) לא עוצרת כאן - הקריינות עצמה תנסה שוב."""
+    from src.voice import VoiceError, VoiceUnavailable, verify_voice
+    try:
+        verify_voice(config, credentials, profile)
+    except VoiceUnavailable as exc:
+        log.error("הקול של נועה לא זמין: %s", exc)
+        return VOICE_STOP.format(reason=html.escape(str(exc)))
+    except VoiceError as exc:
+        log.warning("בדיקת הקול לפני התוכן לא הושלמה (%s) - ממשיכים", exc)
+    return ""
 
 
 def _build_voice(config: dict, credentials: dict, profile: str):
@@ -589,6 +698,15 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
     cfg = {**CONTENT_DEFAULTS, **(config.get("content") or {})}
     now = now or datetime.now()
 
+    if cfg["video_enabled"] and voice is None:
+        # לפני שכותבים טיוטות (ומשלמים ל-Claude): הקול של נועה זמין? לא = עצירה והודעה
+        stop = voice_gate(config, credentials, cfg["voice_profile"])
+        if stop:
+            if send:
+                (sender or TelegramSender(credentials.get("telegram_bot_token", ""),
+                                          credentials.get("telegram_chat_id", ""))).send_text(stop)
+            return []
+
     learning = learning_for(config, db_path)
     season = season_for(config, now)
     slot_types: dict[tuple[str, str], str] = {}
@@ -685,16 +803,28 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
     if drafts and cfg["video_enabled"]:
         voice = voice or _build_voice(config, credentials, cfg["voice_profile"])
         if voice:
-            synthesize_voices(drafts, voice, cfg, output_dir, now)
+            from src.voice import VoiceUnavailable
+            try:
+                synthesize_voices(drafts, voice, cfg, output_dir, now)
+            except VoiceUnavailable as exc:
+                log.error("הקול של נועה לא זמין באמצע הריצה: %s", exc)
+                if send:
+                    (sender or TelegramSender(credentials.get("telegram_bot_token", ""),
+                                              credentials.get("telegram_chat_id", ""))).send_text(
+                        VOICE_STOP.format(reason=html.escape(str(exc))))
+                return []
         if prerender_active(rcfg, mode):
             # רינדור מראש (רק ב-auto): הריל ירונדר בלילה לטיוטות ששובצו (או לפני הסלוט)
             prerender = True
             log.info("רינדור מראש פעיל: %d טיוטות נשלחות בלי ריל", len(drafts))
         else:
             from src.avatar.fal import build_avatar
-            avatar = build_avatar(config, credentials, output_dir / "content" / "avatar", load_ha_options())
+            from src.avatar.talk import build_talk
+            options = load_ha_options()
+            avatar = build_avatar(config, credentials, output_dir / "content" / "avatar", options)
+            talk = build_talk(config, credentials, output_dir / "content" / "avatar", options, cfg["ffmpeg"])
             render_videos(drafts, cfg, output_dir, now, avatar, rcfg, db_path,
-                          sender.send_text if send else None, client=client)
+                          sender.send_text if send else None, client=client, talk=talk)
 
     if drafts:
         path = save_drafts(drafts, output_dir, now, rate, rate_source)

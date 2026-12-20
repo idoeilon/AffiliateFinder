@@ -308,3 +308,31 @@ def test_report_warns_when_drafts_today_but_no_cost(tmp_path):
         conn.execute("INSERT INTO drafts (created_at) VALUES (?)", ((now - timedelta(days=2)).isoformat(),))
     text = "\n".join(finance_lines(db, now, finance_settings({})))
     assert "נכתבו היום 1 טיוטות אבל לא נרשמה עלות" in text
+
+
+@pytest.mark.parametrize("seconds, billed", [(1.6, 2), (1.95, 2), (2.0, 2), (2.0000001, 2), (2.01, 3),
+                                             (0.2, 1), (0, 0)])
+def test_lipsync_billed_per_started_second(seconds, billed):
+    assert ledger.lipsync_cost(seconds, 0.0833) == (billed, round(billed * 0.0833, 4))
+
+
+def test_talk_lipsync_cost_in_finance_log_is_ceil(active_ledger, tmp_path, monkeypatch):
+    """נועה מדברת: 1.67s מ-fal נרשם ביומן ההוצאות כ-2 שניות × 0.0833 (כמו שנמדד ביתרת fal)."""
+    from tests.test_talk import WORDS, FakeFal, _library
+    from src.avatar import identity, talk
+    monkeypatch.setattr(talk, "cut_audio", lambda voice, s, out, ffmpeg="ffmpeg": (out.write_bytes(b"a"), out)[1])
+
+    class Fal(FakeFal):
+        def run(self, model, payload):
+            super().run(model, payload)
+            return {"video": {"url": "https://fal.media/out.mp4", "duration": 1.67}}
+
+    ok = identity.IdentityResult(True, 0.9, 0.85, 8, 8, method="x")
+    m = talk.TalkOpening(Fal(), talk.talk_settings({}), talk.load_library(_library(tmp_path)),
+                         tmp_path / "noa.png", tmp_path / "cache", sface=lambda p: ok,
+                         consistency=lambda p, c: ok)
+    intro = m.opening(WORDS, tmp_path / "voice.mp3", tmp_path / "work")
+    assert intro["talk"]["cost_usd"] == pytest.approx(0.1666)
+    with sqlite3.connect(active_ledger) as conn:
+        rows = conn.execute("SELECT service, units, unit, amount_usd FROM costs").fetchall()
+    assert rows == [("fal", 2.0, "seconds", pytest.approx(0.1666))]

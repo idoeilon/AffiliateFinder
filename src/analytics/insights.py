@@ -102,6 +102,37 @@ def recent_posts(db_path: Path, now: datetime, days: int = LOOKBACK_DAYS) -> lis
     return recent
 
 
+# ---------- פוסט שנמחק ----------
+# Graph מחזיר GraphMethodException code 100: "Object with ID ... does not exist". קוד 100 לבד לא מספיק
+# (גם metric לא תקין הוא 100, כ-OAuthException), ולכן בודקים גם את הסוג או את הטקסט.
+
+PLATFORM_PREFIX = {"facebook": "fb", "instagram": "ig"}
+
+
+class PostGone(RuntimeError):
+    """הפוסט כבר לא קיים ב-Graph (נמחק)."""
+
+
+def post_gone(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return "does not exist" in text or (str(getattr(exc, "code", "")) == "100"
+                                        and "graphmethodexception" in text)
+
+
+def is_deleted(row: dict, platform: str) -> bool:
+    return bool(row.get(f"{PLATFORM_PREFIX[platform]}_deleted_at"))
+
+
+def mark_deleted(db_path: Path, draft_id: int, platform: str, now: datetime, reason: object = "") -> None:
+    """מסמן את הפוסט כנמחק בפלטפורמה. מכאן לא בודקים אותו יותר (insights, תגובות) - בלי אזהרה חוזרת."""
+    from src.publish import queue
+    column = f"{PLATFORM_PREFIX[platform]}_deleted_at"
+    with queue._connect(db_path) as conn:   # מוסיף את העמודה ל-DB ישן
+        conn.execute(f"UPDATE drafts SET {column} = ? WHERE id = ? AND {column} IS NULL",
+                     (now.isoformat(timespec="seconds"), draft_id))
+    log.info("הפוסט של טיוטה %s ב-%s כבר לא קיים (%s) - סומן כנמחק ולא נבדק יותר", draft_id, platform, reason)
+
+
 def _insight_value(item: dict) -> float | None:
     """ערך מתוך פריט insights: values[0].value או total_value.value."""
     if item.get("total_value") and "value" in item["total_value"]:
@@ -121,6 +152,8 @@ class InsightsCollector:
         self.skipped: list[str] = []   # metrics שדולגו בריצה האחרונה (לבדיקות / לוג)
 
     def _skip(self, platform: str, metric: str, target: str, exc: Exception) -> None:
+        if post_gone(exc):
+            raise PostGone(str(exc))
         self.skipped.append(f"{platform}:{metric}")
         log.warning("אנליסט: %s %s ל-%s דולג (%s)", platform, metric, target, exc)
 
@@ -185,6 +218,8 @@ class InsightsCollector:
             post_id = str(self.publisher._request("GET", str(row["fb_video_id"]), token,
                                                   params={"fields": "post_id"}).get("post_id") or "")
         except MetaError as exc:
+            if post_gone(exc):
+                raise PostGone(str(exc)) from None
             log.warning("אנליסט: post_id לטיוטה %s לא נמצא (%s)", row["id"], exc)
             return ""
         if post_id:
@@ -213,6 +248,8 @@ class InsightsCollector:
             return parse(get("GET", f"{media_id}/insights", token,
                              params={"metric": ",".join(IG_METRICS)}))
         except MetaError as exc:
+            if post_gone(exc):
+                raise PostGone(str(exc)) from None
             log.info("אנליסט: insights מלא ל-%s נכשל (%s), metric אחד בכל פעם", media_id, exc)
         values: dict[str, float] = {}
         for name in IG_METRICS:
@@ -233,10 +270,13 @@ class InsightsCollector:
             for platform, enabled, fetch in (
                     ("facebook", row.get("fb_video_id") and self.publisher.facebook_enabled, self.facebook),
                     ("instagram", row.get("ig_media_id") and self.publisher.instagram_enabled, self.instagram)):
-                if not enabled:
+                if not enabled or is_deleted(row, platform):
                     continue
                 try:
                     values = fetch(row)
+                except PostGone as exc:
+                    mark_deleted(self.db_path, row["id"], platform, now, exc)
+                    continue
                 except Exception as exc:  # כשל לא צפוי בפוסט אחד לא עוצר את השאר
                     log.warning("אנליסט: %s לטיוטה %s נכשל (%s)", platform, row["id"], exc)
                     continue

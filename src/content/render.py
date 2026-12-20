@@ -175,6 +175,30 @@ def render_row(row: dict, render: Callable, db_path: Path) -> dict:
         return queue.get_draft(db_path, fresh["id"]) or fresh
 
 
+class RerenderError(RuntimeError):
+    pass
+
+
+def render_without_noa(row: dict, render: Callable, db_path: Path) -> dict:
+    """"🔇 בלי נועה": אותה טיוטה, אותה קריינות (הקובץ השמור), בלי פתיחה של נועה. מחזיר את השורה
+    המעודכנת (ריל חדש, data.no_noa). render(draft) -> נתיב או "" (render_one עם noa=False).
+    RerenderError = לא רונדר (אין קריינות שמורה / הרינדור נכשל) - הריל הקודם נשאר."""
+    from src.publish import queue
+    with _LOCK:
+        fresh = queue.get_draft(db_path, row["id"]) or row
+        draft = draft_from_data(json.loads(fresh.get("data") or "{}"))
+        if not draft.voice_path or not Path(draft.voice_path).exists():
+            # בלי הקובץ אין "אותה קריינות" - לא מייצרים קריינות חדשה בשקט
+            raise RerenderError("קובץ הקריינות של הטיוטה לא נמצא")
+        path = render(draft)
+        if not path:
+            raise RerenderError("הרינדור נכשל")
+        queue.set_video(db_path, fresh["id"], path, draft.music_track, draft.visual_qa,
+                        draft.template, draft.template_variant)
+        queue.update_data(db_path, fresh["id"], no_noa=True)
+        return queue.get_draft(db_path, fresh["id"]) or fresh
+
+
 def render_queued(db_path: Path, render: Callable, today: str = "", limit: int = 3) -> int:
     """בחלון הלילה: טיוטות שאושרו (בתור) ועוד אין להן ריל, לפי סדר הסלוטים.
     טיוטה שנכשלה לא מנוסה שוב באותו לילה (תנוסה שוב רגע לפני הפרסום)."""

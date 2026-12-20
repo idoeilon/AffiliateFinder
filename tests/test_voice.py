@@ -36,8 +36,8 @@ def test_price_and_orders_spoken():
     assert price_spoken(29) == "עשרים ותשעה שקלים"
     assert price_spoken(1) == "שקל אחד" and price_spoken(2) == "שני שקלים"
     # אותו עיגול כמו orders_text ("15,000+")
-    assert orders_spoken(15448) == "יותר מחמישה עשר אלף הזמנות בחודש"
-    assert orders_spoken(10500) == "יותר מעשרת אלפים הזמנות בחודש"
+    assert orders_spoken(15448) == "יותר מחמש עשרה אלף הזמנות בחודש"   # נקבה גם לפני "אלף"
+    assert orders_spoken(10500) == "יותר מעשר אלף הזמנות בחודש"
     assert orders_spoken(2300) == "יותר מאלפיים הזמנות בחודש"
     assert orders_spoken(650) == "יותר משש מאות הזמנות בחודש"
     assert orders_spoken(85) == "שמונים וחמש הזמנות בחודש"  # נקבה: הזמנות
@@ -63,7 +63,7 @@ def test_voiceover_rules():
     assert any("אנגלית" in p for p in voice_problems(base + " super"))
     assert any("המחיר" in p for p in voice_problems(base.replace("עשרים וחמישה", "שלושים")))
     assert any("הזמנות" in p for p in voice_problems(base + " יותר מאלף הזמנות"))
-    assert voice_problems(base.replace("כל הפרטים", "יותר מחמישה עשר אלף הזמנות בחודש. כל הפרטים")) == []
+    assert voice_problems(base.replace("כל הפרטים", "יותר מחמש עשרה אלף הזמנות בחודש. כל הפרטים")) == []
 
 
 def test_voiceover_banned_phrase_is_caught():
@@ -76,7 +76,7 @@ def test_product_payload_gives_spoken_numbers():
     from src.content.writer import product_payload
     payload = product_payload(product(), 25)
     assert payload["price_spoken"] == "עשרים וחמישה שקלים"
-    assert payload["orders_spoken"] == "יותר מחמישה עשר אלף הזמנות בחודש"
+    assert payload["orders_spoken"] == "יותר מחמש עשרה אלף הזמנות בחודש"
 
 
 def test_draft_keeps_voiceover():
@@ -206,7 +206,7 @@ def test_settings_profile_matches_addon_option():
     import yaml
     settings = yaml.safe_load((ROOT / "settings.yaml").read_text(encoding="utf-8"))
     profile = settings["voice"]["profiles"][settings["content"]["voice_profile"]]
-    assert profile["model"] == "eleven_v4_turbo" and profile["language_code"] == "he"
+    assert profile == {"identity": "noa"}          # הערכים עצמם רק ב-noa_identity.yaml
     addon = yaml.safe_load((ROOT / "addon" / "config.yaml").read_text(encoding="utf-8"))
     assert addon["schema"]["elevenlabs_api_key"] == "password"
 
@@ -276,3 +276,53 @@ def test_render_reel_with_voice(tmp_path, with_music):
     assert "codec_type=audio" in probe
     # הקול (3.2 שנ') ארוך מהסצנות (2 שנ'): הסצנה האחרונה מתארכת ל-4 שנ' בסך הכול
     assert 3.9 <= float(probe.split("duration=")[1].split()[0]) <= 4.2
+
+
+def test_voiceover_feminine_thousands_period_and_fillers():
+    base = good_data()["voiceover"]
+    masc = voice_problems(base.replace("כל הפרטים", "יותר מחמישה עשר אלף הזמנות בחודש. כל הפרטים"))
+    assert any("בנקבה" in p for p in masc)
+    filler = voice_problems("אולי זה הקמח בערך. " + base)
+    assert any('"בערך"' in p for p in filler)
+    assert not any('"בערך"' in p for p in voice_problems(base.replace("שקלים", "שקלים בערך")))
+    data = good_data()
+    data["facebook_post"] += " 15,000+ הזמנות בשבוע"
+    assert any("הזמנות בשבוע" in p for p in validate(data, 25, CFG, ["image_1"], orders=15448))
+    # סך כל ההזמנות (מקור אחר): בלי "בחודש"
+    total = [p for p in validate(good_data(), 25, CFG, ["image_1"], orders=15448, period="total")
+             if "הזמנות בחודש" in p]
+    assert total and orders_spoken(15448, "total") == "יותר מחמש עשרה אלף הזמנות"
+
+
+def test_orders_period_by_source():
+    from src.content.text import orders_period, orders_text
+    assert orders_period("aliexpress") == "month" and orders_period("iherb") == "total"
+    assert orders_text(15448) == "15,000+ הזמנות בחודש" and orders_text(15448, "total") == "15,000+ הזמנות"
+
+
+# ---------- language_code ומילון ההגייה ----------
+
+def test_language_code_is_always_sent(tmp_path):
+    session = FakeSession(ok())
+    ElevenLabsVoice(KEY, "VOICE1", "eleven_v4_turbo", "", session=session,
+                    sleep=lambda s: None).synthesize("שלום לכם", tmp_path / "v.mp3")
+    assert session.calls[0]["json"]["language_code"] == "he"
+
+
+def test_alias_rules_apply_with_prefixes_only_to_whole_words():
+    from src.voice.elevenlabs import apply_aliases
+    rules = [{"grapheme": "מקרר", "alias": "מְקָרֵר"}]
+    assert apply_aliases("מקרר, במקרר והמקרר.", rules) == "מְקָרֵר, במְקָרֵר והמְקָרֵר."
+    assert apply_aliases("מקררים ומקררון", rules) == "מקררים ומקררון"     # מילה אחרת - לא נוגעים
+    assert apply_aliases("שלום", None) == "שלום"
+
+
+def test_alias_is_sent_and_words_keep_the_plain_spelling(tmp_path):
+    spoken = "ביצים במְקָרֵר"
+    session = FakeSession(FakeResponse(200, {"audio_base64": base64.b64encode(b"ID3fake").decode(),
+                                             "alignment": alignment(spoken)}))
+    v = ElevenLabsVoice(KEY, "VOICE1", "eleven_v4_turbo", "he", session=session, sleep=lambda s: None,
+                        pronunciation=[{"grapheme": "מקרר", "alias": "מְקָרֵר"}])
+    result = v.synthesize("ביצים במקרר", tmp_path / "v.mp3")
+    assert session.calls[0]["json"]["text"] == spoken
+    assert [w.text for w in result.words] == ["ביצים", "במקרר"]

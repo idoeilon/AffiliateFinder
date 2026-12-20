@@ -1,4 +1,4 @@
-"""וריאנט ניסיוני "נועה מדברת" (--talk): Veo מ-fal ואז lip-sync עם הקריינות של דנית.
+"""וריאנט ניסיוני "נועה מדברת" (--talk): Veo מ-fal ואז lip-sync עם הקריינות (הקול מ-voice.profiles).
 
 1. Veo (image-to-video, בלי אודיו, 4 שניות, 9:16): נועה מתמונת הבסיס מדברת למצלמה בטבעיות.
    הקליפ הזה לא תלוי בטקסט, ולכן נשמר ב-cache לפי התמונה וה-prompt ומשמש כמה מוצרים.
@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from src.avatar.fal import AvatarError, FalAvatar, _duration, cut_audio, opening_line
-from src.lab.identity import IdentityError, IdentityResult
+from src.avatar.identity import IdentityError, IdentityResult
 
 log = logging.getLogger(__name__)
 
@@ -41,10 +41,16 @@ class TalkClip:
     cost_usd: float      # 0 = מה-cache
     veo_cached: bool = False
     identity: str = ""   # תוצאת בדיקת הזהות (טקסט לגלריה)
+    emotion: str = ""    # הרגש של הקליפ מהספרייה (problem / curious / fact / excited)
+    faces: list | None = None
+    info: dict | None = None   # פרטי התזמון מהייצור: hook_end, next_start, clip_seconds
 
     def intro(self, crossfade: float) -> dict:
         """פרמטרי פתיחה ל-render_reel (הקול מתחיל יחד עם הקליפ)."""
-        return {"intro": self.path, "intro_seconds": self.seconds, "crossfade": crossfade}
+        params = {"intro": self.path, "intro_seconds": self.seconds, "crossfade": crossfade}
+        if self.faces:
+            params["intro_faces"] = self.faces
+        return params
 
 
 def find_image(candidates: list[str], root: Path = Path(".")) -> Path:
@@ -127,14 +133,15 @@ class TalkMaker:
         path = self.cache_dir / f"talk_{self.clip_key(text)}.mp4" if text else None
         return path if path and path.exists() and path.stat().st_size > 0 else None
 
-    def estimate(self, words: list) -> float:
+    def estimate(self, words: list, voice: Path | None = None, clip_name: str = "") -> float:
         """כמה יעלה קליפ חדש למוצר (0 אם ה-hook כבר ב-cache)."""
         text, seconds = self.hook(words)
         if not text or self.cached(words):
             return 0.0
         veo = self.cache_dir / f"veo_{self.veo_key()}.mp4"
         cost = 0.0 if veo.exists() else float(self.cfg["veo_seconds"]) * float(self.cfg["veo_per_second"])
-        return round(cost + seconds * float(self.cfg["lipsync_per_second"]), 4)
+        from src.finance.ledger import lipsync_cost
+        return round(cost + lipsync_cost(seconds, self.cfg["lipsync_per_second"])[1], 4)
 
     # ----- בדיקת זהות -----
 
@@ -144,7 +151,7 @@ class TalkMaker:
         if not icfg.get("enabled", True):
             return None
         if self._identity is None:
-            from src.lab.identity import FaceMatcher, check_clip
+            from src.avatar.identity import FaceMatcher, check_clip
             matcher = FaceMatcher(self.image)
             self._identity = lambda path: check_clip(path, matcher, float(icfg.get("threshold", 0.6)),
                                                      int(icfg.get("frames", 8)), self.ffmpeg)
@@ -195,8 +202,8 @@ class TalkMaker:
         meta.write_text(json.dumps({"url": url, "model": c["veo_model"]}), encoding="utf-8")
         return out, url, cost
 
-    def clip(self, words: list, voice: Path, workdir: Path) -> TalkClip | None:
-        """קליפ "נועה מדברת" למוצר. None = אין משפט פתיחה בקריינות."""
+    def clip(self, words: list, voice: Path, workdir: Path, hook_type: str = "", clip_name: str = "") -> TalkClip | None:
+        """קליפ "נועה מדברת" למוצר (Veo לכל ריצה; hook_type לא משנה כאן). None = אין משפט פתיחה."""
         c = self.cfg
         text, seconds = self.hook(words)
         if not text or seconds < 0.8:
@@ -225,8 +232,9 @@ class TalkMaker:
             self.fal.save_video(result, tmp)
         except AvatarError as exc:
             raise TalkError(str(exc)) from None
-        billed = _duration(result) or seconds
-        sync_cost = round(billed * float(c["lipsync_per_second"]), 4)
+        from src.finance.ledger import lipsync_cost
+        # sync-lipsync מחויב לפי כל שנייה שהתחילה (1.6s = 2 שניות)
+        billed, sync_cost = lipsync_cost(_duration(result) or seconds, c["lipsync_per_second"])
         from src.finance.ledger import track_fal_usd
         track_fal_usd(billed, "seconds", sync_cost, f"{c['lipsync_model']} (lab talk)")
         self.made += 1
@@ -244,3 +252,52 @@ class TalkMaker:
         actual = probe_seconds(clip, self.ffmpeg)
         target = spoken + 0.3
         return round(min(actual, target) if actual else spoken, 3)
+
+class LibraryTalk:
+    """--talk מהספרייה של הייצור (src/avatar/talk.py, talk.source: library): הרגש לפי סוג ה-hook,
+    קליפ מהספרייה ו-lip-sync בלבד - בדיוק מה שירוץ בייצור. אותו ממשק כמו TalkMaker."""
+
+    def __init__(self, fal_key: str, cfg: dict, cache_dir: Path, ffmpeg: str = "ffmpeg", opening=None):
+        from src.avatar import talk as prod
+        self.cfg = cfg
+        self.made = 0
+        if opening is None:
+            clips = prod.load_library(cfg.get("library") or prod.TALK_DEFAULTS["library"])
+            if not clips:
+                raise TalkError("ספריית נועה מדברת ריקה (scripts/make_talk_library.py library)")
+            image = find_image(list(cfg["images"]))
+            try:
+                fal = FalAvatar(fal_key, {"image_path": str(image), "timeout_seconds": 600, "poll_seconds": 5},
+                                Path(cache_dir))
+            except AvatarError as exc:
+                raise TalkError(str(exc)) from None
+            settings = {**prod.TALK_DEFAULTS, "lipsync_model": cfg["lipsync_model"],
+                        "lipsync_per_second": cfg["lipsync_per_second"], "sync_mode": cfg["sync_mode"],
+                        "crossfade": cfg["crossfade"]}
+            opening = prod.TalkOpening(fal, settings, clips, image, Path(cache_dir), ffmpeg)
+        self.opening = opening
+
+    def estimate(self, words: list, voice: Path | None = None, clip_name: str = "") -> float:
+        from src.avatar.talk import TalkError as ProdTalkError
+        try:
+            text, seconds = self.opening.hook(words, clip_name)
+        except ProdTalkError as exc:
+            raise TalkError(str(exc)) from None
+        if not text or self.opening.cached(text, voice, clip_name):
+            return 0.0
+        from src.finance.ledger import lipsync_cost
+        return lipsync_cost(seconds, self.cfg["lipsync_per_second"])[1]
+
+    def clip(self, words: list, voice: Path, workdir: Path, hook_type: str = "", clip_name: str = "") -> TalkClip | None:
+        from src.avatar.talk import TalkError as ProdTalkError
+        try:
+            params = self.opening.opening(words, voice, workdir, hook_type, clip_name)
+        except ProdTalkError as exc:
+            raise TalkError(str(exc)) from None
+        if not params:
+            return None
+        info = params["talk"]
+        if info["cost_usd"]:
+            self.made += 1
+        return TalkClip(params["intro"], info["text"], params["intro_seconds"], info["cost_usd"], True,
+                        info["identity"], info["emotion"] + f" ({info['clip']})", params.get("intro_faces"), info)

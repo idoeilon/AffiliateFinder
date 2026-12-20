@@ -35,6 +35,7 @@ options:
   bio_github_token: ""
   avatar_enabled: false
   avatar_image_path: ""
+  avatar_mode: talk
   fal_key: ""
   comment_links_enabled: false
   engagement_enabled: false
@@ -90,6 +91,7 @@ schema:
   bio_github_token: password
   avatar_enabled: bool
   avatar_image_path: str
+  avatar_mode: list(talk|reactions)
   fal_key: password
   comment_links_enabled: bool
   engagement_enabled: bool

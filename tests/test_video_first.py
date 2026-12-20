@@ -225,8 +225,9 @@ def test_align_puts_first_word_on_finger_and_second_on_point():
 
 
 def test_align_without_trim_when_speech_is_slow():
-    timing = reaction.align(words(("רגע", 0.0, 0.5), ("תראו", 2.0, 2.4)), wait_clip())
-    assert timing["trim"] == 0 and timing["seconds"] == 3.0
+    clip = wait_clip()
+    timing = reaction.align(words(("רגע", 0.0, 0.5), ("תראו", 2.0, 2.4)), clip)
+    assert timing["trim"] == 0 and timing["seconds"] == clip["end"]    # הקליפ כולו (בלי חיתוך)
 
 
 def test_build_clip_is_shorter_by_trim(tmp_path):
@@ -240,7 +241,8 @@ def test_build_clip_is_shorter_by_trim(tmp_path):
 
 
 def test_opening_params_for_render(tmp_path):
-    cfg = reaction.reaction_settings({"reaction": {"clip": str(ROOT / "assets/avatar/reactions/wait.yaml")}})
+    cfg = reaction.reaction_settings({"reaction": {"enabled": True,
+                                                   "clip": str(ROOT / "assets/avatar/reactions/wait.yaml")}})
     params = reaction.opening(words(("רגע", 0.0, 0.4), ("לפני", 0.6, 0.9)), cfg, tmp_path)
     assert set(params) == {"intro", "intro_seconds", "crossfade", "voice_offset", "intro_faces"}
     # הפנים של נועה מה-YAML: מעל פס הכתוביות (הסנטר מעל ראש הכתובית)
@@ -368,7 +370,8 @@ def test_render_video_first_with_opening_keeps_full_length(tmp_path):
                                                                      "image_1": image}
     try:
         opening = reaction.opening(spoken, reaction.reaction_settings(
-            {"reaction": {"clip": str(ROOT / "assets/avatar/reactions/wait.yaml")}}), tmp_path / "av")
+            {"reaction": {"enabled": True, "clip": str(ROOT / "assets/avatar/reactions/wait.yaml")}}),
+            tmp_path / "av")
         out = render_reel(draft, tmp_path / "reel.mp4", FONT, voice=voice, voice_seconds=6.0, words=spoken,
                           video_ranges=[(0.0, 12.0)], video_file=video, **opening)
     finally:

@@ -4,6 +4,9 @@
   Meta        GET /me/permissions (הטוקן ב-header) - תקינות + אילו הרשאות חסרות
   AliExpress  aliexpress.affiliate.category.get     - המפתחות והחתימה
   ElevenLabs  GET /v1/user/subscription              - המפתח + כמה תווים נשארו
+  קול נועה    GET /v1/voices/{id} + /v1/models       - ה-voice_id מ-noa_identity.yaml קיים וזמין, המודל לא
+                                                        הוצא משימוש. לא זמין = ❌ והתוכן נעצר (בלי קול חלופי)
+  זהות נועה   noa_identity.yaml מול הנעילה           - ערכים / קבצים ששונו בלי relock
   fal         GET לסטטוס של בקשה שלא קיימת           - 401/403 = המפתח נדחה (בדיקה עקיפה)
   Claude      models.list(limit=1)                   - המפתח, בלי טוקנים
   GitHub      GET /rate_limit (לא נספר במכסה)        - הטוקן של דף הביו + תאריך התפוגה מה-header
@@ -68,6 +71,25 @@ def check_elevenlabs(key: str, session=None) -> tuple[str, str]:
     used, limit = elevenlabs_quota(key, session)
     left = max(limit - used, 0)
     return OK, f"נשארו {left:,} מתוך {limit:,} תווים" if limit else "המפתח תקין"
+
+
+def check_noa_voice(config: dict, credentials: dict, profile: str, session=None) -> tuple[str, str]:
+    """הקול של נועה (voice_id + מודל מקובץ הזהות) זמין בחשבון ElevenLabs."""
+    from src.voice import VoiceUnavailable, verify_voice
+    try:
+        detail = verify_voice(config, credentials, profile, session=session)
+    except VoiceUnavailable as exc:
+        return FAIL, f"{exc} · התוכן נעצר עד שזה מתוקן (אין מעבר לקול אחר)"
+    if not detail:
+        return OFF, "הקריינות כבויה או שאין מפתח"
+    return OK, detail
+
+
+def check_noa_identity() -> tuple[str, str]:
+    """קובץ הזהות תואם את הנעילה (ערכים וקבצים)."""
+    from src.core import noa_identity
+    issues = noa_identity.problems()
+    return (FAIL, " · ".join(issues)) if issues else (OK, "נעולה ותואמת")
 
 
 def check_fal(key: str, session=None) -> tuple[str, str]:

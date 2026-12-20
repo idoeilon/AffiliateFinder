@@ -1,6 +1,6 @@
-"""מעבדת התוכן: python main.py --lab [--products ID,ID] [--count 3] [--variants ...] [--talk] [--reuse]
+"""מעבדת התוכן: python main.py --lab [--products ID,ID] [--count 3] [--variants ...] [--no-talk] [--reuse]
 
-השרשרת האמיתית (בחירה עם כל הסינונים, קופירייטר, עורך, קריינות בקול של דנית, פתיחת נועה,
+השרשרת האמיתית (בחירה עם כל הסינונים, קופירייטר, עורך, קריינות (Maya), פתיחת נועה,
 רינדור ובדיקה ויזואלית) לכל מוצר × וריאנט - בלי טלגרם, בלי פרסום ובלי ה-DB של הייצור:
 - DB נפרד: output/lab/lab.db (עותק של ה-DB המקומי בפעם הראשונה, בשביל ה-cache של הסינונים).
   המוצרים נקראים מהאיתור האחרון ב-DB של הייצור - קריאה בלבד.
@@ -10,6 +10,10 @@
 - "כפתורי הסגנון" ב-lab.yaml (src/lab/style.py). תקרת עלות לריצה (cost_cap_usd): לפני כל שלב
   בתשלום בודקים מה הוצא + ההערכה; מעבר לתקרה - עוצרים ושואלים.
 - feedback.md ב-output/lab/: ההערות על הריצות, לסבב התיקונים הבא.
+- approved.md ב-output/lab/: החוקים המאושרים (src/lab/approved.py). כל סרטון נבדק מולם, והתוצאה
+  (✅ / ❌) בראש הגלריה. ריצה עם ❌ לא "מוכנה".
+- "נועה מדברת" פעילה תמיד (--no-talk לכבות): כל סרטון נפתח בקליפ מהספרייה לפי הרגש + lip-sync.
+  קליפ שנכשל = הסרטון בלי פנים של נועה ומסומן ❌ - בלי fallback שקט לקליפ התגובה.
 """
 
 from __future__ import annotations
@@ -28,13 +32,14 @@ from pathlib import Path
 from src.content.writer import HOOK_TYPES, Draft
 from src.core.models import Product
 from src.lab import report
-from src.lab.style import ALL_VARIANTS, IMAGE_VARIANTS, applied, cap_opening, layout_for, load_lab, voice_config
+from src.lab.style import ALL_VARIANTS, EXPERIMENT_VARIANTS, applied, cap_opening, layout_for, load_lab
 
 log = logging.getLogger(__name__)
 
 LABELS = {"video_first": "וידאו קודם", "img_parallax": "תמונות · parallax",
           "img_problem": "תמונות · בעיה ← פתרון", "img_details": "תמונות · תקריבים",
-          "talk": "נועה מדברת"}
+          "img_broll": "B-roll ← תמונות", "talk": "נועה מדברת"}
+BROLL_DIR = Path("output/lab/broll")   # <מוצר>/broll.json מ-scripts/broll_experiment.py
 VOICE_EST_PER_PRODUCT = 0.05     # ElevenLabs: כ-400 תווים (הערכה לתקרה)
 
 
@@ -83,8 +88,9 @@ class LabOptions:
     products: list[str] = field(default_factory=list)
     count: int | None = None
     variants: list[str] | None = None
-    talk: int = 0            # כמה מוצרים (הראשונים) מקבלים גם "נועה מדברת"
+    talk: bool = True        # פתיחת "נועה מדברת" בכל סרטון (False = --no-talk, מסומן ❌)
     reuse: bool = False
+    talk_clips: dict = field(default_factory=dict)   # מוצר -> קליפ מהספרייה (--talk-clip), במקום בחירה לפי רגש
 
 
 def parse_variants(text: str | None) -> list[str] | None:
@@ -93,10 +99,24 @@ def parse_variants(text: str | None) -> list[str] | None:
     if text.strip() == "all":
         return list(ALL_VARIANTS)
     names = [v.strip() for v in text.split(",") if v.strip()]
-    unknown = [v for v in names if v not in ALL_VARIANTS]
+    unknown = [v for v in names if v not in ALL_VARIANTS + EXPERIMENT_VARIANTS]
     if unknown:
-        raise LabError(f"וריאנט לא מוכר: {', '.join(unknown)} (קיימים: all, {', '.join(ALL_VARIANTS)})")
+        raise LabError(f"וריאנט לא מוכר: {', '.join(unknown)} "
+                       f"(קיימים: all, {', '.join(ALL_VARIANTS + EXPERIMENT_VARIANTS)})")
     return names
+
+
+def parse_talk_clips(text: str | None) -> dict:
+    """--talk-clip: מוצר=קליפ מופרדים בפסיק (למשל 1005008248056658=problem_1). אין ברירת מחדל: בלי הדגל - בחירה לפי רגש."""
+    clips = {}
+    for part in (text or "").split(","):
+        if not part.strip():
+            continue
+        product, sep, clip = part.partition("=")
+        if not sep or not product.strip() or not clip.strip():
+            raise LabError(f"--talk-clip: צריך מוצר=קליפ, התקבל '{part.strip()}'")
+        clips[product.strip()] = clip.strip()
+    return clips
 
 
 def parse_products(text: str | None) -> list[str]:
@@ -162,6 +182,15 @@ def last_run_products(root: Path, current: Path) -> list[str]:
     return []
 
 
+def tried_products(root: Path, current: Path) -> set[str]:
+    """המוצרים שכבר רצו במעבדה (בכל הריצות הקודמות)."""
+    tried: set[str] = set()
+    for run in run_dirs(root):
+        if run != current:
+            tried |= {d.name for d in run.iterdir() if d.is_dir() and (d / "draft.json").exists()}
+    return tried
+
+
 def load_by_ids(prod_db: Path, ids: list[str]) -> list[Product]:
     """המוצרים לפי מזהה: מהאיתור האחרון, ואם לא שם - מטבלת המוצרים."""
     from src.core.storage import PRODUCT_FIELDS, load_latest_top
@@ -188,8 +217,9 @@ def load_by_ids(prod_db: Path, ids: list[str]) -> list[Product]:
 # ---------- בחירה ----------
 
 def select_products(config: dict, cfg: dict, prod_db: Path, lab_db: Path, work: Path, client,
-                    now: datetime, count: int) -> list[Product]:
-    """כמו מחולל התוכן: עמלה מאומתת, וידאו / תמונות שמישים, התאמה לקהל - בלי cooldown."""
+                    now: datetime, count: int, tried: set[str] | None = None) -> list[Product]:
+    """כמו מחולל התוכן: עמלה מאומתת, וידאו / תמונות שמישים, התאמה לקהל - בלי cooldown.
+    tried = מוצרים שכבר רצו במעבדה: לא נבחרים שוב, כל עוד נשארו מספיק מוצרים חדשים."""
     from src.content.runner import audience_selection, media_penalty, niche_rotation, video_bonus
     from src.content.selector import select_for_content
     from src.core.storage import load_latest_top
@@ -205,9 +235,12 @@ def select_products(config: dict, cfg: dict, prod_db: Path, lab_db: Path, work: 
             bonus[key] = bonus.get(key, 1.0) * factor
         if bonus:
             selection["bonus"] = bonus
-    chosen = select_for_content(products, count, set(), **niche_rotation(config, now), **selection)
+    exclude = {(p.source, p.id) for p in products if p.id in (tried or set())}
+    if len(products) - len(exclude) < count:
+        exclude = set()      # אין מספיק מוצרים חדשים - מותר לחזור על מוצר שכבר נבדק
+    chosen = select_for_content(products, count, exclude, **niche_rotation(config, now), **selection)
     lab_config = {**config, "content": {**(config.get("content") or {}), "posts_per_day": count}}
-    chosen, _ = audience_selection(products, lab_config, lab_db, client, now, set(), selection, chosen)
+    chosen, _ = audience_selection(products, lab_config, lab_db, client, now, exclude, selection, chosen)
     return chosen[:count]
 
 
@@ -225,7 +258,12 @@ class Context:
     client: object = None
     vision: bool = True
     talk: object = None
+    talk_on: bool = True
+    talk_error: str = ""
+    excluded: dict = field(default_factory=dict)   # מוצר -> {image_N: סיבה}: לא נכנסות לאף וריאנט
+    hints: dict = field(default_factory=dict)      # מוצר -> {image_N: לוגו לחיתוך / scene / פרט}
     talk_lines: list = field(default_factory=list)
+    talk_clips: dict = field(default_factory=dict)  # מוצר -> קליפ מהספרייה (LabOptions.talk_clips)
 
 
 def run_lab(opts: LabOptions, config: dict, prod_db: Path, output_dir: Path, credentials: dict,
@@ -247,12 +285,15 @@ def run_lab(opts: LabOptions, config: dict, prod_db: Path, output_dir: Path, cre
     lab_db = root / "lab.db"
     prepare_db(prod_db, lab_db)
     feedback = ensure_feedback(root)
+    from src.lab.approved import ensure_approved
+    ensure_approved(root)
     cfg = {**CONTENT_DEFAULTS, **(config.get("content") or {})}
     ledger = CostLedger(lab_db, (config.get("finance") or {}).get("prices"))
     previous = get_ledger()
     set_ledger(ledger)
     ctx = Context(config, cfg, lab, run_dir, root / "work", lab_db, Budget(lab["cost_cap_usd"], ledger, ask),
-                  client, vision=not opts.reuse or bool(lab["reuse_vision"]))
+                  client, vision=not opts.reuse or bool(lab["reuse_vision"]), talk_on=bool(opts.talk),
+                  talk_clips=dict(opts.talk_clips))
     rate, _ = get_usd_to_ils(float(cfg["usd_to_ils"]))
     items: list[dict] = []
     stopped = ""
@@ -292,17 +333,14 @@ def _run(opts: LabOptions, ctx: Context, prod_db: Path, root: Path, credentials:
         raise LabError("--reuse: אין ריצה קודמת עם מוצרים (או לתת --products)")
     reused = {i: previous_product(root, ctx.run_dir, i) for i in ids} if opts.reuse else {}
     fresh = (len(ids) or count) - sum(1 for v in reused.values() if v)
-    talk_n = min(opts.talk, len(ids) or count)
-    max_clips = int(lab["talk"]["max_clips"])
-    if talk_n > max_clips and not ctx.budget.ask(
-            f"--talk {talk_n}: יותר מ-{max_clips} קליפים של נועה מדברת בריצה אחת. לאשר?"):
-        talk_n = max_clips
+    talk_n = (len(ids) or count) if opts.talk else 0     # קליפ אחד לכל מוצר, משותף לכל הווריאנטים
     est = lab["estimates"]
-    videos = (len(ids) or count) * len(variants) + talk_n
+    videos = (len(ids) or count) * len(variants)
+    veo = (0.0 if lab["talk"].get("source", "library") == "library"
+           else float(lab["talk"]["veo_seconds"]) * float(lab["talk"]["veo_per_second"]))
     ctx.budget.need(fresh * (float(est["claude_per_product"]) + VOICE_EST_PER_PRODUCT)
-                    + (videos * float(est["vision_per_video"]) if ctx.vision else 0)
-                    + talk_n * (float(lab["talk"]["veo_seconds"]) * float(lab["talk"]["veo_per_second"])
-                                + 3.5 * float(lab["talk"]["lipsync_per_second"])),
+                    + (videos * float(est["vision_per_video"]) * 2 if ctx.vision else 0)   # x2: רינדור חוזר
+                    + talk_n * (veo + 3.5 * float(lab["talk"]["lipsync_per_second"])),
                     "הריצה כולה (הערכה מראש)")
 
     if ids:
@@ -310,7 +348,7 @@ def _run(opts: LabOptions, ctx: Context, prod_db: Path, root: Path, credentials:
     else:
         ctx.budget.need(0.05, "הבחירה (סיווג קהל)")
         products = select_products(ctx.config, cfg, prod_db, ctx.db, ctx.work, _client(ctx, credentials), now,
-                                   count)
+                                   count, tried_products(root, ctx.run_dir))
         if not products:
             raise LabError("אף מוצר לא עבר את הסינונים")
     log.info("מעבדה: %s · וריאנטים: %s · נועה מדברת: %d", ", ".join(p.id for p in products),
@@ -320,33 +358,35 @@ def _run(opts: LabOptions, ctx: Context, prod_db: Path, root: Path, credentials:
          "style": lab["style"]}, ensure_ascii=False, indent=2), encoding="utf-8")
 
     drafts = _write_all(products, ctx, credentials, now, rate, voice, reused)
-    if talk_n and drafts:
-        from src.lab.talk import TalkError, TalkMaker
+    if ctx.talk_on and drafts:
+        from src.lab.talk import LibraryTalk, TalkError, TalkMaker
         try:
-            ctx.talk = talk_maker or TalkMaker(credentials.get("fal_key", ""), lab["talk"], ctx.work / "talk",
-                                               ffmpeg=cfg["ffmpeg"])
+            if talk_maker:
+                ctx.talk = talk_maker
+            elif lab["talk"].get("source", "library") == "library":   # הספרייה של הייצור, לפי רגש
+                ctx.talk = LibraryTalk(credentials.get("fal_key", ""), lab["talk"], ctx.work / "talk", cfg["ffmpeg"])
+            else:                                                       # veo: קליפ Veo חדש לריצה
+                ctx.talk = TalkMaker(credentials.get("fal_key", ""), lab["talk"], ctx.work / "talk",
+                                     ffmpeg=cfg["ffmpeg"])
         except TalkError as exc:
-            log.error("נועה מדברת כבויה: %s", exc)
+            log.error("נועה מדברת לא זמינה: %s", exc)
+            ctx.talk_error = str(exc)
     from src.content.video import pick_music
     tracks = pick_music(Path(cfg["music_dir"]) if cfg.get("music_dir") else None, videos or 1, now) or [None]
     items, n = [], 0
-    for index, (product, draft, note) in enumerate(drafts):
+    for product, draft, note in drafts:
         item = {"product": product, "draft": draft, "note": note, "videos": []}
         items.append(item)
         if draft is None:
             continue
         pdir = ctx.run_dir / product.id
-        wanted = list(variants) + (["talk"] if index < talk_n else [])
-        for variant in wanted:
-            base = ""
-            if variant == "talk":
-                done = [v["variant"] for v in item["videos"] if v.get("file")]
-                base = "video_first" if "video_first" in done else next(
-                    (v for v in done if v in IMAGE_VARIANTS), "img_parallax")
+        talk = product_talk(draft, ctx) if ctx.talk_on else None
+        item["talk"] = talk
+        for variant in variants:
             track = tracks[n % len(tracks)]
             offset = float(((now.toordinal() + n) * 7) % 20)
             n += 1
-            item["videos"].append(render_variant(draft, variant, pdir, ctx, track, offset, base))
+            item["videos"].append(render_variant(draft, variant, pdir, ctx, track, offset, talk=talk))
     return items
 
 
@@ -373,7 +413,7 @@ def _write_all(products: list[Product], ctx: Context, credentials: dict, now: da
             if not draft.voice_path and draft.voiceover:   # בריצה הקודמת הקריינות נכשלה: רק היא
                 if voice is None:
                     profile = cfg["voice_profile"]
-                    voice = _build_voice(voice_config(ctx.config, lab["style"], profile), credentials,
+                    voice = _build_voice(ctx.config, credentials,
                                          profile) or False
                 if voice:
                     draft.warnings = [w for w in draft.warnings if "קריינות" not in w]
@@ -403,7 +443,7 @@ def _write_all(products: list[Product], ctx: Context, credentials: dict, now: da
             continue
         if voice is None:
             profile = cfg["voice_profile"]
-            voice = _build_voice(voice_config(ctx.config, lab["style"], profile), credentials, profile) or False
+            voice = _build_voice(ctx.config, credentials, profile) or False
         if voice and draft.voiceover:
             _synthesize(draft, voice, pdir, ctx)
         elif not voice:
@@ -444,21 +484,23 @@ def _reuse(source: Path, pdir: Path) -> Draft:
 
 
 def render_variant(draft: Draft, variant: str, pdir: Path, ctx: Context, track=None, offset: float = 0.0,
-                   base: str = "") -> dict:
-    """ריל אחד (מוצר × וריאנט) + בדיקה ויזואלית + frames.jpg. כשל = רשומה עם error, בלי לעצור."""
+                   talk: dict | None = None) -> dict:
+    """ריל אחד (מוצר × וריאנט) + בדיקה ויזואלית + frames.jpg + החוקים המאושרים. כשל = רשומה עם
+    error, בלי לעצור. talk = הפתיחה של "נועה מדברת" למוצר (product_talk); נכשלה = בלי פנים של נועה."""
+    from src.avatar.reaction import reaction_settings
     from src.content import reel_qa, video_check
     from src.content.render import RENDER_DEFAULTS
-    from src.content.runner import image_params, opening_for, visual_qa
+    from src.content.runner import image_params, vet_product_images, visual_qa
     from src.content.video import VideoError, find_tool, render_reel
+    from src.lab import approved
     from src.voice.base import load_words
     cfg = ctx.cfg
-    label = LABELS[variant] + (f" · {LABELS[base]}" if variant == "talk" else "")   # בלי סוגריים (RTL)
+    label = LABELS[variant]
     result = {"variant": variant, "label": label}
     d = copy.copy(draft)
     d.warnings, d.visual_qa = list(draft.warnings), {}
-    template = base if variant == "talk" else variant
-    vcfg = {**video_check.CHECK_DEFAULTS, **(cfg.get("video_check") or {})}
-    if template == "video_first":
+    if variant == "video_first":
+        vcfg = {**video_check.CHECK_DEFAULTS, **(cfg.get("video_check") or {})}
         check = (video_check.check_product(d.product, ctx.db, vcfg, ctx.work / "content" / "video_cache",
                                            cfg["ffmpeg"]) if d.product.video_url else None)
         if not (check and check.usable(float(vcfg["min_usable_seconds"]))):
@@ -468,23 +510,36 @@ def render_variant(draft: Draft, variant: str, pdir: Path, ctx: Context, track=N
         d.template, d.template_variant = "video_first", ""
         video = {"video_ranges": check.ranges, "video_file": Path(check.path) if check.path else None}
     else:
-        d.template, d.template_variant = "images", template
+        vcfg = {**video_check.CHECK_DEFAULTS, **(cfg.get("video_check") or {})}
+        d.template, d.template_variant = "images", variant
         video = {"use_video": False}
+        if variant == "img_broll":
+            clips, note = broll_clips(d.product.id)
+            if not clips:
+                return {**result, "error": f"דולג - {note}"}
+            video["broll"] = clips
+            result["broll"] = note
     video.update(image_params(d, cfg, ctx.db, vcfg))
     voice = Path(d.voice_path) if d.voice_path and Path(d.voice_path).exists() else None
     words = load_words(voice) if voice else []
-    if variant == "talk":
-        intro = _talk_intro(d, words, voice, ctx, result)
-        if intro is None:
-            return result
-    else:
-        intro = opening_for(d, cfg, words, voice, ctx.work / "content" / "avatar")
-    intro = cap_opening(intro, ctx.lab["style"])
+    # פתיחה: רק "נועה מדברת". אין קליפ מדבר תקין = בלי פנים של נועה (לא קליפ התגובה)
+    intro = cap_opening(dict(talk["intro"]), ctx.lab["style"]) if talk and talk.get("ok") else {}
+    if talk:
+        result["talk"] = talk["line"]
     rcfg = {**RENDER_DEFAULTS, **(cfg.get("render") or {})}
     kwargs = dict(preset=rcfg["preset"], threads=int(rcfg["threads"]), music=track, music_offset=offset,
                   voice=voice, voice_seconds=d.voice_seconds, words=words,
                   captions=bool(cfg.get("word_captions", True)), layout=layout_for(ctx.lab["style"]),
                   **video, **intro)
+    if ctx.vision:
+        if d.product.id not in ctx.excluded:
+            ctx.budget.need(float(ctx.lab["estimates"]["vision_per_video"]), f"בדיקת התמונות של {d.product.id}")
+            ctx.excluded[d.product.id] = vet_product_images(d, cfg, ctx.client,
+                                                            ctx.hints.setdefault(d.product.id, {}), ctx.db)
+        if ctx.excluded[d.product.id]:
+            kwargs["exclude_images"] = sorted(ctx.excluded[d.product.id])
+        if ctx.hints.get(d.product.id):
+            kwargs["image_hints"] = ctx.hints[d.product.id]
     out = pdir / f"{variant}.mp4"
     manifest: dict = {}
     timings: dict = {}
@@ -495,48 +550,95 @@ def render_variant(draft: Draft, variant: str, pdir: Path, ctx: Context, track=N
         return {**result, "error": f"הרינדור נכשל: {str(exc)[:200]}"}
     qa_cfg = cfg
     if ctx.vision:
-        ctx.budget.need(float(ctx.lab["estimates"]["vision_per_video"]), f"בדיקת ה-vision ל-{d.product.id}")
+        # עד 3 קריאות vision: הבדיקה + שני רינדורים חוזרים אחרי הוצאת תמונות
+        ctx.budget.need(3 * float(ctx.lab["estimates"]["vision_per_video"]), f"בדיקת ה-vision ל-{d.product.id}")
     else:
         qa_cfg = {**cfg, "visual_qa": {**(cfg.get("visual_qa") or {}), "vision": False}}
     visual_qa(d, out, manifest, kwargs, qa_cfg, ctx.work, ctx.client)
+    for row in d.visual_qa.get("removed_images") or []:   # מה שהוצא כאן לא נכנס לווריאנטים הבאים
+        ctx.excluded.setdefault(d.product.id, {})[row["image"]] = row["issue"]
     qa = reel_qa.qa_line(d.visual_qa)
+    talk_check = None
+    if talk:
+        talk_check = {**(talk.get("info") or {}), "ok": bool(talk.get("ok")), "error": talk.get("error", ""),
+                      "text": talk.get("text", ""), "emotion": talk.get("emotion", "")}
+    rules = approved.check_video(manifest, d.visual_qa, talk_check, words, Path(cfg["font_file"]),
+                                 talk_on=ctx.talk_on, reaction_on=bool(reaction_settings(cfg)["enabled"]))
     frames = report.frames_sheet(out, pdir / f"{variant}_frames.jpg", d.visual_qa, find_tool(cfg["ffmpeg"]),
                                  Path(cfg["font_file"]), f"{d.short_name or d.product.id} · {label}")
+    if kwargs.get("exclude_images"):
+        result["excluded"] = {k: ctx.excluded.get(d.product.id, {}).get(k, "") for k in kwargs["exclude_images"]}
     return {**result, "file": f"{pdir.name}/{out.name}", "frames": f"{pdir.name}/{frames.name}" if frames else "",
             "qa": d.visual_qa, "qa_line": qa, "seconds": float(manifest.get("duration") or 0),
-            "render_seconds": timings.get("total", 0)}
+            "render_seconds": timings.get("total", 0), "rules": rules}
 
 
-def _talk_intro(d: Draft, words: list, voice: Path | None, ctx: Context, result: dict) -> dict | None:
-    """פתיחת "נועה מדברת". None = דולג (הסיבה ב-result["error"])."""
+def broll_clips(product_id: str, root: Path | None = None) -> tuple[list[dict], str]:
+    """קליפי ה-B-roll של המוצר (broll.json). קודם מה שעבר את בדיקת ה-vision; אין כאלה = הקליפים שנכשלו,
+    עם הערה מפורשת ("לא עבר vision") - לתצוגה בלבד. ([], סיבה) = אין קליפים."""
+    folder = (root or BROLL_DIR) / product_id
+    try:
+        data = json.loads((folder / "broll.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], "אין B-roll למוצר (scripts/broll_experiment.py)"
+    rows = [c for c in data.get("clips") or [] if (folder / c["file"]).exists()]
+    approved = [c for c in rows if c.get("approved")]
+    use = approved or [c for c in rows if c.get("preview", True)]   # preview: false = לא מוצג גם כתצוגה
+    clips = [{"file": str(folder / c["file"]), "start": float(c.get("start", 0.0)),
+              "seconds": float(c.get("seconds", 2.0))} for c in use]
+    if not clips:
+        return [], "אין קליפי B-roll"
+    names = ", ".join(c["name"] for c in use)
+    if approved:
+        return clips, f"✅ B-roll: {names} (עבר vision מול תמונת המקור)"
+    problems = "; ".join(p for c in use for p in (c.get("problems") or [])[:1])
+    return clips, f"❌ B-roll לא עבר vision - לתצוגה בלבד: {names}" + (f" ({problems})" if problems else "")
+
+
+def product_talk(d: Draft, ctx: Context) -> dict:
+    """קליפ "נועה מדברת" אחד למוצר (משותף לכל הווריאנטים, אותו hook = מה-cache).
+    {"ok", "intro", "line", "error", "text", "emotion", "info"}. נכשל = ok False והסיבה - בלי fallback."""
     from src.lab.talk import TalkError
+    from src.voice.base import load_words
+    fail = {"ok": False, "intro": {}, "text": "", "emotion": "", "info": {}}
     talk = ctx.talk
     if talk is None:
-        result["error"] = "דולג - נועה מדברת כבויה (חסר FAL_KEY או תמונת בסיס, ראו lab.log)"
-        return None
+        error = "נועה מדברת לא זמינה" + (f": {ctx.talk_error}" if ctx.talk_error else " (חסר FAL_KEY או ספרייה)")
+        return {**fail, "error": error, "line": "❌ " + error}
+    voice = Path(d.voice_path) if d.voice_path and Path(d.voice_path).exists() else None
+    words = load_words(voice) if voice else []
     if not voice or not words:
-        result["error"] = "דולג - אין קריינות עם תזמון"
-        return None
-    estimate = talk.estimate(words)
+        return {**fail, "error": "אין קריינות עם תזמון", "line": "❌ נועה מדברת: אין קריינות עם תזמון"}
+    clip_name = ctx.talk_clips.get(d.product.id, "")
+    try:
+        estimate = talk.estimate(words, voice, clip_name)
+    except TalkError as exc:
+        return {**fail, "error": str(exc)[:200], "line": f"❌ נועה מדברת: {str(exc)[:200]}"}
     if estimate and talk.made >= int(ctx.lab["talk"]["max_clips"]) and not ctx.budget.ask(
             f"כבר נוצרו {talk.made} קליפים של נועה מדברת בריצה (max_clips). ליצור עוד אחד (~${estimate:.2f})?"):
-        result["error"] = "דולג - מעבר ל-max_clips בלי אישור"
-        return None
+        return {**fail, "error": "מעבר ל-max_clips בלי אישור", "line": "❌ נועה מדברת: מעבר ל-max_clips"}
     if estimate:
         ctx.budget.need(estimate, f"קליפ נועה מדברת ל-{d.product.id}")
     try:
-        clip = talk.clip(words, voice, ctx.work / "talk" / d.product.id)
+        clip = talk.clip(words, voice, ctx.work / "talk" / d.product.id, d.hook_type, clip_name)
     except TalkError as exc:
         log.warning("נועה מדברת נכשלה ל-%s: %s", d.product.id, exc)
-        result["error"] = f"נועה מדברת נכשלה: {str(exc)[:200]}"
-        return None
+        return {**fail, "error": f"הקליפ המדבר נכשל: {str(exc)[:200]}",
+                "line": f"❌ נועה מדברת נכשלה: {str(exc)[:200]}"}
     if clip is None:
-        result["error"] = "דולג - אין משפט פתיחה קצר מספיק בקריינות"
-        return None
+        return {**fail, "error": "אין משפט פתיחה קצר מספיק בקריינות",
+                "line": "❌ נועה מדברת: אין משפט פתיחה קצר מספיק"}
     cost = "מה-cache, $0" if not clip.cost_usd else f"${clip.cost_usd:.2f}"
-    result["talk"] = f"נועה אומרת: \"{clip.text}\" · {cost}" + (f" · {clip.identity}" if clip.identity else "")
-    ctx.talk_lines.append(f"{d.product.id}: \"{clip.text}\" · {clip.seconds:.1f}s · {cost}")
-    return clip.intro(float(ctx.lab["talk"]["crossfade"]))
+    info = clip.info or {}
+    sync = info.get("sync")
+    tries = [t for t in info.get("sync_tries") or [] if t is not None]
+    sync_text = ("סנכרון פה-קול: לא נמדד" if sync is None else f"סנכרון פה-קול {sync:.2f} (מידע בלבד)"
+                 + (f" (ניסיונות: {', '.join(f'{t:.2f}' for t in tries)})" if len(tries) > 1 else ""))
+    line = (f"נועה אומרת: \"{clip.text}\"" + (f" · רגש: {clip.emotion}" if clip.emotion else "")
+            + f" · {cost} · {sync_text}" + (f" · {clip.identity}" if clip.identity else ""))
+    ctx.talk_lines.append(f"{d.product.id}: \"{clip.text}\" · {clip.seconds:.2f}s · {cost} · {sync_text}")
+    return {"ok": True, "intro": clip.intro(float(ctx.lab["talk"]["crossfade"])), "line": line, "error": "",
+            "text": clip.text, "emotion": clip.emotion, "info": dict(clip.info or {})}
 
 
 def _write_reports(ctx: Context, items: list[dict], now: datetime, rate: float, feedback: Path,
@@ -555,11 +657,24 @@ def _write_reports(ctx: Context, items: list[dict], now: datetime, rate: float, 
                   "chosen": draft.hook_choice == label}
                  for label, o in zip("AB", draft.hook_options)] if draft else []
         products.append({"draft": data, "hooks": hooks, "dir": product.id, "note": item["note"],
-                         "videos": item["videos"]})
+                         "videos": item["videos"], "talk": (item.get("talk") or {}).get("line", "")})
+    from src.lab.approved import all_ok
     made = sum(1 for p in products for v in p["videos"] if v.get("file"))
+    failed = sum(1 for p in products for v in p["videos"] if v.get("file") and not all_ok(v.get("rules") or []))
+    # רינדור שנכשל = לא מוכן. "דולג" (למשל אין למוצר סרטון ל"וידאו קודם") - לא כשל
+    errors = sum(1 for p in products for v in p["videos"]
+                 if not v.get("file") and not str(v.get("error", "")).startswith("דולג"))
     spent = ctx.budget.spent()
-    summary = (f"{len(products)} מוצרים · {made} סרטונים · ${spent:.2f} (₪{spent * rate:.2f})"
+    ready = made > 0 and not failed and not errors and not stopped
+    verdict = "✅ כל החוקים המאושרים עברו" if ready else (f"❌ לא מוכן: {failed} סרטונים עם ❌"
+                                                         + (f", {errors} נכשלו" if errors else ""))
+    summary = (f"{verdict} · {len(products)} מוצרים · {made} סרטונים · ${spent:.2f} (₪{spent * rate:.2f})"
                + (f" · ⛔ {stopped}" if stopped else ""))
-    run = {"stamp": ctx.run_dir.name, "summary": summary, "feedback": str(feedback), "products": products}
+    meta_path = ctx.run_dir / "run.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
+    meta.update({"ready": ready, "failed_videos": failed, "spent_usd": round(spent, 4)})
+    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    run = {"stamp": ctx.run_dir.name, "summary": summary, "feedback": str(feedback), "products": products,
+           "ready": ready}
     (ctx.run_dir / "index.html").write_text(report.index_html(run), encoding="utf-8")
     log.info("מעבדה: %s", summary)

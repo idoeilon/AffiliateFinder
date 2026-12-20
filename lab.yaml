@@ -1,11 +1,11 @@
-# מעבדת תוכן: python main.py --lab [--products ID,ID] [--count 3] [--variants all|...] [--talk [N]] [--reuse]
+# מעבדת תוכן: python main.py --lab [--products ID,ID] [--count 3] [--variants all|...] [--no-talk] [--reuse]
 # ריצת lab קוראת מכאן. שום דבר לא נשלח לטלגרם ולא מתפרסם; הפלט ב-output/lab/<תאריך-שעה>/.
 # מה שמאשרים כאן - מעבירים אחר כך ל-settings.yaml / לקבועים בקוד (הערכים כאן = מה שרץ היום).
 
 count: 3                     # כמה מוצרים לבחור (בלי --products)
 variants: [video_first, img_parallax, img_problem, img_details]
 cost_cap_usd: 5.0            # תקרת עלות לריצה. מעבר לה - עוצרים ושואלים
-reuse_vision: false          # --reuse: בלי Claude vision (רק הבדיקה האוטומטית), כדי שתיקון ויזואלי יעלה 0
+reuse_vision: true           # Claude vision גם ב---reuse (כ-$0.01 לסרטון). false = רק הבדיקה האוטומטית, בחינם
 estimates:                   # הערכות לבדיקת התקרה לפני כל שלב (העלות בפועל נרשמת מה-usage)
   claude_per_product: 0.30   # קופירייטר + עורך (כולל שכתוב אפשרי)
   vision_per_video: 0.01
@@ -27,18 +27,19 @@ style:
   price_card:                # משך כרטיס המחיר בסוף (שניות)
     min: 1.5
     max: 2.5
-  speech_speed: 1.1          # מהירות הדיבור של דנית (ElevenLabs speed, 0.7-1.2)
+  # הקול (Maya, מהירות 1.1) נעול ב-assets/avatar/noa_identity.yaml - אין כאן כפתור קול
 
-talk:                        # --talk: "נועה מדברת" (ניסיוני)
-  max_clips: 2               # יותר קליפים חדשים בריצה אחת - רק באישור
-  images:                    # תמונת הבסיס: הראשונה שקיימת. ברירת המחדל: הדמות הקנונית (כמו בלוגו)
-    - assets/avatar/noa_canonical.png
-  veo_model: fal-ai/veo3.1/fast/image-to-video
+talk:                        # "נועה מדברת": פעילה תמיד (--no-talk לכבות), קליפ אחד לכל מוצר לכל הווריאנטים
+  max_clips: 3               # קליפים חדשים (lip-sync) בריצה אחת; יותר - רק באישור
+  # library = הספרייה של הייצור (assets/avatar/talk_library): הרגש לפי סוג ה-hook, lip-sync בלבד -
+  # בדיוק מה שירוץ בייצור. veo = קליפ Veo חדש לכל ריצה (השדות למטה: veo_model, resolution...)
+  source: library
+  # תמונת הבסיס, מודל Veo, הפרומפט וה-negative: נעולים ב-assets/avatar/noa_identity.yaml
   veo_seconds: 4             # 4 / 6 / 8
   resolution: 720p
-  veo_per_second: 0.10       # מחירון fal: Veo 3.1 Fast בלי אודיו
+  veo_per_second: 0.10       # Veo 3.1 Fast בלי אודיו (נמדד ביתרת fal 19.12.2026, גם reference-to-video)
   lipsync_model: fal-ai/sync-lipsync/v2/pro   # או fal-ai/sync-lipsync/v2 ($0.05 לשנייה), fal-ai/latentsync
-  lipsync_per_second: 0.083  # מחירון fal: lipsync-2 = $3 לדקה, pro ≈ פי 1.67
+  lipsync_per_second: 0.0833 # sync v2 pro ($5 לדקה). נמדד: מחויב לפי שנייה שלמה כלפי מעלה (1.67s ו-1.95s = $0.167)
   sync_mode: cut_off
   crossfade: 0.3
   identity:                  # בדיקת זהות: דמיון פנים (SFace) של הקליפ מול תמונת הבסיס; מתחת לסף - לא בשימוש

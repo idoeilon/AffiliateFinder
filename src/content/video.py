@@ -299,38 +299,32 @@ COLOR_FLAGS = ["-color_range", "tv", "-colorspace", "bt709", "-color_primaries",
 
 
 def scene_filter(is_image: bool, duration: float, full_frame: bool = False, pan: int = 0,
-                 fill: bool = False, pad: bool = False) -> str:
-    """רקע מטושטש + המוצר במרכז (+ zoom ו-pan לתמונות) + שכבת הטקסט.
+                 fill: bool = False, pad: bool = False, focus: float = 0.5) -> str:
+    """המדיה ממלאת את כל ה-9:16 (crop סביב המוקד, בלי רקע מטושטש) + zoom ו-pan לתמונות + שכבת הטקסט.
 
-    full_frame = רקע הגיבוי: ממלא את כל המסך, בלי שכבת "מוצר" באמצע.
+    full_frame = רקע הגיבוי (כבר בגודל המסך).
     pan: 0 = zoom למרכז, 1 = נע לאט ימינה, -1 = שמאלה (עד הקצה של ה-zoom, 8% מהרוחב).
-    fill = סרטון אנכי ("וידאו קודם"): ממלא את המסך (crop), בלי רקע מטושטש.
+    fill = סרטון אנכי ("וידאו קודם"): ממלא את המסך (crop), בלי zoom.
     pad = קטע הווידאו קצר מהסצנה: הפריים האחרון קופא עד הסוף (ולא נכנס קטע פסול).
+    focus = מרכז המוצר לרוחב (0-1): חלון ה-crop של מדיה רחבה מתמרכז סביבו.
     """
     frames = max(1, round(duration * FPS))
     head = f"[0:v]tpad=stop_mode=clone:stop_duration={duration:.3f}," if pad else "[0:v]"
+    text = f"[1:v]format=rgba,fade=in:st=0:d=0.3:alpha=1[txt];[base][txt]overlay=0:0,{TO_TV}[out]"
     if fill:
         return (f"{head}fps={FPS},scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},setsar=1[base];"
-                f"[1:v]format=rgba,fade=in:st=0:d=0.3:alpha=1[txt];"
-                f"[base][txt]overlay=0:0,{TO_TV}[out]")
+                + text)
     crop_x = f"(iw-ow)*(0.5+{0.5 * pan:g}*n/{frames})" if pan else "(iw-ow)/2"
     zoom = (f",scale=w='trunc({W}*(1+{ZOOM}*n/{frames})/2)*2':h=-2:eval=frame,"
             f"crop={W}:{H}:x='{crop_x}':y='(ih-oh)/2'"
             if is_image else "")
     if full_frame:
-        return (f"{head}fps={FPS},scale={W}:{H},setsar=1{zoom}[base];"
-                f"[1:v]format=rgba,fade=in:st=0:d=0.3:alpha=1[txt];"
-                f"[base][txt]overlay=0:0,{TO_TV}[out]")
-    return (
-        f"{head}fps={FPS},split[a][b];"
-        # רקע: מקטינים, מטשטשים ומגדילים בחזרה (זול גם על Raspberry Pi)
-        f"[a]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,"
-        f"boxblur=10:2,scale={W}:{H},eq=brightness=-0.10[bg];"
-        f"[b]scale={W - 80}:{H - 520}:force_original_aspect_ratio=decrease[fg];"
-        f"[bg][fg]overlay=(W-w)/2:(H-h)/2-140,setsar=1{zoom}[base];"
-        f"[1:v]format=rgba,fade=in:st=0:d=0.3:alpha=1[txt];"
-        f"[base][txt]overlay=0:0,{TO_TV}[out]"
-    )
+        return f"{head}fps={FPS},scale={W}:{H},setsar=1{zoom}[base];" + text
+    # מדיה ביחס אחר (תמונה ריבועית, סרטון רוחבי): מגדילים עד שהיא מכסה את המסך וחותכים
+    # חלון 9:16 סביב המוקד - בלי פסים ובלי רקע מטושטש
+    fx = min(1.0, max(0.0, focus))
+    return (f"{head}fps={FPS},scale={W}:{H}:force_original_aspect_ratio=increase,"
+            f"crop={W}:{H}:x='(iw-ow)*{fx:.3f}':y='(ih-oh)/2',setsar=1{zoom}[base];" + text)
 
 
 def pick_music(folder: Path, count: int, day) -> list[Path]:
@@ -551,7 +545,7 @@ def _image_segments(draft: Draft, scenes: list[dict], shots: list, infos: dict, 
             else:
                 layers.append({"kind": kind, "start": shot.start, "end": shot.end, "box": list(box)})
         segments.append(image_template.render_shot(
-            shot, infos[shot.image], png, folder / f"seg_shot_{n}.mp4", ffmpeg_bin, folder, preset, encode,
+            shot, infos.get(shot.image), png, folder / f"seg_shot_{n}.mp4", ffmpeg_bin, folder, preset, encode,
             text_fade=key != previous, cache=plates))
         previous = key
     return segments, layers
@@ -566,7 +560,9 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
                 voice_offset: float = 0.0, video_ranges: list | None = None,
                 video_file: Path | None = None, use_video: bool = True,
                 intro_faces: list | None = None, layout: dict | None = None,
-                manifest: dict | None = None, image_variant: str = "", ocr=None) -> Path:
+                manifest: dict | None = None, image_variant: str = "", ocr=None,
+                exclude_images: list[str] | None = None, image_hints: dict | None = None,
+                broll: list[dict] | None = None) -> Path:
     """מרנדר את הריל של טיוטה אחת. זורק VideoError אם אין ffmpeg או שהרינדור נכשל.
 
     music = קובץ שיר לרקע (או None); music_offset = מאיזו שנייה בשיר להתחיל.
@@ -589,7 +585,14 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
     ריק = הסצנות הרגילות (סצנה = תמונה אחת עם zoom עדין). גם ב"וידאו קודם": כשהסרטון נגמר
     לפני הקריינות, ההשלמה היא shots מהתבנית ולא חזרה על קטעים.
     ocr = פונקציה שמחזירה מלבני טקסט בתמונה (image_prep.tesseract_boxes), לסינון תמונות עם טקסט.
+    exclude_images = תמונות (image_N) שלא נכנסות לריל - אחרי שה-vision סימן אותן (לא המוצר, לוגו,
+    מטושטשת, קולאז'). ב-manifest: image_spans = איזו תמונה מוצגת בכל רגע.
+    image_hints = מבדיקת ה-vision של תמונות המקור (reel_qa.vet_images): לוגו קטן בשוליים לחיתוך,
+    scene (in_use קודם) ופרט לתקריב.
+    broll = קליפי וידאו (B-roll) אחרי הפתיחה, בתבנית התמונות: [{"file", "start", "seconds"}].
     """
+    excluded = set(exclude_images or [])
+    spans: list[dict] = []
     layout = dict(layout or {})
     manifest = manifest if manifest is not None else {}
     timings = timings if timings is not None else {}
@@ -624,7 +627,7 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
         if video_first:
             durations = card_durations(durations)
             clips = plan_clips_unique([tuple(r) for r in video_ranges], durations[:-1])
-            images = [k for k in media if k.startswith("image_")]
+            images = [k for k in media if k.startswith("image_") and k not in excluded]
             chosen = ["video"] * (len(scenes) - 1) + [images[0] if images else "video"]
             vw, vh = _probe_size(ffprobe_bin, media["video"])
             fill = bool(vw and vh and vw / vh <= 0.8)   # סרטון אנכי ממלא את המסך
@@ -643,28 +646,39 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
 
         def prepare() -> list:
             from src.content.image_prep import prepare_images
-            images = {k: v for k, v in media.items() if k.startswith("image_") and v.name != "background.jpg"}
-            found = prepare_images(images, folder / "prep", ocr) if images else []
+            images = {k: v for k, v in media.items()
+                      if k.startswith("image_") and v.name != "background.jpg" and k not in excluded}
+            found = prepare_images(images, folder / "prep", ocr, image_hints) if images else []
             by_key.update({i.key: i for i in found})
             return found
 
-        if video_first and clips and any(c is None for c in clips):
+        card_source, card_focus, card_key = None, 0.5, ""
+        if video_first:
             infos = prepare()
-            if not infos:   # אין תמונות להשלמה: כמו קודם (חזרה על קטעים)
+            if clips and any(c is None for c in clips) and not infos:
+                # אין תמונות להשלמה: כמו קודם (חזרה על קטעים)
                 clips = plan_clips([tuple(r) for r in video_ranges], durations[:-1])
+            if infos:
+                # כרטיס המחיר: התמונה הכי טובה (לא קולאז', בלי פסים), חתוכה סביב המוצר
+                card_source, (card_focus, _), _ = image_template.hero_plate(infos[0], folder / "card_plate.jpg")
+                card_key = infos[0].key
         elif image_variant and not video_first:
             infos = prepare()
+            if not infos and excluded:
+                # כל התמונות נפסלו (לוגו / לא המוצר / ...): לא חוזרים אליהן בסצנות הרגילות
+                raise VideoError(f"אין תמונות נקיות למוצר: הוצאו {', '.join(sorted(excluded))}")
         if infos and image_variant and not video_first:
             hidden = (intro_seconds - crossfade) if (voice and intro and Path(intro).exists()
                                                      and intro_seconds > crossfade) else 0.0
             shots = image_template.plan_shots(image_variant, infos, float(sum(durations)), starts,
-                                              words, offset_voice, hidden)
+                                              words, offset_voice, hidden, broll=broll)
             segments, layers = _image_segments(draft, scenes, shots, by_key, font_path, folder, ffmpeg_bin,
                                                preset, encode, band, single_layer, plates)
             durations = [s.duration for s in shots]
             starts = [s.start for s in shots]
             manifest["template_variant"] = image_variant
             manifest["shots"] = image_template.describe(shots)
+            spans += [{"start": s.start, "end": s.end, "image": s.image} for s in shots if s.image]
         else:
             for i, (scene, key, duration) in enumerate(zip(scenes, chosen, durations)):
                 last = i == len(scenes) - 1
@@ -682,12 +696,20 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
                                    "start": round(starts[i], 3), "end": round(starts[i] + duration, 3),
                                    "box": list(box)})
                 source = media[key]
+                focus = 0.5
+                if last and card_source and key != "video":
+                    source, focus = card_source, card_focus
+                if key != "video":
+                    spans.append({"start": round(starts[i], 3), "end": round(starts[i] + duration, 3),
+                                  "image": card_key if (last and card_source) else key})
                 pad = False
                 if video_first and key == "video" and not last and clips[i] is None:
                     # הסרטון נגמר: shots מתבנית התמונות של אותו מוצר, במקום לחזור על קטעים
                     fill_shots = image_template.shots_between(starts[i], starts[i] + duration, infos, words,
                                                               offset_voice, direction=1 if i % 2 else -1)
                     for j, shot in enumerate(fill_shots):
+                        if shot.image:
+                            spans.append({"start": shot.start, "end": shot.end, "image": shot.image})
                         segments.append(image_template.render_shot(
                             shot, by_key[shot.image], overlay, folder / f"seg_{i}_{j}.mp4", ffmpeg_bin, folder,
                             preset, encode, text_fade=False, cache=plates))
@@ -709,7 +731,8 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
                       "-loop", "1", "-framerate", str(FPS), "-t", f"{duration:.3f}", "-i", str(overlay),
                       "-filter_complex",
                       scene_filter(key != "video", duration, full_frame=source.name == "background.jpg",
-                                   pan=1 if i % 2 else -1, fill=bool(fill and key == "video"), pad=pad),
+                                   pan=1 if i % 2 else -1, fill=bool(fill and key == "video"), pad=pad,
+                                   focus=focus),
                       "-map", "[out]",
                       "-t", f"{duration:.3f}", "-r", str(FPS), "-an",
                       "-c:v", "libx264", "-preset", preset, *encode, "-crf", "22", "-pix_fmt", "yuv420p",
@@ -795,6 +818,12 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
         manifest["layout"] = layout
         if filled:
             manifest["image_fill"] = filled
+        manifest["image_spans"] = sorted(spans, key=lambda x: x["start"])
+        if by_key:   # לאישור "מטושטשת" / "קולאז'" / "טקסט שיווקי" של ה-vision (reel_qa.confirm_images)
+            # בלי OCR אין מדידת טקסט - סומכים על ה-vision
+            manifest["image_flags"] = {k: {"blurry": i.blurry, "collage": i.collage,
+                                           "text_graphic": i.text_graphic if ocr else True}
+                                       for k, i in by_key.items()}
 
     timings["final"] = round(time.monotonic() - final_started, 1)
     timings["total"] = round(time.monotonic() - started, 1)

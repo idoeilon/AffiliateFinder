@@ -1,0 +1,102 @@
+# ספריית "נועה מדברת" (scripts/make_talk_library.py): קליפי Veo מ-noa_neutral.png, בלי אודיו,
+# לפי רגש (problem / curious / fact / excited). כל קליפ עבר בדיקת זהות (SFace מול noa_canonical.png,
+# סף 0.60). בכל ריל: הרגש לפי סוג ה-hook, קליפ אקראי ממנו (לא אותו קליפ פעמיים ברצף) ו-lip-sync
+# רק על ה-hook (src/avatar/talk.py).
+# identity = דמיון חציוני, lowest = הפריים הכי רחוק; face = מיקום הפנים כשבר מהפריים [x0, y0, x1, y1]
+clips:
+- file: talk_problem_1.mp4
+  name: problem_1
+  emotion: problem
+  description: בעיה מוכרת - גבות מתכווצות, "אוף, מכירים?"
+  identity: 0.686
+  lowest: 0.597
+  seconds: 4.0
+  face:
+  - 0.296
+  - 0.1899
+  - 0.7689
+  - 0.5731
+- file: talk_problem_2.mp4
+  name: problem_2
+  emotion: problem
+  description: בעיה מוכרת - אמפתיה, יד קטנה
+  identity: 0.699
+  lowest: 0.657
+  seconds: 4.0
+  face:
+  - 0.3126
+  - 0.1917
+  - 0.7689
+  - 0.5312
+- file: talk_curious_1.mp4
+  name: curious_1
+  emotion: curious
+  description: סקרנות - "רגע, תראו את זה", גבות מורמות
+  identity: 0.64
+  lowest: 0.577
+  seconds: 4.0
+  face:
+  - 0.2842
+  - 0.1878
+  - 0.7871
+  - 0.5617
+- file: talk_curious_2.mp4
+  name: curious_2
+  emotion: curious
+  description: סקרנות - מבט ישיר והטיית ראש
+  identity: 0.669
+  lowest: 0.571
+  seconds: 4.0
+  face:
+  - 0.2866
+  - 0.1827
+  - 0.7792
+  - 0.5438
+- file: talk_fact_1.mp4
+  name: fact_1
+  emotion: fact
+  description: עובדה ברוגע - ניטרלית-חמה
+  identity: 0.753
+  lowest: 0.677
+  seconds: 4.0
+  face:
+  - 0.2942
+  - 0.1998
+  - 0.7474
+  - 0.5434
+- file: talk_fact_2.mp4
+  name: fact_2
+  emotion: fact
+  description: עובדה ברוגע - הנהון קטן
+  identity: 0.679
+  lowest: 0.649
+  seconds: 4.0
+  face:
+  - 0.2917
+  - 0.1924
+  - 0.7574
+  - 0.5587
+- file: talk_excited_1.mp4
+  name: excited_1
+  emotion: excited
+  description: התלהבות מתונה - חיוך קטן
+  identity: 0.708
+  lowest: 0.658
+  seconds: 4.0
+  face:
+  - 0.3013
+  - 0.1862
+  - 0.7607
+  - 0.5315
+- file: talk_excited_2.mp4
+  name: excited_2
+  emotion: excited
+  description: התלהבות מתונה - יד קטנה
+  identity: 0.725
+  lowest: 0.644
+  seconds: 4.0
+  face:
+  - 0.2959
+  - 0.2056
+  - 0.7532
+  - 0.5475

@@ -67,6 +67,8 @@ CREATE TABLE IF NOT EXISTS drafts (
     tt_error TEXT,
     tt_at TEXT,
     sub_id TEXT,             -- המזהה בלינק השותפים (custom_parameters), לקישור הזמנות
+    fb_deleted_at TEXT,      -- Graph החזיר שהפוסט כבר לא קיים (נמחק): מפסיקים לבדוק אותו
+    ig_deleted_at TEXT,
     account_id TEXT NOT NULL DEFAULT 'default'   -- חשבון (ריבוי חשבונות)
 );
 CREATE INDEX IF NOT EXISTS drafts_status ON drafts(status);
@@ -88,7 +90,8 @@ PUBLISH_MODES = ("auto", "approve")
 _ADDED_COLUMNS = ["music_track", "short_name", "fb_video_id", "fb_post_id", "fb_url", "fb_comment_id",
                   "fb_comment_url", "fb_published_at", "ig_container_id", "ig_media_id", "ig_url",
                   "ig_published_at", "ig_error", "editor_score", "auto", "reminder_sent_at",
-                  "reminder_message_id", "tt_publish_id", "tt_status", "tt_post_id", "tt_error", "tt_at", "sub_id"]
+                  "reminder_message_id", "tt_publish_id", "tt_status", "tt_post_id", "tt_error", "tt_at", "sub_id",
+                  "fb_deleted_at", "ig_deleted_at"]
 
 # סטטוסים שתופסים סלוט
 _SLOT_TAKEN = ("queued", "publishing", "published")
@@ -165,6 +168,15 @@ def set_video(db_path: Path, draft_id: int, video_path: str, music_track: str = 
         conn.execute("UPDATE drafts SET video_path = ?, music_track = COALESCE(NULLIF(?, ''), music_track),"
                      " data = ? WHERE id = ?",
                      (video_path, music_track, json.dumps(data, ensure_ascii=False), draft_id))
+
+
+def update_data(db_path: Path, draft_id: int, **fields) -> None:
+    """מעדכן שדות בנתוני הטיוטה (עמודת data, JSON) - למשל no_noa אחרי רינדור בלי נועה."""
+    row = get_draft(db_path, draft_id) or {}
+    data = json.loads(row.get("data") or "{}")
+    data.update(fields)
+    with _connect(db_path) as conn:
+        conn.execute("UPDATE drafts SET data = ? WHERE id = ?", (json.dumps(data, ensure_ascii=False), draft_id))
 
 
 def set_message_id(db_path: Path, draft_id: int, message_id: int) -> None:

@@ -1,0 +1,20 @@
+# ספריית "נועה מדברת" v2 (scripts/talk_library_v2.py): קליפי Veo 3.1 Fast ישר מ-noa_canonical.png
+# (בלי noa_neutral), בלי אודיו, לפי רגש (problem / curious / fact / excited). מכל קליפ נשמר רק החלון שנבחר
+# אוטומטית: בלי עיניים עצומות בהתחלה (src/avatar/eyes.py, EAR) וזהות SFace >= 0.75 מול הקנונית.
+# בכל ריל: הרגש לפי סוג ה-hook, קליפ אקראי ממנו, ו-lip-sync מחדש לכל hook (src/avatar/talk.py).
+# הקליפים הקודמים (מ-noa_neutral): archive/talk_library_neutral/.
+# identity = דמיון חציוני, lowest = הפריים הכי רחוק; face = מיקום הפנים כשבר מהפריים [x0, y0, x1, y1]
+clips:
+- file: talk_problem_1.mp4
+  name: problem_1
+  emotion: problem
+  description: חצי חיוך יודע וגבה מורמת, "את מכירה את זה?" (i2v seed 3, מ-0.83s של הקליפ המקורי)
+  identity: 0.764
+  lowest: 0.698
+  seconds: 3.167
+  # מצמוץ טבעי 0.21s ב-2.05s של הקליפ: hook עד 2.05s נקי לגמרי
+  face:
+  - 0.2972
+  - 0.1734
+  - 0.7389
+  - 0.568

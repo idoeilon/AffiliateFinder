@@ -9,7 +9,7 @@
   python main.py --content                 # תוכן מהטופ האחרון ב-DB, שליחה לטלגרם
   python main.py --content --dry-run       # טיוטות ממקור הדמה, מודפסות, בלי שליחה
   python main.py --report                  # הדוח היומי עכשיו (מודפס, ונשלח אם יש טלגרם)
-  python main.py --lab --talk              # מעבדת תוכן: ריל לכל מוצר × וריאנט, בלי שליחה (output/lab/)
+  python main.py --lab                     # מעבדת תוכן: ריל לכל מוצר × וריאנט עם נועה מדברת, בלי שליחה (output/lab/)
 """
 
 from __future__ import annotations
@@ -89,8 +89,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--products", help="עם --lab: מזהי מוצרים מופרדים בפסיק (בלי = בחירה רגילה)")
     parser.add_argument("--count", type=int, help="עם --lab: כמה מוצרים לבחור (ברירת מחדל ב-lab.yaml)")
     parser.add_argument("--variants", help="עם --lab: all או video_first,img_parallax,img_problem,img_details")
-    parser.add_argument("--talk", type=int, nargs="?", const=1, default=0,
-                        help="עם --lab: וריאנט 'נועה מדברת' (Veo + lip-sync) ל-N המוצרים הראשונים (ברירת מחדל 1)")
+    parser.add_argument("--talk", type=int, nargs="?", const=1, default=None,
+                        help="עם --lab: (ברירת המחדל) פתיחת 'נועה מדברת' בכל סרטון - נשאר לתאימות")
+    parser.add_argument("--no-talk", action="store_true",
+                        help="עם --lab: בלי 'נועה מדברת' (הסרטונים יסומנו ❌ בחוק הפתיחה)")
+    parser.add_argument("--talk-clip",
+                        help="עם --lab: קליפ מסוים מהספרייה לפתיחה, מוצר=קליפ מופרדים בפסיק (למשל ID=problem_2)")
     parser.add_argument("--reuse", action="store_true",
                         help="עם --lab: התסריט והקריינות מהריצה הקודמת, רינדור בלבד")
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -356,6 +360,19 @@ def configure_render(bot, config: dict, db_path: Path) -> None:
         return [line for line in lines if line]
 
     bot.status_lines = status_lines
+
+    def render_quiet(draft) -> str:
+        """"🔇 בלי נועה": אותה קריינות ואותו שיר, בלי פתיחה של נועה - בלי fal (avatar / talk = None)."""
+        from src.content.video import pick_music
+        cfg = {**CONTENT_DEFAULTS, **(config.get("content") or {})}
+        now = bot.now_fn()
+        music_dir = Path(cfg["music_dir"]) if cfg.get("music_dir") else None
+        same = music_dir / draft.music_track if music_dir and draft.music_track else None
+        track = same if same and same.exists() else (pick_music(music_dir, 1, now) or [None])[0]
+        return render_one(draft, cfg, db_path.parent, now, None, track, float((now.toordinal() * 7) % 20),
+                          rcfg, db_path, bot._notify, talk=None, noa=False)
+
+    bot.rerender_without_noa = lambda row: render_mod.render_without_noa(row, render_quiet, db_path)
     if not rcfg["prerender"]:
         bot.prepare_video = None
         return
@@ -366,10 +383,12 @@ def configure_render(bot, config: dict, db_path: Path) -> None:
         cfg = {**CONTENT_DEFAULTS, **(config.get("content") or {})}
         now = bot.now_fn()
         tracks = pick_music(Path(cfg["music_dir"]) if cfg.get("music_dir") else None, 1, now)
-        avatar = build_avatar(config, get_content_credentials(), db_path.parent / "content" / "avatar",
-                              load_ha_options())
+        from src.avatar.talk import build_talk
+        credentials, options = get_content_credentials(), load_ha_options()
+        avatar = build_avatar(config, credentials, db_path.parent / "content" / "avatar", options)
+        talk = build_talk(config, credentials, db_path.parent / "content" / "avatar", options, cfg["ffmpeg"])
         path = render_one(draft, cfg, db_path.parent, now, avatar, tracks[0] if tracks else None,
-                          float((now.toordinal() * 7) % 20), rcfg, db_path, bot._notify)
+                          float((now.toordinal() * 7) % 20), rcfg, db_path, bot._notify, talk=talk)
         if path and draft.visual_qa and not draft.visual_qa.get("ok"):
             # הטיוטה כבר נשלחה (רינדור מראש): הבדיקה שנכשלה מגיעה כהודעה נפרדת
             from src.content.reel_qa import qa_line
@@ -555,6 +574,8 @@ def check_text(config: dict) -> str:
         "Meta": lambda: health.check_meta(build_publisher(bot_settings(config), ignore_switch=True)),
         "AliExpress": lambda: health.check_aliexpress(build_order_source(config)),
         "ElevenLabs": lambda: health.check_elevenlabs(creds.get("elevenlabs_api_key", "")),
+        "קול נועה": lambda: health.check_noa_voice(config, creds, content_settings(config)["voice_profile"]),
+        "זהות נועה": health.check_noa_identity,
         "fal": lambda: health.check_fal(creds.get("fal_key", "")),
         "Claude": lambda: health.check_claude(creds.get("anthropic_api_key", "")),
         "GitHub (דף ביו)": lambda: health.check_github(
@@ -919,11 +940,11 @@ def run_content_safely(products: list[Product], config: dict, db_path: Path,
 
 def lab_command(args, config: dict, db_path: Path, output_dir: Path) -> int:
     """--lab: מעבדת התוכן (src/lab/runner.py). שום דבר לא נשלח ולא נכתב ל-DB של הייצור."""
-    from src.lab.runner import LabError, LabOptions, parse_products, parse_variants, run_lab
+    from src.lab.runner import LabError, LabOptions, parse_products, parse_talk_clips, parse_variants, run_lab
     try:
         opts = LabOptions(products=parse_products(args.products), count=args.count,
-                          variants=parse_variants(args.variants), talk=max(0, int(args.talk or 0)),
-                          reuse=args.reuse)
+                          variants=parse_variants(args.variants), talk=not args.no_talk,
+                          reuse=args.reuse, talk_clips=parse_talk_clips(args.talk_clip))
         index = run_lab(opts, config, db_path, output_dir, get_content_credentials())
     except (LabError, ValueError) as exc:
         log.error("מעבדה: %s", exc)

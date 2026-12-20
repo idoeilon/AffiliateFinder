@@ -1,2 +1,6 @@
 -r requirements.txt
 pytest>=8.0
+# בחירת חלון בלי עיניים עצומות לספריית נועה מדברת (src/avatar/eyes.py, scripts/talk_library_v2.py) - במחשב
+# הפיתוח בלבד. להתקין בלי תלויות, כדי לא להוסיף opencv-contrib שמתנגש ב-opencv-python:
+#   pip install --no-deps mediapipe==1.5.0 absl-py "flatbuffers~=25.9" sounddevice cffi pycparser matplotlib
+# המודל: face_landmarker.task (mediapipe-models) ב-output/models/
