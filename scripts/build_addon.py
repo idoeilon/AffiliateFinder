@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parent.parent
 TARGET = ROOT / "addon" / "app"
 FILES = ["main.py", "settings.yaml", "seasons.yaml", "requirements.txt"]
 DIRS = ["src", "prompts", "assets"]
+# לא נכנסים ל-add-on (משקל מת על ה-Pi): תמונת הבסיס הישנה של ספריית v1 - הספרייה הנוכחית מ-noa_canonical
+EXCLUDE = ["assets/avatar/noa_neutral.png"]
 
 
 def main() -> None:
@@ -22,6 +24,8 @@ def main() -> None:
     for name in DIRS:
         shutil.copytree(ROOT / name, TARGET / name,
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    for rel in EXCLUDE:
+        (TARGET / rel).unlink(missing_ok=True)
     print(f"addon/app מוכן: {TARGET}")
 
 

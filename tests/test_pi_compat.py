@@ -129,3 +129,16 @@ def test_addon_copy_has_noa_identity_assets():
         assert hashlib.sha256((app / rel).read_bytes()).hexdigest() == digest
     build = (ROOT / "scripts" / "build_addon.py").read_text(encoding="utf-8")
     assert '"assets"' in build and '"src"' in build
+
+
+def test_addon_build_leaves_out_dead_weight(tmp_path, monkeypatch):
+    """noa_neutral.png (בסיס ספריית v1) לא נכנס ל-add-on, ושום קוד ייצור לא קורא אותו."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("build_addon", ROOT / "scripts" / "build_addon.py")
+    build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build)
+    assert "assets/avatar/noa_neutral.png" in build.EXCLUDE
+    assert not (ROOT / "addon" / "app" / "assets" / "avatar" / "noa_neutral.png").exists()
+    for path in (ROOT / "src").rglob("*.py"):
+        code = [ln for ln in path.read_text(encoding="utf-8").splitlines() if not ln.lstrip().startswith("#")]
+        assert not any("noa_neutral.png\"" in ln or "noa_neutral.png'" in ln for ln in code), path

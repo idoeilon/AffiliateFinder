@@ -1,12 +1,13 @@
 """פתיחת "נועה מדברת" לכל ריל: קליפ מספריית Veo מוכנה + lip-sync על ה-hook.
 
-הספרייה (assets/avatar/talk_library/talk_library.yaml) נוצרת פעם אחת
-(scripts/make_talk_library.py): קליפים של Veo מתמונת הבסיס הניטרלית (noa_neutral.png - אותה נועה,
-פה סגור, בלי חיוך), בלי אודיו, לפי רגש (problem / curious / fact / excited). כל קליפ עבר בדיקת
-זהות (SFace מול noa_canonical.png) לפני שנשמר. בכל ריל:
+הספרייה (assets/avatar/talk_library/talk_library.yaml, v2) נוצרת פעם אחת
+(scripts/talk_library_v2.py): קליפים של Veo ישר מ-noa_canonical.png, בלי אודיו, לפי רגש
+(problem / curious / fact / excited), בחלון עם עיניים פקוחות ופה שקט (src/avatar/eyes.py). כל קליפ
+עבר בדיקת זהות (SFace מול noa_canonical.png) לפני שנשמר. בכל ריל:
 1. הרגש לפי סוג ה-hook (EMOTION_FOR), וקליפ אקראי מהרגש הזה - לא אותו קליפ פעמיים ברצף
    (הקודם נשמר ב-talk_last.json ב-cache). אין קליפ לרגש = מכל הספרייה.
-2. lip-sync (sync-lipsync v2 pro ב-fal) עם משפט הפתיחה מהקריינות - בערך 0.15$.
+2. lip-sync (sync-lipsync v2 pro ב-fal) עם משפט הפתיחה מהקריינות - בערך 0.17$ (לפי שנייה שהתחילה).
+   שער סנכרון פה-קול (src/avatar/mouth.py): מתחת ל-0.25 - ניסיון נוסף אחד, והטוב מהשניים נשאר.
 3. בדיקת זהות על התוצאה: SFace מול תמונת הבסיס כשיש OpenCV (במחשב הפיתוח), ובכל מקרה
    השוואה לקליפ המקורי מהספרייה (Pillow בלבד, עובד גם ב-Pi).
 4. נכשל (fal, בדיקת זהות) = ריל בלי פנים של נועה (קליפ התגובה כבוי: פה סגור בזמן הקריינות).

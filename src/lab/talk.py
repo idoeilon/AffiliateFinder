@@ -140,7 +140,8 @@ class TalkMaker:
             return 0.0
         veo = self.cache_dir / f"veo_{self.veo_key()}.mp4"
         cost = 0.0 if veo.exists() else float(self.cfg["veo_seconds"]) * float(self.cfg["veo_per_second"])
-        return round(cost + seconds * float(self.cfg["lipsync_per_second"]), 4)
+        from src.finance.ledger import lipsync_cost
+        return round(cost + lipsync_cost(seconds, self.cfg["lipsync_per_second"])[1], 4)
 
     # ----- בדיקת זהות -----
 
@@ -231,8 +232,9 @@ class TalkMaker:
             self.fal.save_video(result, tmp)
         except AvatarError as exc:
             raise TalkError(str(exc)) from None
-        billed = _duration(result) or seconds
-        sync_cost = round(billed * float(c["lipsync_per_second"]), 4)
+        from src.finance.ledger import lipsync_cost
+        # sync-lipsync מחויב לפי כל שנייה שהתחילה (1.6s = 2 שניות)
+        billed, sync_cost = lipsync_cost(_duration(result) or seconds, c["lipsync_per_second"])
         from src.finance.ledger import track_fal_usd
         track_fal_usd(billed, "seconds", sync_cost, f"{c['lipsync_model']} (lab talk)")
         self.made += 1
@@ -283,7 +285,8 @@ class LibraryTalk:
         text, seconds = self._hook(words)
         if not text or self.opening.cached(text):
             return 0.0
-        return round(seconds * float(self.cfg["lipsync_per_second"]), 4)
+        from src.finance.ledger import lipsync_cost
+        return lipsync_cost(seconds, self.cfg["lipsync_per_second"])[1]
 
     def clip(self, words: list, voice: Path, workdir: Path, hook_type: str = "") -> TalkClip | None:
         from src.avatar.talk import TalkError as ProdTalkError

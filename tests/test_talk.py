@@ -211,7 +211,7 @@ def test_emotion_follows_hook_type(maker, tmp_path):
 def test_lab_library_talk_adapter(maker, tmp_path):
     from src.lab.talk import LibraryTalk
     lab = LibraryTalk("", {"lipsync_per_second": 0.083}, tmp_path, opening=maker())
-    assert lab.estimate(WORDS) == pytest.approx(1.48 * 0.083, abs=1e-3)     # סוף ה-hook + 0.08
+    assert lab.estimate(WORDS) == pytest.approx(2 * 0.083, abs=1e-4)     # סוף ה-hook + 0.08 = 1.48s = 2 שניות
     clip = lab.clip(WORDS, tmp_path / "v.mp3", tmp_path / "w", "problem")
     assert clip.emotion.startswith("problem") and lab.made == 1 and clip.faces
     assert lab.estimate(WORDS) == 0.0                 # אותו hook - מה-cache

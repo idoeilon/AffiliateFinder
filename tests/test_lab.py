@@ -200,7 +200,7 @@ def test_talk_clip_veo_then_lipsync_with_cache_and_costs(talk_maker, tmp_path):
     ledger = CostLedger(tmp_path / "lab.db")
     set_ledger(ledger)
     try:
-        assert maker.estimate(words()) == pytest.approx(0.4 + 0.98 * 0.0833, abs=1e-3)   # hook + 0.08
+        assert maker.estimate(words()) == pytest.approx(0.4 + 1 * 0.0833, abs=1e-4)   # hook + 0.08 = 0.98s, מחויב כשנייה שלמה
         clip = maker.clip(words(), tmp_path / "voice.mp3", tmp_path / "w")
         assert clip.text == "רגע, תראו!" and clip.seconds == pytest.approx(1.28)   # סוף ה-hook (1.2) + 0.08
         veo, upload, sync = fal.calls
@@ -211,7 +211,7 @@ def test_talk_clip_veo_then_lipsync_with_cache_and_costs(talk_maker, tmp_path):
         assert sync[0] == "fal-ai/sync-lipsync/v2/pro"
         assert sync[1]["video_url"] == "https://v3.fal.media/1.mp4"   # בלי להעלות שוב
         assert sync[1]["audio_url"] == "https://v3.fal.media/up/talk_hook.mp3"   # לא data URI (422)
-        assert clip.cost_usd == pytest.approx(0.4 + 0.98 * 0.0833, abs=1e-3)   # hook + 0.08
+        assert clip.cost_usd == pytest.approx(0.4 + 1 * 0.0833, abs=1e-4)   # hook + 0.08 = 0.98s, מחויב כשנייה שלמה
         assert ledger.totals["fal"][1] == pytest.approx(clip.cost_usd, abs=1e-3)
         # אותו hook: מה-cache, בלי קריאות ובלי עלות
         again = maker.clip(words(), tmp_path / "voice.mp3", tmp_path / "w")
