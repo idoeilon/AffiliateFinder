@@ -219,8 +219,14 @@ class CommentResponder:
 
     def _comments(self, path: str, token: str, fields: str, row: dict | None = None,
                   own: str = "") -> list[dict]:
-        data = self.publisher._request("GET", path, token, params={"fields": fields, "limit": 100,
-                                                                    "filter": "stream"})
+        from src.analytics.insights import PostGone, post_gone
+        try:
+            data = self.publisher._request("GET", path, token, params={"fields": fields, "limit": 100,
+                                                                        "filter": "stream"})
+        except MetaError as exc:   # הפוסט נמחק (רק בקריאת התגובות - לא שגיאה על הדף / הטוקן)
+            if post_gone(exc):
+                raise PostGone(str(exc)) from None
+            raise
         comments = data.get("data") or []
         if row is not None:
             self.checked.add(row["id"])
@@ -330,7 +336,7 @@ class CommentResponder:
     # ----- סבב -----
 
     def run(self, now: datetime) -> dict:
-        from src.analytics.insights import recent_posts
+        from src.analytics.insights import PostGone, is_deleted, mark_deleted, recent_posts
         purge_old(self.db_path, now, int(self.cfg["retention_days"]))
         self.sent = 0
         self.dm = dm_allowed(self.db_path)
@@ -340,10 +346,12 @@ class CommentResponder:
         blocked: set[str] = set()
         for row in recent_posts(self.db_path, now, int(self.cfg["lookback_days"])):
             for platform in ("facebook", "instagram"):
-                if platform in blocked:
+                if platform in blocked or is_deleted(row, platform):
                     continue
                 try:
                     getattr(self, platform)(row, now)
+                except PostGone as exc:
+                    mark_deleted(self.db_path, row["id"], platform, now, exc)
                 except MetaError as exc:
                     if exc.code in PERMISSION_CODES:
                         note_missing(self.db_path, platform, exc)

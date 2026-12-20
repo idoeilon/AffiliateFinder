@@ -280,9 +280,9 @@ class TalkOpening:
         except AvatarError as exc:
             tmp.unlink(missing_ok=True)
             raise TalkError(str(exc)) from None
-        billed = _duration(result) or seconds
-        cost = round(billed * float(c["lipsync_per_second"]), 4)
-        from src.finance.ledger import track_fal_usd
+        from src.finance.ledger import lipsync_cost, track_fal_usd
+        # sync-lipsync מחויב לפי כל שנייה שהתחילה (1.6s = 2 שניות)
+        billed, cost = lipsync_cost(_duration(result) or seconds, c["lipsync_per_second"])
         track_fal_usd(billed, "seconds", cost, f"{c['lipsync_model']} (נועה מדברת)")
         try:
             identity_text = self.verify(tmp, clip)
