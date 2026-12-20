@@ -87,8 +87,21 @@ def pending_message(row: dict, index: int | None = None, total: int | None = Non
     label = f"טיוטה {index}/{total}" if index else "טיוטה"
     music = f"\n🎵 {html.escape(track_title(row['music_track']))}" if row.get("music_track") else ""
     why = f"\n✋ לא תתפרסם לבד: {html.escape(not_auto)}" if not_auto else ""
-    text = f"🗳️ <b>{label}</b> · {_head(row)}{score_line(row)}{qa_text(row)}{music}{why}\nלפרסם כ-Reel?"
-    return text, [[("✅ פרסם", f"pub:{row['id']}"), ("❌ דלג", f"skip:{row['id']}")]]
+    no_noa = bool(json.loads(row.get("data") or "{}").get("no_noa"))
+    note = "\n🔇 גרסה בלי נועה (הריל נפתח בתמונת המוצר)" if no_noa else ""
+    text = f"🗳️ <b>{label}</b> · {_head(row)}{score_line(row)}{qa_text(row)}{music}{why}{note}\nלפרסם כ-Reel?"
+    buttons = [("✅ פרסם", f"pub:{row['id']}"), ("❌ דלג", f"skip:{row['id']}")]
+    if not no_noa:   # כבר בלי נועה - אין מה לרנדר שוב
+        buttons.append(("🔇 בלי נועה", f"nonoa:{row['id']}"))
+    return text, [buttons]
+
+
+def rerendering_message(row: dict):
+    return f"🔇 <b>מרנדר בלי נועה...</b> · {_head(row)}\nהריל החדש יישלח לאישור כאן.", None
+
+
+def replaced_message(row: dict):
+    return f"🔇 <b>הוחלף בגרסה בלי נועה</b> · {_head(row)} (ההודעה החדשה למטה)", None
 
 
 def queued_message(row: dict, slot: datetime, now: datetime):
@@ -222,6 +235,9 @@ class ApprovalBot:
         self.on_link: Callable[[str], None] | None = None
         # רינדור מראש: שורה בלי ריל -> שורה עם ריל, רגע לפני הפרסום. None = כבוי
         self.prepare_video: Callable[[dict], dict] | None = None
+        # "🔇 בלי נועה": שורה -> שורה עם ריל חדש בלי פתיחה של נועה (render.render_without_noa).
+        # זורק חריגה בכשל. None = הכפתור עונה "לא זמין"
+        self.rerender_without_noa: Callable[[dict], dict] | None = None
         # הרינדור רץ ב-thread נפרד, כך שהבוט ממשיך לענות (❌, /pause) בזמן הרינדור.
         # טיוטה בלי ריל: הרינדור מתחיל render_lead_minutes לפני הסלוט; לא מוכן בסלוט = סלוט הבא
         self.render_lead_minutes = RENDER_LEAD_MINUTES
@@ -320,6 +336,8 @@ class ApprovalBot:
             return "🔁 מנסים שוב רק במה שלא פורסם"
         if action == "recomment":
             return self.retry_comment(row)
+        if action == "nonoa":
+            return self.start_without_noa(row)
         if action == "undo":
             if not queue.unqueue(self.db_path, draft_id, now):
                 return f"אי אפשר לבטל ({row['status']})"
@@ -518,6 +536,52 @@ class ApprovalBot:
                 self._rendering_id = None
             raise
         return True
+
+    def start_without_noa(self, row: dict) -> str:
+        """🔇 בלי נועה: רינדור מחדש ברקע (אותה קריינות, פתיחה בתמונת המוצר), ושליחה חוזרת לאישור.
+        רק לטיוטה שממתינה; רינדור אחד בכל פעם (גם מול הרינדור לפני פרסום)."""
+        if row["status"] != "pending":
+            return f"כבר טופלה ({row['status']})"
+        if json.loads(row.get("data") or "{}").get("no_noa"):
+            return "הריל כבר בלי נועה"
+        if not self.rerender_without_noa:
+            return "רינדור מחדש לא זמין"
+        with self._render_guard:
+            if self._rendering_id is not None:
+                return "⏳ רינדור אחר רץ עכשיו - נסה שוב בעוד כמה דקות"
+            self._rendering_id = row["id"]
+        log.info("טיוטה %d (%s): רינדור מחדש בלי נועה", row["id"], row.get("product_id"))
+        self._edit(row, *rerendering_message(row))   # בלי כפתורים: לא מאשרים את הגרסה הישנה באמצע
+
+        def work() -> None:
+            try:
+                updated = self.rerender_without_noa(row)
+                self._send_for_approval(updated)
+                self._edit(row, *replaced_message(row))
+            except Exception as exc:
+                log.error("רינדור בלי נועה נכשל לטיוטה %d: %s", row["id"], str(exc)[:200])
+                self._edit(row, *pending_message(queue.get_draft(self.db_path, row["id"]) or row))
+                self._notify(f"❌ <b>הרינדור בלי נועה נכשל</b> · {_head(row)}\n"
+                             f"{html.escape(str(exc)[:300])}\nהגרסה הקודמת עדיין ממתינה לאישור.")
+            finally:
+                with self._render_guard:
+                    self._rendering_id = None
+
+        try:
+            self.start_thread(work)
+        except Exception:
+            with self._render_guard:
+                self._rendering_id = None
+            raise
+        return "🔇 מרנדר בלי נועה (בלי עלות fal) - הריל יגיע לאישור"
+
+    def _send_for_approval(self, row: dict) -> None:
+        """הריל החדש + הודעת אישור חדשה (הכפתורים עוברים אליה)."""
+        data = json.loads(row.get("data") or "{}")
+        self.sender.send_video(row["video_path"], data.get("reel_caption", ""))
+        message_id = self.sender.send_text(*pending_message(row))
+        if message_id:
+            queue.set_message_id(self.db_path, row["id"], message_id)
 
     def prepare_upcoming(self) -> bool:
         """טיוטה בתור בלי ריל שהסלוט שלה מתקרב: מתחילים לרנדר ברקע (גם בזמן השהיה)."""

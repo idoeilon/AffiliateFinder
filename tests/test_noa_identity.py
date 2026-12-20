@@ -26,6 +26,7 @@ PINNED = {
     "stability": 0.4,
     "similarity_boost": 0.8,
     "style": 0.4,
+    "pronunciation": [{"grapheme": "מקרר", "alias": "מְקָרֵר"}],   # מילון ההגייה (20.12.2026)
 }
 
 
@@ -105,6 +106,7 @@ def test_production_voice_comes_from_identity():
     voice = build_voice(config, {"elevenlabs_api_key": "k" * 12}, profile)
     assert voice.voice_id == PINNED["voice_id"] and voice.model == PINNED["model"]
     assert voice.language_code == "he"
+    assert voice.pronunciation == PINNED["pronunciation"]
     assert voice.settings == {k: PINNED[k] for k in ("speed", "stability", "similarity_boost", "style")}
 
 

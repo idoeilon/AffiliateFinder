@@ -37,10 +37,13 @@ def identity() -> dict:
 
 
 def voice_profile() -> dict:
-    """פרופיל קול בפורמט של voice.profiles: voice_id, model, language_code והגדרות הקול."""
+    """פרופיל קול בפורמט של voice.profiles: voice_id, model, language_code, הגדרות הקול
+    ו-pronunciation (כללי alias של מילון ההגייה: grapheme -> alias)."""
     v = _load()["voice"]
     profile = {"voice_id": v["voice_id"], "model": v["model"], "language_code": v["language_code"]}
     profile.update({k: v[k] for k in VOICE_SETTING_KEYS if k in v})
+    profile["pronunciation"] = [{"grapheme": str(r["grapheme"]), "alias": str(r["alias"])}
+                                for r in v.get("pronunciation") or []]
     return profile
 
 

@@ -17,6 +17,11 @@ voice:
   stability: 0.4
   similarity_boost: 0.8
   style: 0.4
+  # מילון הגייה (כללי alias כמו ב-pronunciation dictionary של ElevenLabs): המילה נשלחת לקריינות כ-alias.
+  # מוחל גם עם אותיות שימוש לפניה (במקרר, המקרר); הכתוביות נשארות בכתיב הרגיל
+  pronunciation:
+    - grapheme: מקרר
+      alias: מְקָרֵר
   # הקלטת ייחוס להשוואה עתידית (ההוק של משקל המטבח + משפט מספרים), באותן הגדרות בדיוק
   reference: assets/avatar/voice_reference.mp3
   reference_text: "העוגה שוב יצאה יבשה? יותר מעשר אלף הזמנות בחודש, ורק עשרים ותשעה שקלים."
@@ -50,4 +55,4 @@ files:
   assets/avatar/talk_library/talk_problem_1.mp4: 67a8a4117fae90da6268cc5a7845165528ccc8e2bba84a7c93f3473032a5f27a
   assets/avatar/voice_reference.mp3: a478505bb262fa7b9d614ef0ef537e438652b9e6b612ab97ec12cbb926c02a96
   assets/avatar/voice_reference.words.json: dbae07f2086a1a7b11829b223ff396d34952788e468a2bd27f5d71df5a346002
-locked_sha256: 5d47110a07ed4647943ff2e4cf36d9cfdcf26ca16ff754d611794cd17002b6b6
+locked_sha256: 315e2fafe133244d7d51bfa19c0e738542391ae287a30c4af5d9d3784040739f

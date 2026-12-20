@@ -545,7 +545,7 @@ def _image_segments(draft: Draft, scenes: list[dict], shots: list, infos: dict, 
             else:
                 layers.append({"kind": kind, "start": shot.start, "end": shot.end, "box": list(box)})
         segments.append(image_template.render_shot(
-            shot, infos[shot.image], png, folder / f"seg_shot_{n}.mp4", ffmpeg_bin, folder, preset, encode,
+            shot, infos.get(shot.image), png, folder / f"seg_shot_{n}.mp4", ffmpeg_bin, folder, preset, encode,
             text_fade=key != previous, cache=plates))
         previous = key
     return segments, layers
@@ -561,7 +561,8 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
                 video_file: Path | None = None, use_video: bool = True,
                 intro_faces: list | None = None, layout: dict | None = None,
                 manifest: dict | None = None, image_variant: str = "", ocr=None,
-                exclude_images: list[str] | None = None, image_hints: dict | None = None) -> Path:
+                exclude_images: list[str] | None = None, image_hints: dict | None = None,
+                broll: list[dict] | None = None) -> Path:
     """מרנדר את הריל של טיוטה אחת. זורק VideoError אם אין ffmpeg או שהרינדור נכשל.
 
     music = קובץ שיר לרקע (או None); music_offset = מאיזו שנייה בשיר להתחיל.
@@ -588,6 +589,7 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
     מטושטשת, קולאז'). ב-manifest: image_spans = איזו תמונה מוצגת בכל רגע.
     image_hints = מבדיקת ה-vision של תמונות המקור (reel_qa.vet_images): לוגו קטן בשוליים לחיתוך,
     scene (in_use קודם) ופרט לתקריב.
+    broll = קליפי וידאו (B-roll) אחרי הפתיחה, בתבנית התמונות: [{"file", "start", "seconds"}].
     """
     excluded = set(exclude_images or [])
     spans: list[dict] = []
@@ -669,7 +671,7 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
             hidden = (intro_seconds - crossfade) if (voice and intro and Path(intro).exists()
                                                      and intro_seconds > crossfade) else 0.0
             shots = image_template.plan_shots(image_variant, infos, float(sum(durations)), starts,
-                                              words, offset_voice, hidden)
+                                              words, offset_voice, hidden, broll=broll)
             segments, layers = _image_segments(draft, scenes, shots, by_key, font_path, folder, ffmpeg_bin,
                                                preset, encode, band, single_layer, plates)
             durations = [s.duration for s in shots]

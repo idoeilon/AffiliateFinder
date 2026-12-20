@@ -170,6 +170,15 @@ def set_video(db_path: Path, draft_id: int, video_path: str, music_track: str = 
                      (video_path, music_track, json.dumps(data, ensure_ascii=False), draft_id))
 
 
+def update_data(db_path: Path, draft_id: int, **fields) -> None:
+    """מעדכן שדות בנתוני הטיוטה (עמודת data, JSON) - למשל no_noa אחרי רינדור בלי נועה."""
+    row = get_draft(db_path, draft_id) or {}
+    data = json.loads(row.get("data") or "{}")
+    data.update(fields)
+    with _connect(db_path) as conn:
+        conn.execute("UPDATE drafts SET data = ? WHERE id = ?", (json.dumps(data, ensure_ascii=False), draft_id))
+
+
 def set_message_id(db_path: Path, draft_id: int, message_id: int) -> None:
     with _connect(db_path) as conn:
         conn.execute("UPDATE drafts SET telegram_message_id = ? WHERE id = ?", (message_id, draft_id))

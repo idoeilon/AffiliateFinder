@@ -353,10 +353,10 @@ class FakeTalk:
     def __init__(self, fail: str = ""):
         self.made, self.calls, self.fail = 0, [], fail
 
-    def estimate(self, words):
+    def estimate(self, words, voice=None, clip_name=""):
         return 0.15
 
-    def clip(self, words, voice, workdir, hook_type=""):
+    def clip(self, words, voice, workdir, hook_type="", clip_name=""):
         product = workdir.name
         self.calls.append((product, hook_type))
         if product == self.fail:
@@ -525,3 +525,22 @@ def test_tried_products_lists_products_from_earlier_runs(tmp_path):
         (tmp_path / run / pid / "draft.json").write_text("{}", encoding="utf-8")
     (tmp_path / "20261202-100000" / "empty").mkdir()            # בלי draft.json - לא נחשב
     assert runner.tried_products(tmp_path, tmp_path / "20261203-100000") == {"111", "222"}
+
+
+def test_broll_clips_prefers_approved_and_marks_preview(tmp_path):
+    import json as _json
+    folder = tmp_path / "P1"
+    folder.mkdir()
+    for name in ("b1.mp4", "b2.mp4"):
+        (folder / name).write_bytes(b"v")
+    def write(clips):
+        (folder / "broll.json").write_text(_json.dumps({"clips": clips}), encoding="utf-8")
+    write([{"file": "b1.mp4", "name": "b1", "approved": False, "problems": ["יד מעוותת"]},
+           {"file": "b2.mp4", "name": "b2", "approved": False, "preview": False}])
+    clips, note = runner.broll_clips("P1", tmp_path)
+    assert [Path(c["file"]).name for c in clips] == ["b1.mp4"] and note.startswith("❌") and "יד מעוותת" in note
+    write([{"file": "b1.mp4", "name": "b1", "approved": False}, {"file": "b2.mp4", "name": "b2", "approved": True}])
+    clips, note = runner.broll_clips("P1", tmp_path)
+    assert [Path(c["file"]).name for c in clips] == ["b2.mp4"] and note.startswith("✅")
+    assert runner.broll_clips("NOPE", tmp_path)[0] == []
+    assert runner.parse_variants("img_broll") == ["img_broll"] and "img_broll" not in runner.parse_variants("all")

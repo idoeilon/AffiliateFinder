@@ -332,9 +332,11 @@ def render_videos(drafts: list[Draft], cfg: dict, output_dir: Path, now: datetim
 
 def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=None, track=None,
                offset: float = 0.0, rcfg: dict | None = None, db_path: Path | None = None,
-               alert=None, client=None, talk=None) -> str:
+               alert=None, client=None, talk=None, noa: bool = True) -> str:
     """ריל לטיוטה אחת, עם מדידת זמנים ובדיקה ויזואלית. מחזיר את הנתיב ("" בכשל).
 
+    noa=False = בלי נועה בכלל (לא מדברת, לא קליפ התגובה, לא fal): הריל נפתח בתמונת המוצר.
+    כפתור "🔇 בלי נועה" בטלגרם - בלי עלות fal.
     offset = מאיזו שנייה בשיר (כל ריל מתחיל מנקודה אחרת בקטע של 45 שניות).
     client = לקוח Claude לבדיקת ה-vision (None = נבנה מהמפתח, אם יש)."""
     import time
@@ -352,12 +354,12 @@ def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=
         video = choose_template(draft, cfg, output_dir, db_path, alert)
         started = time.monotonic()
         # פתיחה: נועה מדברת (avatar.mode talk) -> קליפ התגובה -> talking-head של fal (אם מוגדר)
-        intro = talk_for(draft, talk, words, voice, output_dir / "content" / "avatar")
+        intro = talk_for(draft, talk, words, voice, output_dir / "content" / "avatar") if noa else {}
         if intro:
             timings["avatar"] = round(time.monotonic() - started, 1)
-        else:
+        elif noa:
             intro = opening_for(draft, cfg, words, voice, output_dir / "content" / "avatar")
-        if not intro:   # בלי קליפ התגובה: talking-head מ-fal (אם מוגדר)
+        if not intro and noa:   # בלי קליפ התגובה: talking-head מ-fal (אם מוגדר)
             intro = intro_for(draft, avatar, words, voice, output_dir / "content" / "avatar")
             if avatar and voice:
                 timings["avatar"] = round(time.monotonic() - started, 1)

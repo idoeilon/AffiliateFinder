@@ -32,13 +32,14 @@ from pathlib import Path
 from src.content.writer import HOOK_TYPES, Draft
 from src.core.models import Product
 from src.lab import report
-from src.lab.style import ALL_VARIANTS, applied, cap_opening, layout_for, load_lab
+from src.lab.style import ALL_VARIANTS, EXPERIMENT_VARIANTS, applied, cap_opening, layout_for, load_lab
 
 log = logging.getLogger(__name__)
 
 LABELS = {"video_first": "וידאו קודם", "img_parallax": "תמונות · parallax",
           "img_problem": "תמונות · בעיה ← פתרון", "img_details": "תמונות · תקריבים",
-          "talk": "נועה מדברת"}
+          "img_broll": "B-roll ← תמונות", "talk": "נועה מדברת"}
+BROLL_DIR = Path("output/lab/broll")   # <מוצר>/broll.json מ-scripts/broll_experiment.py
 VOICE_EST_PER_PRODUCT = 0.05     # ElevenLabs: כ-400 תווים (הערכה לתקרה)
 
 
@@ -89,6 +90,7 @@ class LabOptions:
     variants: list[str] | None = None
     talk: bool = True        # פתיחת "נועה מדברת" בכל סרטון (False = --no-talk, מסומן ❌)
     reuse: bool = False
+    talk_clips: dict = field(default_factory=dict)   # מוצר -> קליפ מהספרייה (--talk-clip), במקום בחירה לפי רגש
 
 
 def parse_variants(text: str | None) -> list[str] | None:
@@ -97,10 +99,24 @@ def parse_variants(text: str | None) -> list[str] | None:
     if text.strip() == "all":
         return list(ALL_VARIANTS)
     names = [v.strip() for v in text.split(",") if v.strip()]
-    unknown = [v for v in names if v not in ALL_VARIANTS]
+    unknown = [v for v in names if v not in ALL_VARIANTS + EXPERIMENT_VARIANTS]
     if unknown:
-        raise LabError(f"וריאנט לא מוכר: {', '.join(unknown)} (קיימים: all, {', '.join(ALL_VARIANTS)})")
+        raise LabError(f"וריאנט לא מוכר: {', '.join(unknown)} "
+                       f"(קיימים: all, {', '.join(ALL_VARIANTS + EXPERIMENT_VARIANTS)})")
     return names
+
+
+def parse_talk_clips(text: str | None) -> dict:
+    """--talk-clip: מוצר=קליפ מופרדים בפסיק (למשל 1005008248056658=problem_1). אין ברירת מחדל: בלי הדגל - בחירה לפי רגש."""
+    clips = {}
+    for part in (text or "").split(","):
+        if not part.strip():
+            continue
+        product, sep, clip = part.partition("=")
+        if not sep or not product.strip() or not clip.strip():
+            raise LabError(f"--talk-clip: צריך מוצר=קליפ, התקבל '{part.strip()}'")
+        clips[product.strip()] = clip.strip()
+    return clips
 
 
 def parse_products(text: str | None) -> list[str]:
@@ -247,6 +263,7 @@ class Context:
     excluded: dict = field(default_factory=dict)   # מוצר -> {image_N: סיבה}: לא נכנסות לאף וריאנט
     hints: dict = field(default_factory=dict)      # מוצר -> {image_N: לוגו לחיתוך / scene / פרט}
     talk_lines: list = field(default_factory=list)
+    talk_clips: dict = field(default_factory=dict)  # מוצר -> קליפ מהספרייה (LabOptions.talk_clips)
 
 
 def run_lab(opts: LabOptions, config: dict, prod_db: Path, output_dir: Path, credentials: dict,
@@ -275,7 +292,8 @@ def run_lab(opts: LabOptions, config: dict, prod_db: Path, output_dir: Path, cre
     previous = get_ledger()
     set_ledger(ledger)
     ctx = Context(config, cfg, lab, run_dir, root / "work", lab_db, Budget(lab["cost_cap_usd"], ledger, ask),
-                  client, vision=not opts.reuse or bool(lab["reuse_vision"]), talk_on=bool(opts.talk))
+                  client, vision=not opts.reuse or bool(lab["reuse_vision"]), talk_on=bool(opts.talk),
+                  talk_clips=dict(opts.talk_clips))
     rate, _ = get_usd_to_ils(float(cfg["usd_to_ils"]))
     items: list[dict] = []
     stopped = ""
@@ -495,6 +513,12 @@ def render_variant(draft: Draft, variant: str, pdir: Path, ctx: Context, track=N
         vcfg = {**video_check.CHECK_DEFAULTS, **(cfg.get("video_check") or {})}
         d.template, d.template_variant = "images", variant
         video = {"use_video": False}
+        if variant == "img_broll":
+            clips, note = broll_clips(d.product.id)
+            if not clips:
+                return {**result, "error": f"דולג - {note}"}
+            video["broll"] = clips
+            result["broll"] = note
     video.update(image_params(d, cfg, ctx.db, vcfg))
     voice = Path(d.voice_path) if d.voice_path and Path(d.voice_path).exists() else None
     words = load_words(voice) if voice else []
@@ -549,6 +573,28 @@ def render_variant(draft: Draft, variant: str, pdir: Path, ctx: Context, track=N
             "render_seconds": timings.get("total", 0), "rules": rules}
 
 
+def broll_clips(product_id: str, root: Path | None = None) -> tuple[list[dict], str]:
+    """קליפי ה-B-roll של המוצר (broll.json). קודם מה שעבר את בדיקת ה-vision; אין כאלה = הקליפים שנכשלו,
+    עם הערה מפורשת ("לא עבר vision") - לתצוגה בלבד. ([], סיבה) = אין קליפים."""
+    folder = (root or BROLL_DIR) / product_id
+    try:
+        data = json.loads((folder / "broll.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], "אין B-roll למוצר (scripts/broll_experiment.py)"
+    rows = [c for c in data.get("clips") or [] if (folder / c["file"]).exists()]
+    approved = [c for c in rows if c.get("approved")]
+    use = approved or [c for c in rows if c.get("preview", True)]   # preview: false = לא מוצג גם כתצוגה
+    clips = [{"file": str(folder / c["file"]), "start": float(c.get("start", 0.0)),
+              "seconds": float(c.get("seconds", 2.0))} for c in use]
+    if not clips:
+        return [], "אין קליפי B-roll"
+    names = ", ".join(c["name"] for c in use)
+    if approved:
+        return clips, f"✅ B-roll: {names} (עבר vision מול תמונת המקור)"
+    problems = "; ".join(p for c in use for p in (c.get("problems") or [])[:1])
+    return clips, f"❌ B-roll לא עבר vision - לתצוגה בלבד: {names}" + (f" ({problems})" if problems else "")
+
+
 def product_talk(d: Draft, ctx: Context) -> dict:
     """קליפ "נועה מדברת" אחד למוצר (משותף לכל הווריאנטים, אותו hook = מה-cache).
     {"ok", "intro", "line", "error", "text", "emotion", "info"}. נכשל = ok False והסיבה - בלי fallback."""
@@ -563,14 +609,18 @@ def product_talk(d: Draft, ctx: Context) -> dict:
     words = load_words(voice) if voice else []
     if not voice or not words:
         return {**fail, "error": "אין קריינות עם תזמון", "line": "❌ נועה מדברת: אין קריינות עם תזמון"}
-    estimate = talk.estimate(words)
+    clip_name = ctx.talk_clips.get(d.product.id, "")
+    try:
+        estimate = talk.estimate(words, voice, clip_name)
+    except TalkError as exc:
+        return {**fail, "error": str(exc)[:200], "line": f"❌ נועה מדברת: {str(exc)[:200]}"}
     if estimate and talk.made >= int(ctx.lab["talk"]["max_clips"]) and not ctx.budget.ask(
             f"כבר נוצרו {talk.made} קליפים של נועה מדברת בריצה (max_clips). ליצור עוד אחד (~${estimate:.2f})?"):
         return {**fail, "error": "מעבר ל-max_clips בלי אישור", "line": "❌ נועה מדברת: מעבר ל-max_clips"}
     if estimate:
         ctx.budget.need(estimate, f"קליפ נועה מדברת ל-{d.product.id}")
     try:
-        clip = talk.clip(words, voice, ctx.work / "talk" / d.product.id, d.hook_type)
+        clip = talk.clip(words, voice, ctx.work / "talk" / d.product.id, d.hook_type, clip_name)
     except TalkError as exc:
         log.warning("נועה מדברת נכשלה ל-%s: %s", d.product.id, exc)
         return {**fail, "error": f"הקליפ המדבר נכשל: {str(exc)[:200]}",

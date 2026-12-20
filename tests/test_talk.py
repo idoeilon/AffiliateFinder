@@ -259,3 +259,34 @@ def test_good_or_unmeasured_sync_needs_one_lipsync(maker, tmp_path, score):
     m = maker(sync=lambda video, audio: score)
     intro = m.opening(WORDS, tmp_path / "voice.mp3", tmp_path / "work")
     assert len(m.fal.runs) == 1 and intro["talk"]["sync"] == score
+
+
+def test_new_voiceover_for_same_hook_is_not_served_from_cache(maker, tmp_path):
+    # אותו טקסט בקריינות חדשה (הגייה אחרת): הפה מסונכרן לאודיו הישן - lip-sync חדש
+    m = maker()
+    voice = tmp_path / "voice.mp3"
+    voice.write_bytes(b"old voice")
+    first = m.opening(WORDS, voice, tmp_path / "work")
+    assert m.cached(first["talk"]["text"], voice) is not None
+    voice.write_bytes(b"new voice, alias rules")
+    assert m.cached(first["talk"]["text"], voice) is None
+    m.opening(WORDS, voice, tmp_path / "work")
+    assert len(m.fal.runs) == 2
+
+
+def test_chosen_clip_is_used_and_the_hook_fits_it(maker, tmp_path):
+    m = maker()
+    clip2 = next(c for c in m.clips if c.name == "problem_2")
+    clip2.seconds = 2.0                                 # המשפט מותאם לאורך הקליפ שנבחר, גם בלי הרגש שלו
+    intro = m.opening(WORDS, tmp_path / "voice.mp3", tmp_path / "work", "fact", clip_name="problem_2")
+    assert intro["talk"]["clip"] == "problem_2" and intro["talk"]["text"] == "ארון שכולו בלגן?"
+    with pytest.raises(talk.TalkError):
+        m.opening(WORDS, tmp_path / "voice.mp3", tmp_path / "work", clip_name="problem_9")
+
+
+def test_parse_talk_clips():
+    from src.lab.runner import LabError, parse_talk_clips
+    assert parse_talk_clips("1005=problem_2, 1006=fact_1") == {"1005": "problem_2", "1006": "fact_1"}
+    assert parse_talk_clips(None) == {}
+    with pytest.raises(LabError):
+        parse_talk_clips("1005")

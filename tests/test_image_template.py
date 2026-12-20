@@ -110,6 +110,19 @@ def test_hidden_intro_is_one_cheap_shot():
     assert shots[1].enter == ""     # המעבר מהפתיחה הוא ה-crossfade של נועה
 
 
+def test_broll_comes_right_after_the_opening_then_photos():
+    clips = [{"file": "b1.mp4", "start": 1.0, "seconds": 2.0}, {"file": "b2.mp4", "start": 0.5, "seconds": 1.5}]
+    shots = it.plan_shots("img_broll", [info()], 15.0, [0.0, 5.0], speech(14.3), hidden=2.0, broll=clips)
+    assert [s.kind for s in shots[:3]] == ["hidden", "broll", "broll"]
+    assert (shots[1].start, shots[1].duration, shots[1].video, shots[1].video_start) == (2.0, 2.0, "b1.mp4", 1.0)
+    assert shots[2].start == 4.0 and shots[2].duration == 1.5
+    assert shots[1].enter == "" and shots[2].enter == "" and shots[3].enter == "punch"   # חיתוך נקי לווידאו
+    assert shots[3].kind not in ("broll", "card") and shots[-1].kind == "card"
+    assert all(s.image == "" for s in shots if s.kind == "broll")       # לא נספר כתמונה (image_spans)
+    assert it.describe(shots)[1]["video"] == "b1.mp4"
+    assert "img_broll" not in it.VARIANTS                                # לא בסבב של הייצור
+
+
 def test_next_variant_rotates_and_persists(tmp_path):
     db = tmp_path / "a.db"
     seen = [it.next_variant(db) for _ in range(4)]

@@ -135,6 +135,13 @@ def _digest(*parts) -> str:
     return h.hexdigest()[:16]
 
 
+def _file_hash(path: Path | None) -> str:
+    """sha256 קצר של קובץ ("" = אין קובץ)."""
+    if not path or not Path(path).exists():
+        return ""
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:16]
+
+
 def _clip_seconds(path: Path, ffmpeg: str = "ffmpeg") -> float:
     """אורך הקליפ אחרי lip-sync (ffprobe). 0 = לא ידוע."""
     import shutil
@@ -186,14 +193,16 @@ class TalkOpening:
 
     # ----- cache ו"לא פעמיים ברצף" -----
 
-    def _hook_key(self, text: str) -> str:
-        return _digest(" ".join(text.split()), self.cfg["lipsync_model"], self.cfg["sync_mode"])
+    def _hook_key(self, text: str, voice: Path | None = None) -> str:
+        """המפתח של ה-cache: הטקסט, מודל ה-lip-sync, ו-sha256 של הקריינות. אותו טקסט בקריינות חדשה
+        (קול / הגייה אחרים) = lip-sync חדש - הפה מסונכרן לאודיו, לא לטקסט."""
+        return _digest(" ".join(text.split()), self.cfg["lipsync_model"], self.cfg["sync_mode"], _file_hash(voice))
 
-    def cached(self, text: str) -> tuple[Path, LibraryClip] | None:
-        """קליפ שכבר נוצר לאותו hook (מכל קליפ בספרייה).
+    def cached(self, text: str, voice: Path | None = None, clip_name: str = "") -> tuple[Path, LibraryClip] | None:
+        """קליפ שכבר נוצר לאותו hook ולאותה קריינות (מכל קליפ בספרייה, או רק clip_name).
         רק אם הוא חדש מקליפ הספרייה: קליפ שהוחלף באותו שם (למשל problem_1 מהספרייה הקודמת) לא יחזור מה-cache."""
-        by_name = {c.name: c for c in self.clips}
-        for path in sorted(self.cache_dir.glob(f"talk_{self._hook_key(text)}_*.mp4")):
+        by_name = {c.name: c for c in self.clips if not clip_name or c.name == clip_name}
+        for path in sorted(self.cache_dir.glob(f"talk_{self._hook_key(text, voice)}_*.mp4")):
             name = path.stem.split("_", 2)[-1]
             clip = by_name.get(name)
             if clip and path.stat().st_size > 0 and path.stat().st_mtime >= clip.path.stat().st_mtime:
@@ -242,14 +251,29 @@ class TalkOpening:
 
     # ----- הפקה -----
 
-    def opening(self, words: list, voice: Path, workdir: Path, hook_type: str = "") -> dict:
+    def candidates(self, clip_name: str = "") -> list[LibraryClip]:
+        """הקליפים לבחירה: כולם, או רק clip_name (בחירה ידנית). שם שלא בספרייה = TalkError."""
+        if not clip_name:
+            return self.clips
+        chosen = [c for c in self.clips if c.name == clip_name]
+        if not chosen:
+            raise TalkError(f"אין קליפ {clip_name} בספרייה (קיימים: {', '.join(c.name for c in self.clips)})")
+        return chosen
+
+    def hook(self, words: list, clip_name: str = "") -> tuple[str, float]:
+        """משפט הפתיחה: הכי ארוך שנכנס בקליפ הכי ארוך מבין המועמדים (פחות מרווח קטן)."""
+        longest = max(c.seconds or 4.0 for c in self.candidates(clip_name))
+        return opening_line(words, longest - 0.2)
+
+    def opening(self, words: list, voice: Path, workdir: Path, hook_type: str = "", clip_name: str = "") -> dict:
         """פרמטרי הפתיחה ל-render_reel. {} = אין משפט פתיחה. TalkError = נכשל (fallback לתגובה).
-        hook_type = סוג ה-hook של הטיוטה: קובע את הרגש של הקליפ."""
-        longest = max(c.seconds or 4.0 for c in self.clips)
-        text, seconds = opening_line(words, longest - 0.2)
+        hook_type = סוג ה-hook של הטיוטה: קובע את הרגש של הקליפ. clip_name = קליפ מסוים מהספרייה
+        (במקום בחירה לפי רגש); משפט הפתיחה מותאם לאורך שלו."""
+        clips = self.candidates(clip_name)
+        text, seconds = self.hook(words, clip_name)
         if not text or seconds < 0.8:
             return {}
-        found = self.cached(text)
+        found = self.cached(text, voice, clip_name)
         cost = 0.0
         identity_text = ""
         tries: list = []
@@ -261,8 +285,8 @@ class TalkOpening:
             except (AvatarError, OSError):
                 score = None
         else:
-            fitting = [c for c in self.clips if (c.seconds or 4.0) - 0.2 >= seconds] or self.clips
-            clip = pick(fitting, self.last(), self.rng, emotion_for(hook_type))
+            fitting = [c for c in clips if (c.seconds or 4.0) - 0.2 >= seconds] or clips
+            clip = fitting[0] if clip_name else pick(fitting, self.last(), self.rng, emotion_for(hook_type))
             out, cost, identity_text, score, tries = self._make(clip, text, seconds, voice, workdir)
         self._remember(clip)
         clip_seconds = _clip_seconds(out, self.ffmpeg)
@@ -286,7 +310,7 @@ class TalkOpening:
         gate = {**TALK_DEFAULTS["sync_gate"], **(c.get("sync_gate") or {})}
         workdir.mkdir(parents=True, exist_ok=True)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        out = self.cache_dir / f"talk_{self._hook_key(text)}_{clip.name}.mp4"
+        out = self.cache_dir / f"talk_{self._hook_key(text, voice)}_{clip.name}.mp4"
         try:
             audio = cut_audio(voice, seconds, workdir / "talk_hook.mp3", self.ffmpeg)
             # sync-lipsync מקבל רק כתובות https ציבוריות: שני הקבצים מועלים לאחסון של fal

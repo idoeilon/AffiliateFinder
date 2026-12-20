@@ -298,3 +298,31 @@ def test_orders_period_by_source():
     from src.content.text import orders_period, orders_text
     assert orders_period("aliexpress") == "month" and orders_period("iherb") == "total"
     assert orders_text(15448) == "15,000+ הזמנות בחודש" and orders_text(15448, "total") == "15,000+ הזמנות"
+
+
+# ---------- language_code ומילון ההגייה ----------
+
+def test_language_code_is_always_sent(tmp_path):
+    session = FakeSession(ok())
+    ElevenLabsVoice(KEY, "VOICE1", "eleven_v4_turbo", "", session=session,
+                    sleep=lambda s: None).synthesize("שלום לכם", tmp_path / "v.mp3")
+    assert session.calls[0]["json"]["language_code"] == "he"
+
+
+def test_alias_rules_apply_with_prefixes_only_to_whole_words():
+    from src.voice.elevenlabs import apply_aliases
+    rules = [{"grapheme": "מקרר", "alias": "מְקָרֵר"}]
+    assert apply_aliases("מקרר, במקרר והמקרר.", rules) == "מְקָרֵר, במְקָרֵר והמְקָרֵר."
+    assert apply_aliases("מקררים ומקררון", rules) == "מקררים ומקררון"     # מילה אחרת - לא נוגעים
+    assert apply_aliases("שלום", None) == "שלום"
+
+
+def test_alias_is_sent_and_words_keep_the_plain_spelling(tmp_path):
+    spoken = "ביצים במְקָרֵר"
+    session = FakeSession(FakeResponse(200, {"audio_base64": base64.b64encode(b"ID3fake").decode(),
+                                             "alignment": alignment(spoken)}))
+    v = ElevenLabsVoice(KEY, "VOICE1", "eleven_v4_turbo", "he", session=session, sleep=lambda s: None,
+                        pronunciation=[{"grapheme": "מקרר", "alias": "מְקָרֵר"}])
+    result = v.synthesize("ביצים במקרר", tmp_path / "v.mp3")
+    assert session.calls[0]["json"]["text"] == spoken
+    assert [w.text for w in result.words] == ["ביצים", "במקרר"]

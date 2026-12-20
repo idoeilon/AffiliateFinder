@@ -58,7 +58,11 @@ def library_info(key: str) -> dict:
 def profile() -> dict:
     import yaml
     cfg = yaml.safe_load((ROOT / "settings.yaml").read_text(encoding="utf-8"))
-    return cfg["voice"]["profiles"]["noa_he"]
+    prof = cfg["voice"]["profiles"]["noa_he"]
+    if prof.get("identity"):          # הקול של נועה נעול ב-noa_identity.yaml
+        from src.core import noa_identity
+        prof = noa_identity.voice_profile()
+    return prof
 
 
 def pace(words) -> dict:
@@ -124,7 +128,8 @@ def run_tts() -> int:
                "clones": v.get("cloned_by_count") or 0}
         out = OUT / f"{name}.mp3"
         try:
-            voice = ElevenLabsVoice(key, voice_id, prof["model"], prof.get("language_code", ""), prof)
+            voice = ElevenLabsVoice(key, voice_id, prof["model"], prof.get("language_code") or "he", prof,
+                                    pronunciation=prof.get("pronunciation"))
             result = voice.synthesize(text, out)
             result.save_words()
             chars += result.characters

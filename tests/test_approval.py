@@ -191,7 +191,7 @@ def test_bot_undo_returns_to_pending_buttons(tmp_path):
     make_bot(db, session, at(12, 9)).poll_once()
     last = session.of("editMessageText")[-1]
     buttons = json.loads(last["reply_markup"])["inline_keyboard"][0]
-    assert [b["callback_data"] for b in buttons] == [f"pub:{draft_id}", f"skip:{draft_id}"]
+    assert [b["callback_data"] for b in buttons] == [f"pub:{draft_id}", f"skip:{draft_id}", f"nonoa:{draft_id}"]
     assert queue.get_draft(db, draft_id)["status"] == "pending"
 
 
@@ -242,7 +242,7 @@ def test_run_content_registers_drafts_and_sends_buttons(tmp_path):
     assert len(approvals) == 3
     assert "טיוטה 1/3" in approvals[0]["text"]
     first = json.loads(approvals[0]["reply_markup"])["inline_keyboard"][0]
-    assert [b["text"] for b in first] == ["✅ פרסם", "❌ דלג"]
+    assert [b["text"] for b in first] == ["✅ פרסם", "❌ דלג", "🔇 בלי נועה"]
     row = queue.get_draft(tmp_path / "db.sqlite", 1)
     assert row["status"] == "pending" and row["telegram_message_id"]
     assert row["created_at"].endswith("+02:00")

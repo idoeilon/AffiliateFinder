@@ -93,6 +93,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="עם --lab: (ברירת המחדל) פתיחת 'נועה מדברת' בכל סרטון - נשאר לתאימות")
     parser.add_argument("--no-talk", action="store_true",
                         help="עם --lab: בלי 'נועה מדברת' (הסרטונים יסומנו ❌ בחוק הפתיחה)")
+    parser.add_argument("--talk-clip",
+                        help="עם --lab: קליפ מסוים מהספרייה לפתיחה, מוצר=קליפ מופרדים בפסיק (למשל ID=problem_2)")
     parser.add_argument("--reuse", action="store_true",
                         help="עם --lab: התסריט והקריינות מהריצה הקודמת, רינדור בלבד")
     parser.add_argument("-v", "--verbose", action="store_true")
@@ -358,6 +360,19 @@ def configure_render(bot, config: dict, db_path: Path) -> None:
         return [line for line in lines if line]
 
     bot.status_lines = status_lines
+
+    def render_quiet(draft) -> str:
+        """"🔇 בלי נועה": אותה קריינות ואותו שיר, בלי פתיחה של נועה - בלי fal (avatar / talk = None)."""
+        from src.content.video import pick_music
+        cfg = {**CONTENT_DEFAULTS, **(config.get("content") or {})}
+        now = bot.now_fn()
+        music_dir = Path(cfg["music_dir"]) if cfg.get("music_dir") else None
+        same = music_dir / draft.music_track if music_dir and draft.music_track else None
+        track = same if same and same.exists() else (pick_music(music_dir, 1, now) or [None])[0]
+        return render_one(draft, cfg, db_path.parent, now, None, track, float((now.toordinal() * 7) % 20),
+                          rcfg, db_path, bot._notify, talk=None, noa=False)
+
+    bot.rerender_without_noa = lambda row: render_mod.render_without_noa(row, render_quiet, db_path)
     if not rcfg["prerender"]:
         bot.prepare_video = None
         return
@@ -925,11 +940,11 @@ def run_content_safely(products: list[Product], config: dict, db_path: Path,
 
 def lab_command(args, config: dict, db_path: Path, output_dir: Path) -> int:
     """--lab: מעבדת התוכן (src/lab/runner.py). שום דבר לא נשלח ולא נכתב ל-DB של הייצור."""
-    from src.lab.runner import LabError, LabOptions, parse_products, parse_variants, run_lab
+    from src.lab.runner import LabError, LabOptions, parse_products, parse_talk_clips, parse_variants, run_lab
     try:
         opts = LabOptions(products=parse_products(args.products), count=args.count,
                           variants=parse_variants(args.variants), talk=not args.no_talk,
-                          reuse=args.reuse)
+                          reuse=args.reuse, talk_clips=parse_talk_clips(args.talk_clip))
         index = run_lab(opts, config, db_path, output_dir, get_content_credentials())
     except (LabError, ValueError) as exc:
         log.error("מעבדה: %s", exc)

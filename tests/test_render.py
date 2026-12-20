@@ -297,3 +297,118 @@ def test_features_shows_prerender_only_in_auto(monkeypatch):
         monkeypatch.setattr("src.core.settings.load_ha_options",
                             lambda: {"prerender_enabled": True, "publish_mode": mode})
         assert main.feature_states({})["prerender"][0] is expected
+
+
+
+# ---------- 🔇 בלי נועה ----------
+
+def quiet_bot(db, tmp_path, fail=False, voice=True):
+    """בוט עם רינדור מדומה (render_without_noa אמיתי, render מדומה): בלי ffmpeg ובלי fal."""
+    from src.publish import queue as q
+    draft = a_draft()
+    if voice:
+        (tmp_path / "voice.mp3").write_bytes(b"ID3")
+        draft.voice_path = str(tmp_path / "voice.mp3")
+    draft.video_path = str(tmp_path / "with_noa.mp4")
+    draft_id = q.add_draft(db, draft, at(12, 9))
+    q.set_message_id(db, draft_id, 55)
+    session = FakeBotSession()
+    bot = ApprovalBot(TelegramSender("T", "123", session=session), db, SETTINGS, now_fn=lambda: at(12, 10))
+    calls = []
+
+    def fake_render(d):          # מה ש-main מעביר: render_one(..., talk=None, noa=False)
+        calls.append({"id": d.product.id, "voice": d.voice_path, "voiceover": d.voiceover})
+        if fail:
+            return ""
+        reel = tmp_path / "no_noa.mp4"
+        reel.write_bytes(b"x")
+        return str(reel)
+
+    bot.rerender_without_noa = lambda row: render.render_without_noa(row, fake_render, db)
+    bot.start_thread = ManualThreads()
+    return bot, session, draft_id, calls
+
+
+def press(bot, session, draft_id, update_id=1):
+    from tests.test_approval import callback
+    session.updates = [callback(draft_id, "nonoa", update_id=update_id)]
+    bot.poll_once()
+
+
+def test_without_noa_rerenders_same_voice_and_resends_for_approval(tmp_path):
+    db = tmp_path / "db.sqlite"
+    bot, session, draft_id, calls = quiet_bot(db, tmp_path)
+    press(bot, session, draft_id)
+    # מיד: הכפתורים יורדים מההודעה הישנה, והבוט עונה (הרינדור ברקע)
+    edit = session.of("editMessageText")[-1]
+    assert "מרנדר בלי נועה" in edit["text"] and json.loads(edit["reply_markup"])["inline_keyboard"] == []
+    assert "בלי עלות fal" in session.of("answerCallbackQuery")[-1]["text"] and calls == []
+    bot.start_thread.finish()
+    assert calls == [{"id": "1", "voice": str(tmp_path / "voice.mp3"), "voiceover": calls[0]["voiceover"]}]
+    row = queue.get_draft(db, draft_id)
+    assert row["status"] == "pending" and row["video_path"] == str(tmp_path / "no_noa.mp4")
+    assert json.loads(row["data"])["no_noa"] is True
+    # הריל החדש + הודעת אישור חדשה, בלי כפתור 🔇 שוב
+    assert len(session.of("sendVideo")) == 1
+    approval = session.of("sendMessage")[-1]
+    assert "בלי נועה" in approval["text"]
+    buttons = [b["callback_data"] for b in json.loads(approval["reply_markup"])["inline_keyboard"][0]]
+    assert buttons == [f"pub:{draft_id}", f"skip:{draft_id}"]
+    assert row["telegram_message_id"] != 55
+    assert "הוחלף" in session.of("editMessageText")[-1]["text"]      # ההודעה הישנה
+    assert bot.rendering() is None
+
+
+def test_without_noa_failure_keeps_old_version_pending(tmp_path):
+    db = tmp_path / "db.sqlite"
+    bot, session, draft_id, calls = quiet_bot(db, tmp_path, fail=True)
+    press(bot, session, draft_id)
+    bot.start_thread.finish()
+    row = queue.get_draft(db, draft_id)
+    assert row["status"] == "pending" and row["video_path"] == str(tmp_path / "with_noa.mp4")
+    assert "no_noa" not in json.loads(row["data"])
+    assert not session.of("sendVideo")
+    restored = session.of("editMessageText")[-1]
+    assert "nonoa" in restored["reply_markup"]                    # הכפתורים חזרו להודעה המקורית
+    assert any("נכשל" in m["text"] for m in session.of("sendMessage"))
+
+
+def test_without_noa_needs_the_saved_voiceover(tmp_path):
+    db = tmp_path / "db.sqlite"
+    bot, session, draft_id, calls = quiet_bot(db, tmp_path, voice=False)
+    press(bot, session, draft_id)
+    bot.start_thread.finish()
+    assert calls == []                                            # לא מרנדרים בלי אותה קריינות
+    assert any("הקריינות" in m["text"] for m in session.of("sendMessage"))
+
+
+def test_without_noa_only_for_pending_and_once_at_a_time(tmp_path):
+    db = tmp_path / "db.sqlite"
+    bot, session, draft_id, calls = quiet_bot(db, tmp_path)
+    press(bot, session, draft_id)
+    press(bot, session, draft_id, update_id=2)                    # לחיצה כפולה בזמן הרינדור
+    assert "רינדור אחר" in session.of("answerCallbackQuery")[-1]["text"]
+    bot.start_thread.finish()
+    assert len(calls) == 1
+    queue.skip(db, draft_id, at(12, 11))
+    press(bot, session, draft_id, update_id=3)
+    assert "כבר טופלה" in session.of("answerCallbackQuery")[-1]["text"]
+
+
+def test_render_one_without_noa_skips_every_noa_opening(tmp_path, monkeypatch):
+    from src.content import runner
+    seen = {}
+    for name in ("talk_for", "opening_for", "intro_for"):
+        monkeypatch.setattr(runner, name, lambda *a, _n=name, **k: seen.setdefault(_n, True) and {})
+    monkeypatch.setattr(runner, "choose_template", lambda *a, **k: {})
+    monkeypatch.setattr(runner, "vet_product_images", lambda *a, **k: {})
+    monkeypatch.setattr(runner, "visual_qa", lambda *a, **k: None)
+    captured = {}
+
+    def fake_reel(draft, out, *a, **kw):
+        captured.update(kw)
+        return out
+    monkeypatch.setattr("src.content.video.render_reel", fake_reel)
+    path = runner.render_one(a_draft(), {**runner.CONTENT_DEFAULTS, "font_file": "f.ttf"}, tmp_path,
+                             at(12, 10), avatar=object(), talk=object(), noa=False)
+    assert path and seen == {} and "intro" not in captured

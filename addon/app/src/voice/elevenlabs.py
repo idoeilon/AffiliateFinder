@@ -2,6 +2,11 @@
 
 - המפתח נשלח רק ב-header (xi-api-key), אף פעם לא ב-URL, ולא נכתב ללוג או להודעות שגיאה.
 - ניסיונות חוזרים על ניתוק, עומס (429) ושגיאות שרת; שגיאה אחרת (מפתח, מנוי, קול) - מיד.
+- language_code נשלח בכל קריאה (ברירת המחדל "he": eleven_v4_turbo תומך בעברית, ו"he" מחייב אותו
+  לקרוא עברית - בלי ניחוש שפה לפי הטקסט).
+- מילון הגייה (alias rules כמו ב-pronunciation dictionary של ElevenLabs: grapheme -> alias) מוחל כאן,
+  לפני השליחה: למפתח אין הרשאת pronunciation_dictionaries, והתוצאה זהה - המודל מקבל את ה-alias.
+  בתזמון המילים (לכתוביות) ה-alias מוחזר למילה המקורית.
 - קול שלא נמצא / בלי גישה, או מודל שלא קיים / הוצא משימוש = VoiceUnavailable: התוכן נעצר,
   בלי מעבר לקול אחר ובלי שדרוג מודל אוטומטי. check_voice בודק את זה מראש (/check, לפני תוכן).
 """
@@ -10,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
 import time
 from pathlib import Path
 
@@ -82,18 +88,49 @@ def check_voice(api_key: str, voice_id: str, model: str, session=None) -> str:
     return f"{name} · {model}"
 
 
+# אותיות שימוש שנצמדות לתחילת מילה בעברית (ו, ה, ב, ל, מ, ש, כ): "במקרר" = ב + מקרר
+HE_PREFIXES = "והבלמשכ"
+
+
+def _rule_pattern(grapheme: str) -> re.Pattern:
+    """המילה כמילה שלמה, גם עם אותיות שימוש לפניה (לא בתוך מילה אחרת)."""
+    return re.compile(rf"(?<!\w)([{HE_PREFIXES}]{{0,3}}){re.escape(grapheme)}(?!\w)")
+
+
+def apply_aliases(text: str, rules: list[dict] | None) -> str:
+    """מחליף כל grapheme ב-alias שלו (כללי alias של מילון הגייה). אותיות שימוש לפני המילה נשמרות."""
+    for rule in rules or []:
+        grapheme, alias = str(rule.get("grapheme") or ""), str(rule.get("alias") or "")
+        if grapheme and alias:
+            text = _rule_pattern(grapheme).sub(lambda m: m.group(1) + alias, text)
+    return text
+
+
+def restore_words(words: list, rules: list[dict] | None) -> list:
+    """בתזמון המילים: ה-alias חוזר למילה המקורית (הכתוביות מציגות את הכתיב הרגיל)."""
+    for w in words:
+        for rule in rules or []:
+            grapheme, alias = str(rule.get("grapheme") or ""), str(rule.get("alias") or "")
+            if grapheme and alias and alias in w.text:
+                w.text = w.text.replace(alias, grapheme)
+    return words
+
+
 class ElevenLabsVoice:
     name = "elevenlabs"
 
-    def __init__(self, api_key: str, voice_id: str, model: str, language_code: str = "",
+    def __init__(self, api_key: str, voice_id: str, model: str, language_code: str = "he",
                  settings: dict | None = None, session=None, sleep=time.sleep,
-                 retry_delays=RETRY_DELAYS, output_format: str = "mp3_44100_128"):
+                 retry_delays=RETRY_DELAYS, output_format: str = "mp3_44100_128",
+                 pronunciation: list[dict] | None = None):
         if not api_key:
             raise VoiceError("חסר מפתח ל-ElevenLabs (ELEVENLABS_API_KEY / elevenlabs_api_key)")
         if not voice_id or not model:
             raise VoiceError("חסרים voice_id או model בפרופיל הקול")
         self._key = api_key
-        self.voice_id, self.model, self.language_code = voice_id, model, language_code
+        self.voice_id, self.model = voice_id, model
+        self.language_code = language_code or "he"     # תמיד נשלח: ריק = עברית (נועה)
+        self.pronunciation = list(pronunciation or [])
         self.settings = {k: v for k, v in (settings or {}).items() if k in VOICE_SETTING_KEYS}
         self.session = session or requests.Session()
         self.sleep, self.retry_delays, self.output_format = sleep, tuple(retry_delays), output_format
@@ -132,11 +169,10 @@ class ElevenLabsVoice:
         text = " ".join(text.split())
         if not text:
             raise VoiceError("אין טקסט לקריינות")
-        body = {"text": text, "model_id": self.model}
+        spoken = apply_aliases(text, self.pronunciation)
+        body = {"text": spoken, "model_id": self.model, "language_code": self.language_code}
         if self.settings:
             body["voice_settings"] = self.settings
-        if self.language_code:
-            body["language_code"] = self.language_code
         started = time.monotonic()
         data = self._post(body)
         audio = data.get("audio_base64")
@@ -149,7 +185,8 @@ class ElevenLabsVoice:
         words = words_from_characters(align.get("characters") or [],
                                       align.get("character_start_times_seconds") or [],
                                       align.get("character_end_times_seconds") or [])
-        result = VoiceResult(out_path, words, characters=len(text))
+        restore_words(words, self.pronunciation)
+        result = VoiceResult(out_path, words, characters=len(spoken))
         log.info("קריינות %s (%s): %d תווים, %.1f שניות דיבור, %.1f שניות יצירה",
                  out_path.name, self.model, len(text), result.duration, time.monotonic() - started)
         return result

@@ -133,7 +133,7 @@ class TalkMaker:
         path = self.cache_dir / f"talk_{self.clip_key(text)}.mp4" if text else None
         return path if path and path.exists() and path.stat().st_size > 0 else None
 
-    def estimate(self, words: list) -> float:
+    def estimate(self, words: list, voice: Path | None = None, clip_name: str = "") -> float:
         """כמה יעלה קליפ חדש למוצר (0 אם ה-hook כבר ב-cache)."""
         text, seconds = self.hook(words)
         if not text or self.cached(words):
@@ -202,7 +202,7 @@ class TalkMaker:
         meta.write_text(json.dumps({"url": url, "model": c["veo_model"]}), encoding="utf-8")
         return out, url, cost
 
-    def clip(self, words: list, voice: Path, workdir: Path, hook_type: str = "") -> TalkClip | None:
+    def clip(self, words: list, voice: Path, workdir: Path, hook_type: str = "", clip_name: str = "") -> TalkClip | None:
         """קליפ "נועה מדברת" למוצר (Veo לכל ריצה; hook_type לא משנה כאן). None = אין משפט פתיחה."""
         c = self.cfg
         text, seconds = self.hook(words)
@@ -277,21 +277,21 @@ class LibraryTalk:
             opening = prod.TalkOpening(fal, settings, clips, image, Path(cache_dir), ffmpeg)
         self.opening = opening
 
-    def _hook(self, words: list) -> tuple[str, float]:
-        longest = max(c.seconds or 4.0 for c in self.opening.clips)
-        return opening_line(words, longest - 0.2)
-
-    def estimate(self, words: list) -> float:
-        text, seconds = self._hook(words)
-        if not text or self.opening.cached(text):
+    def estimate(self, words: list, voice: Path | None = None, clip_name: str = "") -> float:
+        from src.avatar.talk import TalkError as ProdTalkError
+        try:
+            text, seconds = self.opening.hook(words, clip_name)
+        except ProdTalkError as exc:
+            raise TalkError(str(exc)) from None
+        if not text or self.opening.cached(text, voice, clip_name):
             return 0.0
         from src.finance.ledger import lipsync_cost
         return lipsync_cost(seconds, self.cfg["lipsync_per_second"])[1]
 
-    def clip(self, words: list, voice: Path, workdir: Path, hook_type: str = "") -> TalkClip | None:
+    def clip(self, words: list, voice: Path, workdir: Path, hook_type: str = "", clip_name: str = "") -> TalkClip | None:
         from src.avatar.talk import TalkError as ProdTalkError
         try:
-            params = self.opening.opening(words, voice, workdir, hook_type)
+            params = self.opening.opening(words, voice, workdir, hook_type, clip_name)
         except ProdTalkError as exc:
             raise TalkError(str(exc)) from None
         if not params:

@@ -35,6 +35,7 @@ VARIANTS = {
 STATE_KEY = "image_variant_next"
 
 SHOT_MIN, SHOT_TARGET, SHOT_MAX = 1.0, 1.25, 1.5
+BROLL_SECONDS = 2.0   # קליפ B-roll בלי אורך מפורש
 CARD_MIN, CARD_MAX = 1.5, 2.5
 WHIP = 0.10          # אורך תנועת ה-whip (בסוף shot ובתחילת הבא)
 WHIP_BLUR = 0.08     # הטשטוש בכל צד של החיתוך: יחד לכל היותר MAX_WHIP_BLUR (המוצר לא נשאר מטושטש)
@@ -57,6 +58,8 @@ class Shot:
     exit: str = ""          # "" / whip
     scene: int = 0          # הסצנה בתסריט שה-shot שייך לה (לטקסט על המסך)
     direction: int = 1      # כיוון התנועה (מתחלף)
+    video: str = ""         # broll: קובץ הווידאו
+    video_start: float = 0.0  # broll: מאיזו שנייה בקליפ
 
     @property
     def end(self) -> float:
@@ -212,9 +215,9 @@ def _transitions(shots: list[Shot]) -> None:
             shot.enter = shot.exit = ""
         return
     for prev, cur in zip(shots, shots[1:]):
-        if prev.kind == "hidden":
-            continue
-        if cur.kind in ("detail", "solution", "card") or TRANSITIONS == "punch":
+        if prev.kind == "hidden" or cur.kind == "broll":
+            continue                      # מהפתיחה (crossfade) ואל וידאו: חיתוך נקי
+        if prev.kind == "broll" or cur.kind in ("detail", "solution", "card") or TRANSITIONS == "punch":
             cur.enter = "punch"
         else:
             prev.exit, cur.enter = "whip", "whip"
@@ -338,11 +341,13 @@ def diversify(shots: list[Shot], picker: _Picker) -> None:
 
 def plan_shots(variant: str, infos: list[ImageInfo], total: float, bounds: list[float],
                words: list | None = None, voice_offset: float = 0.0, hidden: float = 0.0,
-               with_card: bool = True) -> list[Shot]:
-    """כל ה-shots של הריל: (פתיחה מוסתרת) + גוף בקצב הקריינות + כרטיס מחיר.
+               with_card: bool = True, broll: list[dict] | None = None) -> list[Shot]:
+    """כל ה-shots של הריל: (פתיחה מוסתרת) + (B-roll) + גוף בקצב הקריינות + כרטיס מחיר.
 
     bounds = זמני ההתחלה של סצנות התסריט (לטקסט על המסך ולשלב ה"בעיה").
-    hidden = הזמן שקליפ הפתיחה של נועה מכסה: shot אחד סטטי וזול (לא רואים אותו)."""
+    hidden = הזמן שקליפ הפתיחה של נועה מכסה: shot אחד סטטי וזול (לא רואים אותו).
+    broll = קליפי וידאו אחרי הפתיחה (img_broll): [{"file", "start", "seconds"}], כל אחד shot אחד;
+    אחריהם התמונות כמו ב-img_parallax."""
     picker = _Picker(infos)
     gaps = word_gaps(words or [], voice_offset)
     total = _frames(total)
@@ -353,11 +358,18 @@ def plan_shots(variant: str, infos: list[ImageInfo], total: float, bounds: list[
         shots.append(Shot(start=0.0, duration=body_start, kind="hidden", image=picker.full[0].key))
     last_scene = total - (bounds[-1] if len(bounds) > 1 else 0.0)
     card = card_start(total, gaps, last_scene) if with_card else total
+    for clip in broll or []:
+        seconds = _frames(min(float(clip.get("seconds") or BROLL_SECONDS), card - body_start - SHOT_MIN))
+        if seconds < SHOT_MIN:
+            break
+        shots.append(Shot(start=body_start, duration=seconds, kind="broll", video=str(clip["file"]),
+                          video_start=float(clip.get("start") or 0.0), scene=scene_at(bounds, body_start)))
+        body_start = round(body_start + seconds, 3)
     card = max(card, body_start + SHOT_MIN) if with_card else card
     if card - body_start >= SHOT_MIN:
         body = plan_body(body_start, card, gaps, None, picker, bounds, variant)
         diversify(body, picker)
-        if not hidden and TRANSITIONS != "cut":
+        if not hidden and not broll and TRANSITIONS != "cut":
             body[0].enter = "punch"    # פתיחה ב-zoom-punch: עוצר את הגלילה
         shots += body
     if with_card:
@@ -692,6 +704,11 @@ def shot_graph(shot: Shot, focus: tuple[float, float] = (0.5, 0.5), parallax_pos
     if shot.kind == "hidden":
         base = f"[0:v]fps={FPS},scale={W}:{H},setsar=1[base]"
         txt = 1
+    elif shot.kind == "broll":
+        # וידאו: ממלא את הפריים (חיתוך לאמצע), בלי תנועת מצלמה - הקליפ כבר זז
+        base = (f"[0:v]fps={FPS},scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
+                f"setsar=1,setpts=PTS-STARTPTS[base]")
+        txt = 1
     elif parallax_pos is not None:
         # 2.5D: הרקע מתרחק לאט וזז לכיוון אחד, המוצר זז לכיוון השני; מעל שניהם zoom-in של
         # "המצלמה" - כך המוצר גדל יחסית לרקע
@@ -737,7 +754,9 @@ def render_shot(shot: Shot, info: ImageInfo, overlay: Path, out: Path, ffmpeg: s
     pos = None
     focus = (0.5, 0.5)
     wide = False
-    if shot.kind == "parallax" or (shot.kind in ("card", "solution") and info.cutout):
+    if shot.kind == "broll":
+        inputs = ["-ss", f"{shot.video_start:.3f}", "-t", d, "-i", shot.video]
+    elif shot.kind == "parallax" or (shot.kind in ("card", "solution") and info.cutout):
         key = ("parallax", info.key)
         if key not in cache:
             cache[key] = parallax_layers(info, folder)
@@ -767,4 +786,5 @@ def render_shot(shot: Shot, info: ImageInfo, overlay: Path, out: Path, ffmpeg: s
 def describe(shots: list[Shot]) -> list[dict]:
     """תיאור קצר של ה-shots (ל-manifest, לבדיקות ול-demo)."""
     return [{"start": s.start, "end": s.end, "kind": s.kind, "image": s.image,
-             "enter": s.enter, "exit": s.exit} for s in shots]
+             "enter": s.enter, "exit": s.exit, **({"video": Path(s.video).name} if s.video else {})}
+            for s in shots]

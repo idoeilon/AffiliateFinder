@@ -50,7 +50,8 @@ def build_voice(config: dict, credentials: dict, profile_name: str, session=None
         profile = noa_identity.voice_profile()
     from src.voice.elevenlabs import ElevenLabsVoice
     return ElevenLabsVoice(key, profile.pop("voice_id", ""), profile.pop("model", ""),
-                           profile.pop("language_code", ""), settings=profile, session=session)
+                           profile.pop("language_code", "") or "he", settings=profile, session=session,
+                           pronunciation=profile.pop("pronunciation", []))
 
 
 def verify_voice(config: dict, credentials: dict, profile_name: str, session=None) -> str:
