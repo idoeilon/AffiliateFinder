@@ -6,7 +6,8 @@
   p/<slug>.html     - דף לכל מוצר: וידאו/תמונות, מחיר, "למה נועה בחרה", כפתור קנייה וגילוי נאות
   favorites.html    - "המועדפים שלי": המוצרים שסומנו ב-❤️ (נשמרים ב-localStorage בלבד)
   assets/catalog.css, assets/catalog.js
-  sitemap.xml       - רק כשיש site_url (sitemap צריך כתובות מלאות)
+  sitemap.xml       - רק כשיש site_url (sitemap צריך כתובות מלאות), עם lastmod לכל דף
+  robots.txt        - הכול פתוח לסריקה, עם הפניה ל-sitemap
   privacy.html ...  - הדפים המשפטיים, עם סעיף על localStorage (בלי cookies מעקב)
   accessibility.html - הצהרת נגישות (ת"י 5568 / WCAG AA ככל שאפשר באתר סטטי), קישור בתחתית כל דף
 
@@ -22,7 +23,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
+import json
 import re
 from datetime import datetime
 import sqlite3
@@ -530,14 +533,16 @@ def _footer(items: list[dict], cfg: dict, depth: int = 0) -> str:
             f'{footer_links({**cfg, "_depth": depth})}</footer>')
 
 
-def og_head(cfg: dict, title: str, description: str, image: str, path: str = "") -> str:
+def og_head(cfg: dict, title: str, description: str, image: str, path: str = "",
+            meta_description: str = "") -> str:
     """Open Graph + description + canonical + favicon לכל דף. og:url ו-canonical רק כשיש site_url (https).
-    בלי תמונת מוצר - הלוגו (גרסת 1080)."""
+    בלי תמונת מוצר - הלוגו (גרסת 1080). meta_description = תיאור למנועי חיפוש, כשהוא שונה מתיאור השיתוף."""
     from src.publish.bio_page import _og_tags, _page_url, favicon, logo_og
     url = _page_url(cfg, path)
     image = image or logo_og(cfg)
     head = favicon(cfg, "../" * path.count("/"))
-    head += f'<meta name="description" content="{_esc(description)}">\n' if description else ""
+    meta = meta_description or description
+    head += f'<meta name="description" content="{_esc(meta)}">\n' if meta else ""
     head += _og_tags(title, description, image if image.startswith("https://") else "", url)
     if url:
         head += f'<link rel="canonical" href="{_esc(url)}">\n'
@@ -563,6 +568,50 @@ def _page(title: str, body: str, page: str, depth: int = 0, head: str = "", robo
         f'<div class="wrap">\n{body}\n</div>\n</body>\n</html>\n')
 
 
+def google_verification(cfg: dict) -> str:
+    """תגית האימות של Google Search Console (seo.google_verification ב-settings.yaml). ריק = בלי תגית."""
+    token = str((cfg.get("seo") or {}).get("google_verification") or "").strip()
+    return f'<meta name="google-site-verification" content="{_esc(token)}" />\n' if token else ""
+
+
+def set_seo_names(items: list[dict]) -> None:
+    """שם ייחודי לכל מוצר ל-title ולתיאור: כששני מוצרים נקראים אותו דבר, מוסיפים את מספר המוצר."""
+    names = [item["name"] for item in items]
+    for item in items:
+        item["seo_name"] = (f'{item["name"]} (מוצר {item["product_id"]})' if names.count(item["name"]) > 1
+                            else item["name"])
+
+
+def product_description(item: dict, cfg: dict) -> str:
+    """meta description בעברית לדף מוצר: שם, מחיר ו"למה נועה בחרה" (או משפט כללי)."""
+    price = _price(item)
+    name = item.get("seo_name") or item["name"]
+    why = item.get("why") or (f'מציאה שבחרה {_cat(cfg)["persona"]}, עם תמונות, פרטים '
+                              f'וקישור לקנייה ב-{item.get("store") or "AliExpress"}.')
+    return _short(f"{name} ב-{price}. {why}" if price else f"{name}. {why}", 160)
+
+
+def product_json_ld(item: dict, cfg: dict) -> str:
+    """Product (schema.org): רק נתונים שמופיעים בדף - שם, תמונות ומחיר בש"ח. בלי דירוגים וביקורות.
+    בלי מחיר אין offers. התווים < > & מקודדים, כדי ששם מוצר לא יוכל לסגור את תגית ה-script."""
+    from src.publish.bio_page import _page_url
+    url = _page_url(cfg, product_path(item))
+    data = {"@context": "https://schema.org", "@type": "Product", "name": item["name"]}
+    images = item.get("images") or ([item["image"]] if item.get("image") else [])
+    if images:
+        data["image"] = images
+    if url:
+        data["url"] = url
+    if item.get("price_ils"):
+        data["offers"] = {"@type": "Offer", "price": str(item["price_ils"]), "priceCurrency": "ILS"}
+        if url:
+            data["offers"]["url"] = url
+    text = json.dumps(data, ensure_ascii=False)
+    for char in "<>&":
+        text = text.replace(char, f"\\u{ord(char):04x}")
+    return f'<script type="application/ld+json">{text}</script>\n'
+
+
 def build_home(items: list[dict], cfg: dict, now: datetime | None = None) -> str:
     """דף הבית: המוצרים האחרונים, חיפוש וסינון (JS), ❤️ ולינק למועדפים."""
     cat = _cat(cfg)
@@ -574,7 +623,8 @@ def build_home(items: list[dict], cfg: dict, now: datetime | None = None) -> str
     header = (f'<header>{_logo(cfg)}<h1>{_esc(cat["title"])}</h1><p class="sub">{_esc(cat["subtitle"])}</p>'
               f'{join_buttons(cfg)}<nav class="top"><a href="favorites.html">❤️ המועדפים שלי</a></nav></header>')
     footer = _footer(items, cfg).replace("</footer>", f"{updated}</footer>", 1)
-    head = og_head(cfg, cat["title"], cat["subtitle"], items[0].get("image", "") if items else "")
+    head = google_verification(cfg)
+    head += og_head(cfg, cat["title"], cat["subtitle"], items[0].get("image", "") if items else "")
     return _page(f'{cat["title"]} · {cat["subtitle"]}', f"{header}\n{main}\n{footer}", "home", head=head)
 
 
@@ -630,8 +680,10 @@ def build_product(item: dict, cfg: dict, related: list[dict] | None = None) -> s
         f'<a class="back" href="../index.html">← לכל המציאות של {_esc(cat["title"])}</a>\n'
         f'{join_buttons(cfg)}{_footer([item], cfg, depth=1)}')
     description = _short(" · ".join(x for x in (price, item.get("why") or cat["title"]) if x))
-    head = og_head(cfg, item["name"], description, item.get("image", ""), product_path(item))
-    return _page(f'{item["name"]} · {cat["title"]}', body, "product", depth=1, head=head)
+    head = og_head(cfg, item["name"], description, item.get("image", ""), product_path(item),
+                   product_description(item, cfg))
+    head += product_json_ld(item, cfg)
+    return _page(f'{item.get("seo_name") or item["name"]} · {cat["title"]}', body, "product", depth=1, head=head)
 
 
 def build_favorites(items: list[dict], cfg: dict) -> str:
@@ -708,16 +760,17 @@ def build_accessibility(cfg: dict, items: list[dict] | None = None) -> str:
 
 # ---------- sitemap ----------
 
-def build_sitemap(items: list[dict], cfg: dict, legal_pages: list[str] | None = None) -> str:
+def build_sitemap(items: list[dict], cfg: dict, legal_pages: list[str] | None = None,
+                  lastmod: dict[str, str] | None = None) -> str:
     """sitemap.xml עם כתובות מלאות: דף הבית, דפי המוצרים והדפים המשפטיים. ריק בלי site_url.
-    lastmod = יום הפרסום (יציב: לא משתנה בלי מוצר חדש). המועדפים לא נכנסים (דף אישי, noindex)."""
+    lastmod = יום הפרסום (יציב: לא משתנה בלי מוצר חדש); לדפים הקבועים - lastmod (page_dates). המועדפים לא נכנסים (דף אישי, noindex)."""
     from src.publish.bio_page import _page_url
     if not _page_url(cfg):
         return ""
     newest = max((str(i.get("published_at") or "")[:10] for i in items), default="")
     entries = [(_page_url(cfg), newest)]
     entries += [(_page_url(cfg, product_path(i)), str(i.get("published_at") or "")[:10]) for i in items]
-    entries += [(_page_url(cfg, name), "") for name in [*(legal_pages or []), ACCESSIBILITY_PATH]]
+    entries += [(_page_url(cfg, name), (lastmod or {}).get(name, "")) for name in [*(legal_pages or []), ACCESSIBILITY_PATH]]
     rows = "".join(f"<url><loc>{_esc(loc)}</loc>" + (f"<lastmod>{day}</lastmod>" if _DAY.match(day) else "")
                    + "</url>\n" for loc, day in entries)
     return ('<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -727,9 +780,33 @@ def build_sitemap(items: list[dict], cfg: dict, legal_pages: list[str] | None = 
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
+def build_robots(cfg: dict) -> str:
+    """robots.txt: הכול פתוח לסריקה, והפניה ל-sitemap (רק כשיש site_url - אז יש sitemap)."""
+    from src.publish.bio_page import _page_url
+    url = _page_url(cfg, "sitemap.xml")
+    return "User-agent: *\nAllow: /\n" + (f"\nSitemap: {url}\n" if url else "")
+
+
+def page_dates(db_path: Path, pages: dict[str, str], now: datetime | None = None) -> dict[str, str]:
+    """שם דף -> היום שבו התוכן שלו השתנה לאחרונה (lastmod לדפים בלי תאריך פרסום).
+    נשמר ב-state כ-"hash יום"; תוכן זהה = אותו תאריך, כדי שה-sitemap לא ישתנה כל יום."""
+    from src.core.events import get_state, set_state
+    today = (now or datetime.now().astimezone()).date().isoformat()
+    dates = {}
+    for name, page in pages.items():
+        digest = hashlib.sha256(page.encode("utf-8")).hexdigest()
+        saved, _, day = get_state(db_path, LASTMOD_PREFIX + name).partition(" ")
+        if saved != digest or not _DAY.match(day):
+            day = today
+            set_state(db_path, LASTMOD_PREFIX + name, f"{digest} {day}")
+        dates[name] = day
+    return dates
+
+
 # ---------- כל האתר ----------
 
 SITE_HASH_PREFIX = "catalog_hash:"
+LASTMOD_PREFIX = "catalog_lastmod:"
 
 
 def site_cfg(cfg: dict) -> dict:
@@ -745,6 +822,7 @@ def site_files(db_path: Path, cfg: dict, now: datetime | None = None, niches: di
     from src.publish.legal_pages import build_pages
     cfg = site_cfg(cfg)
     items = catalog_items(db_path, _cat(cfg), niches)
+    set_seo_names(items)
     files = [("index.html", build_home(items, cfg, now), build_home(items, cfg), LAST_HASH_KEY)]
     for item in items:
         page = build_product(item, cfg, related_items(item, items))
@@ -757,7 +835,10 @@ def site_files(db_path: Path, cfg: dict, now: datetime | None = None, niches: di
               (JS_PATH, JS, JS, SITE_HASH_PREFIX + JS_PATH)]
     legal = build_pages(cfg, retention_days)
     files += [(name, page, page, LEGAL_HASH_PREFIX + name) for name, page in legal.items()]
-    sitemap = build_sitemap(items, cfg, list(legal))
+    dates = page_dates(db_path, {**legal, ACCESSIBILITY_PATH: accessibility}, now)
+    sitemap = build_sitemap(items, cfg, list(legal), dates)
     if sitemap:
         files.append(("sitemap.xml", sitemap, sitemap, SITE_HASH_PREFIX + "sitemap.xml"))
+    robots = build_robots(cfg)
+    files.append(("robots.txt", robots, robots, SITE_HASH_PREFIX + "robots.txt"))
     return items, files

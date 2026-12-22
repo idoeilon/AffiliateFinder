@@ -385,6 +385,11 @@ bio:
     effective_date: ""     # למשל 15.12.2026
     deletion_days: 30      # תוך כמה ימים מטפלים בבקשת מחיקה
 
+seo:
+  # אימות האתר ב-Google Search Console: תגית google-site-verification ב-head של דף הבית בקטלוג
+  # (ערך ציבורי, לא סוד). ריק = בלי תגית.
+  google_verification: "tYBVvcOU6taNtXj2rtqZ-SbqsOH4yhyXI6sbF5ujql0"
+
 sources:
   # מקור דמה - לבדיקות. --dry-run מריץ אותו גם כשהוא כבוי כאן.
   mock:
