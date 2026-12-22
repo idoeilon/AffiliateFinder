@@ -128,6 +128,7 @@ def bio_settings(config: dict, options: dict | None = None) -> dict:
     from src.publish.catalog import catalog_settings
     result["catalog"] = catalog_settings(result, config, options)
     result["seo"] = dict(config.get("seo") or {})   # seo.google_verification - לדף הבית של הקטלוג
+    result["social"] = dict(config.get("social") or {})   # הפרופילים ברשתות - ל-sameAs בדף הבית
     return result
 
 

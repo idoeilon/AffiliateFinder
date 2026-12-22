@@ -258,7 +258,7 @@ def test_update_pushes_whole_site_then_only_changes(tmp_path):
     assert puts(gh) == ["index.html", "p/aliexpress-a.html", "favorites.html", "assets/catalog.css",
                         "accessibility.html",
                         "assets/catalog.js", "privacy.html", "privacy-en.html", "terms.html", "terms-en.html",
-                        "sitemap.xml", "robots.txt"]
+                        "sitemap.xml", "robots.txt", "llms.txt"]
     assert all(c["json"]["branch"] == "main" for c in gh.calls if c["method"] == "PUT")
     assert "github.com/repos/shoppingtimeisrael/shoppingtimeisrael.github.io/contents/" in gh.calls[0]["url"]
     local = (tmp_path / "bio" / "p" / "aliexpress-a.html").read_text(encoding="utf-8")
@@ -270,12 +270,13 @@ def test_update_pushes_whole_site_then_only_changes(tmp_path):
     assert bio_page.update_bio_page(db, PUSH, TOKEN, at(13, 11), session=gh, niches=NICHES) == "unchanged"
     assert puts(gh) == []
 
-    # פרסום חדש: הבית, דף המוצר החדש, המועדפים וה-sitemap
+    # פרסום חדש: הבית, דף המוצר החדש, המועדפים, ה-sitemap ו-llms.txt
     publish(db, "b", at(13, 12))
     gh = FakeGitHub()
     assert bio_page.update_bio_page(db, PUSH, TOKEN, at(13, 13), session=gh, niches=NICHES) == "pushed"
     # גם הדף של a משתנה: b מופיע אצלו ב"עוד מציאות שאולי תאהבו"
-    assert puts(gh) == ["index.html", "p/aliexpress-b.html", "p/aliexpress-a.html", "favorites.html", "sitemap.xml"]
+    assert puts(gh) == ["index.html", "p/aliexpress-b.html", "p/aliexpress-a.html", "favorites.html", "sitemap.xml",
+                        "llms.txt"]
 
 
 def test_update_marks_big_price_change(tmp_path):

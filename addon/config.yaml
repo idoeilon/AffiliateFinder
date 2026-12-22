@@ -1,5 +1,5 @@
 name: Affiliate Finder
-version: "0.20.2"
+version: "0.20.3"
 slug: affiliate_finder
 description: איתור מוצרים נמכרים מאתרי אפיליאייט ויצירת לינקי שותפים
 arch:
@@ -68,6 +68,7 @@ options:
   telegram_channel_id: "@shoppingtime_il"
   telegram_channel_enabled: false
   whatsapp_copy_enabled: false
+  telegram_caption_line_enabled: true
 schema:
   app_key: str
   app_secret: password
@@ -124,3 +125,4 @@ schema:
   telegram_channel_id: str?
   telegram_channel_enabled: bool
   whatsapp_copy_enabled: bool
+  telegram_caption_line_enabled: bool

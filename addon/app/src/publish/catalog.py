@@ -7,7 +7,8 @@
   favorites.html    - "המועדפים שלי": המוצרים שסומנו ב-❤️ (נשמרים ב-localStorage בלבד)
   assets/catalog.css, assets/catalog.js
   sitemap.xml       - רק כשיש site_url (sitemap צריך כתובות מלאות), עם lastmod לכל דף
-  robots.txt        - הכול פתוח לסריקה, עם הפניה ל-sitemap
+  robots.txt        - הכול פתוח לסריקה (גם לסורקי AI, בשמם), עם הפניה ל-sitemap
+  llms.txt          - תיאור האתר למודלי שפה: מה זה, גילוי נאות, הדפים הראשיים והמוצרים המובילים
   privacy.html ...  - הדפים המשפטיים, עם סעיף על localStorage (בלי cookies מעקב)
   accessibility.html - הצהרת נגישות (ת"י 5568 / WCAG AA ככל שאפשר באתר סטטי), קישור בתחתית כל דף
 
@@ -205,6 +206,8 @@ def catalog_items(db_path: Path, cfg: dict, niches: dict | None = None) -> list[
             "video": video if video.startswith("https://") else "",
             "category_label": labels.get(category, ""),
             "niche": (niches or {}).get(category, ""),
+            "title": str(data.get("title") or ""),   # השם בחנות - למפרט (src/publish/product_facts.py)
+            "orders": int(data.get("orders") or 0),
             "why": why_text(data),
             "facts": facts(data, store),
             "reel_url": str(row.get("ig_url") or row.get("fb_url") or ""),
@@ -284,6 +287,7 @@ max-width:560px;margin:0 auto}
 .why{background:%(soft)s;border-radius:14px;padding:12px 14px;line-height:1.7}
 .why h2{font-size:17px;color:%(accent)s;margin-bottom:4px}
 .why ul{padding-inline-start:20px;margin-top:6px}
+.details dt{font-weight:700;margin-top:6px}
 .reel,.share,.back{display:block;text-align:center;margin-top:12px;font-weight:700;text-decoration:none}
 .reel{color:%(accent)s}.back{color:%(muted)s}
 .top-back{display:inline-block;margin-top:6px;color:%(accent)s;text-decoration:underline}
@@ -591,9 +595,36 @@ def product_description(item: dict, cfg: dict) -> str:
     return _short(f"{name} ב-{price}. {why}" if price else f"{name}. {why}", 160)
 
 
+def _json_ld(data: dict) -> str:
+    """תגית JSON-LD. התווים < > & מקודדים, כדי ששום טקסט לא יוכל לסגור את תגית ה-script."""
+    text = json.dumps(data, ensure_ascii=False)
+    for char in "<>&":
+        text = text.replace(char, f"\\u{ord(char):04x}")
+    return f'<script type="application/ld+json">{text}</script>\n'
+
+
+def organization_json_ld(cfg: dict) -> str:
+    """Organization (schema.org) לדף הבית: שם, כתובת, לוגו ו-sameAs - הפרופילים מ-social ב-settings.yaml.
+    רק לינקים https; שדה ריק לא נכנס."""
+    from src.publish.bio_page import _page_url, logo_og
+    cat = _cat(cfg)
+    data = {"@context": "https://schema.org", "@type": "Organization", "name": cat["title"],
+            "description": cat["subtitle"]}
+    if _page_url(cfg):
+        data["url"] = _page_url(cfg)
+    if logo_og(cfg):
+        data["logo"] = logo_og(cfg)
+    social = cfg.get("social") or {}
+    links = [str(social.get(name) or "").strip() for name in ("instagram", "facebook", "telegram")]
+    links = [url for url in links if _HTTPS.match(url)]
+    if links:
+        data["sameAs"] = links
+    return _json_ld(data)
+
+
 def product_json_ld(item: dict, cfg: dict) -> str:
     """Product (schema.org): רק נתונים שמופיעים בדף - שם, תמונות ומחיר בש"ח. בלי דירוגים וביקורות.
-    בלי מחיר אין offers. התווים < > & מקודדים, כדי ששם מוצר לא יוכל לסגור את תגית ה-script."""
+    בלי מחיר אין offers."""
     from src.publish.bio_page import _page_url
     url = _page_url(cfg, product_path(item))
     data = {"@context": "https://schema.org", "@type": "Product", "name": item["name"]}
@@ -606,10 +637,7 @@ def product_json_ld(item: dict, cfg: dict) -> str:
         data["offers"] = {"@type": "Offer", "price": str(item["price_ils"]), "priceCurrency": "ILS"}
         if url:
             data["offers"]["url"] = url
-    text = json.dumps(data, ensure_ascii=False)
-    for char in "<>&":
-        text = text.replace(char, f"\\u{ord(char):04x}")
-    return f'<script type="application/ld+json">{text}</script>\n'
+    return _json_ld(data)
 
 
 def build_home(items: list[dict], cfg: dict, now: datetime | None = None) -> str:
@@ -625,6 +653,7 @@ def build_home(items: list[dict], cfg: dict, now: datetime | None = None) -> str
     footer = _footer(items, cfg).replace("</footer>", f"{updated}</footer>", 1)
     head = google_verification(cfg)
     head += og_head(cfg, cat["title"], cat["subtitle"], items[0].get("image", "") if items else "")
+    head += organization_json_ld(cfg)
     return _page(f'{cat["title"]} · {cat["subtitle"]}', f"{header}\n{main}\n{footer}", "home", head=head)
 
 
@@ -637,8 +666,19 @@ def related_items(item: dict, items: list[dict], count: int = 4) -> list[dict]:
     return (same_cat + same_niche)[:count]
 
 
+def details_html(item: dict) -> str:
+    """"פרטי המוצר" כטקסט (לא רק בתמונות): מה זה פותר, למי, מפרט ומחיר - רק מנתוני המוצר."""
+    from src.publish.product_facts import fact_rows
+    rows = fact_rows(item)
+    if not rows:
+        return ""
+    return ('<section class="why details"><h2>פרטי המוצר</h2><dl>'
+            + "".join(f"<dt>{_esc(label)}</dt><dd>{_bidi(text)}</dd>" for label, text in rows)
+            + "</dl></section>")
+
+
 def build_product(item: dict, cfg: dict, related: list[dict] | None = None) -> str:
-    """דף מוצר: חזרה לכל המציאות, וידאו (אם יש) ותמונות, שם, מחיר, "למה נועה בחרה", קנייה, ❤️,
+    """דף מוצר: חזרה לכל המציאות, וידאו (אם יש) ותמונות, שם, מחיר, "למה נועה בחרה", קנייה, ❤️, "פרטי המוצר",
     "עוד מציאות שאולי תאהבו" וגילוי נאות."""
     cat = _cat(cfg)
     media = ""
@@ -676,7 +716,7 @@ def build_product(item: dict, cfg: dict, related: list[dict] | None = None) -> s
         f'<h1 class="name">{_esc(item["name"])}</h1>'
         + (f'<div class="cat">{_esc(item["category_label"])}</div>' if item.get("category_label") else "")
         + (f'<div class="price">{_bidi(price)}</div>' if price else "")
-        + f'{_warn(item)}{why}{_buy_button(item)}{reel}</div></article>\n{more}</main>\n'
+        + f'{_warn(item)}{why}{_buy_button(item)}{reel}{details_html(item)}</div></article>\n{more}</main>\n'
         f'<a class="back" href="../index.html">← לכל המציאות של {_esc(cat["title"])}</a>\n'
         f'{join_buttons(cfg)}{_footer([item], cfg, depth=1)}')
     description = _short(" · ".join(x for x in (price, item.get("why") or cat["title"]) if x))
@@ -780,11 +820,61 @@ def build_sitemap(items: list[dict], cfg: dict, legal_pages: list[str] | None = 
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
+# סורקי AI וחיפוש שמותרים בשמם (גם אם יום אחד יתווסף כלל מגביל ל-*)
+AI_CRAWLERS = ("GPTBot", "OAI-SearchBot", "ClaudeBot", "PerplexityBot", "Google-Extended", "Bingbot")
+
+
 def build_robots(cfg: dict) -> str:
-    """robots.txt: הכול פתוח לסריקה, והפניה ל-sitemap (רק כשיש site_url - אז יש sitemap)."""
+    """robots.txt: הכול פתוח לסריקה, AI_CRAWLERS מותרים בשמם, והפניה ל-sitemap (רק כשיש site_url - אז יש sitemap)."""
     from src.publish.bio_page import _page_url
     url = _page_url(cfg, "sitemap.xml")
-    return "User-agent: *\nAllow: /\n" + (f"\nSitemap: {url}\n" if url else "")
+    groups = "\n".join(f"User-agent: {name}\nAllow: /\n" for name in ("*", *AI_CRAWLERS))
+    return groups + (f"\nSitemap: {url}\n" if url else "")
+
+
+# ---------- llms.txt ----------
+
+LLMS_TOP_PRODUCTS = 10
+
+
+def _md(text) -> str:
+    """טקסט בשורה אחת ל-Markdown: סוגריים מרובעים ולוכסן הפוך לא ישברו קישור."""
+    return re.sub(r"([\\\[\]])", r"\\\1", " ".join(str(text or "").split()))
+
+
+def build_llms(items: list[dict], cfg: dict, legal_titles: dict[str, str] | None = None) -> str:
+    """llms.txt (llmstxt.org): מה האתר, גילוי נאות, הדפים הראשיים והמוצרים המובילים (לפי מספר ההזמנות בחנות).
+    legal_titles = שם קובץ -> כותרת. בלי site_url הקישורים יחסיים. בלי תאריך - הקובץ משתנה רק עם התוכן."""
+    from src.publish.bio_page import _page_url
+    cat = _cat(cfg)
+    persona = cat["persona"]
+
+    def link(name: str, path: str) -> str:
+        return f"[{_md(name)}]({_page_url(cfg, path) or '/' + path})"
+
+    lines = [
+        f'# {_md(cat["title"])}', "",
+        f'> {_md(cat["title"])} is a Hebrew site with curated AliExpress home & kitchen finds for shoppers in Israel. '
+        "Product links are affiliate links. Noa, the site's persona, is an AI character.", "",
+        f'{_md(cat["title"])} הוא אתר בעברית עם מציאות נבחרות לבית ולמטבח מ-AliExpress, לקונים בישראל.', "",
+        "- הקישורים לחנות הם קישורי שותפים: על קנייה דרכם אנחנו עשויים לקבל עמלה, בלי עלות נוספת לקונה.",
+        f"- {_md(persona)} היא דמות AI, לא אדם אמיתי. היא לא קנתה ולא בדקה את המוצרים.",
+        '- המחירים בש"ח משוערים, נכונים ליום הפרסום ועשויים להשתנות. הקנייה עצמה מתבצעת בחנות.', "",
+        "## דפים ראשיים", "",
+        f'- {link("דף הבית", "")}: כל המוצרים, עם חיפוש וסינון',
+        *(f"- {link(title, name)}" for name, title in (legal_titles or {}).items()),
+        f'- {link("הצהרת נגישות", ACCESSIBILITY_PATH)}',
+    ]
+    if _HTTPS.match(str(cat.get("telegram_url") or "")):
+        lines.append(f'- [ערוץ הטלגרם]({cat["telegram_url"]}): דילים יומיים')
+    top = sorted(items, key=lambda i: -(i.get("orders") or 0))[:LLMS_TOP_PRODUCTS]   # שוויון: החדש קודם
+    if top:
+        lines += ["", "## מוצרים מובילים", ""]
+        for item in top:
+            details = " · ".join(x for x in (item.get("category_label"), _price(item)) if x)
+            lines.append(f'- {link(item.get("seo_name") or item["name"], product_path(item))}'
+                         + (f": {_md(details)}" if details else ""))
+    return "\n".join(lines) + "\n"
 
 
 def page_dates(db_path: Path, pages: dict[str, str], now: datetime | None = None) -> dict[str, str]:
@@ -814,6 +904,11 @@ def site_cfg(cfg: dict) -> dict:
     return {**cfg, "legal": {**(cfg.get("legal") or {}), "enabled": True}}
 
 
+def _title_of(page: str) -> str:
+    found = re.search(r"<title>(.*?)</title>", page, re.S)
+    return html.unescape(found.group(1)).strip() if found else ""
+
+
 def site_files(db_path: Path, cfg: dict, now: datetime | None = None, niches: dict | None = None,
                retention_days: int = 90) -> tuple[list[dict], list[tuple[str, str, str, str]]]:
     """(המוצרים, [(נתיב, תוכן, תוכן יציב ל-hash, מפתח state)]) - כל קובצי האתר, יחסית לתיקיית האתר.
@@ -841,4 +936,6 @@ def site_files(db_path: Path, cfg: dict, now: datetime | None = None, niches: di
         files.append(("sitemap.xml", sitemap, sitemap, SITE_HASH_PREFIX + "sitemap.xml"))
     robots = build_robots(cfg)
     files.append(("robots.txt", robots, robots, SITE_HASH_PREFIX + "robots.txt"))
+    llms = build_llms(items, cfg, {name: _title_of(page) for name, page in legal.items()})
+    files.append(("llms.txt", llms, llms, SITE_HASH_PREFIX + "llms.txt"))
     return items, files

@@ -691,12 +691,13 @@ IG_BIO_NOTE = "🔗 הלינק בביו"
 IG_CAPTION_LIMIT = 2200  # מגבלת אינסטגרם לכיתוב
 
 
-def instagram_reel_caption(data: dict, channel_url: str = "") -> str:
+def instagram_reel_caption(data: dict, channel_url: str = "", last_line: str = "") -> str:
     """כיתוב ל-Reel באינסטגרם מטיוטה שמורה: reel_caption, עם "הלינק בביו" ושורת הגילוי.
 
     assemble כבר מוסיף את שניהם; כאן מוודאים (טיוטות ישנות / עריכה ידנית), ואם הכיתוב
     ארוך מהמגבלה - מקצרים את הגוף ולא את הסוף (הביו, ההאשטגים והגילוי נשארים).
     channel_url = ערוץ הטלגרם: שורה "📢 ערוץ טלגרם – הלינק בביו" אחרי "הלינק בביו" (ריק = בלי).
+    last_line = השורה שסוגרת את הכיתוב (channel.caption_line). נשארת גם כשמקצרים.
     """
     caption = (data.get("reel_caption") or data.get("instagram_caption") or "").strip()
     store = STORE_NAMES.get(data.get("source", ""), data.get("source", "") or "AliExpress")
@@ -708,12 +709,14 @@ def instagram_reel_caption(data: dict, channel_url: str = "") -> str:
     if channel_url:
         from src.publish.channel import instagram_note
         caption = instagram_note(caption, channel_url)
-    if len(caption) > IG_CAPTION_LIMIT:
+    limit = IG_CAPTION_LIMIT - (len(last_line) + 2 if last_line else 0)   # מקום לשורה האחרונה
+    if len(caption) > limit:
         cut = caption.find(f"\n\n{IG_BIO_NOTE}")
         cut = cut if cut > 0 else caption.rfind("\n")
         tail = caption[cut:]
-        caption = caption[:max(0, IG_CAPTION_LIMIT - len(tail) - 1)].rstrip() + "…" + tail
-    return caption
+        caption = caption[:max(0, limit - len(tail) - 1)].rstrip() + "…" + tail
+    from src.publish.channel import end_with_line
+    return end_with_line(caption, last_line)
 
 
 # ---------- קריאה ל-Claude ----------

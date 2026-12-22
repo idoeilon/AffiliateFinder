@@ -749,7 +749,10 @@ def test_week_simulation(simulation):
     assert len(backups) >= 7, f"גיבוי יומי: {len(backups)}"
 
     # ---- אין פרסום כפול ----
-    descriptions = [r["description"] for r in world.reels]
+    # כל כיתוב מסתיים בשורת ערוץ הטלגרם; בלעדיה הוא זהה לטקסט של הטיוטה
+    last_line = "\n\nדילים יומיים בטלגרם 👈 @shoppingtime_il"
+    assert all(r["description"].endswith(last_line) for r in world.reels)
+    descriptions = [r["description"].removesuffix(last_line) for r in world.reels]
     reel_owner = {}
     for d in drafts:
         data = json.loads(d["data"] or "{}")

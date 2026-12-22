@@ -10,6 +10,7 @@ from src.publish import channel, queue
 from tests.test_instagram import FakeBothPublisher, setup
 
 URL = "https://t.me/shoppingtime_il"
+LINE = "דילים יומיים בטלגרם 👈 @shoppingtime_il"
 CFG = {"url": URL, "id": "@shoppingtime_il", "enabled": True, "whatsapp_copy": True}
 DATA = {"source": "aliexpress", "short_name": "מתקן לספוג",
         "affiliate_url": "https://s.click.aliexpress.com/e/_abc",
@@ -40,7 +41,8 @@ class FakeSender:
 def test_settings_defaults_and_addon_options_override(tmp_path):
     config = {"telegram_channel": {"url": URL, "id": "@shoppingtime_il"}}
     cfg = channel.channel_settings(config, {})
-    assert cfg == {"url": URL, "id": "@shoppingtime_il", "enabled": False, "whatsapp_copy": False}
+    assert cfg == {"url": URL, "id": "@shoppingtime_il", "enabled": False, "whatsapp_copy": False,
+                   "caption_line_enabled": True, "caption_line": LINE}
     cleared = channel.channel_settings(config, {"telegram_channel_url": "", "telegram_channel_id": " ",
                                                 "telegram_channel_enabled": True})
     assert cleared["url"] == "" and cleared["id"] == "" and cleared["enabled"] is True
@@ -170,3 +172,57 @@ def test_bot_without_channel_url_leaves_posts_unchanged(tmp_path):
     data = json.loads(queue.get_draft(db, draft_id)["data"])
     assert pub.calls[0][2] == data["facebook_first_comment"]
     assert "ערוץ טלגרם" not in pub.ig_calls[0][1]
+
+
+# ---------- השורה האחרונה בכל כיתוב ----------
+
+def published_captions(tmp_path, cfg):
+    pub = FakeBothPublisher()
+    db, draft_id, _, bot = setup(tmp_path, pub)
+    bot.channel_cfg = cfg
+    assert bot.publish_due() == 1
+    return pub.calls[0][1], pub.ig_calls[0][1], json.loads(queue.get_draft(db, draft_id)["data"])
+
+
+def test_facebook_and_instagram_captions_end_with_channel_line(tmp_path):
+    import yaml
+    from pathlib import Path
+    config = yaml.safe_load(Path("settings.yaml").read_text(encoding="utf-8"))
+    fb, ig, data = published_captions(tmp_path, channel.channel_settings(config, {}))
+    for caption in (fb, ig):
+        assert caption.split("\n")[-1] == LINE and caption.count(LINE) == 1
+        assert "#פרסומת" in caption and "דמות AI" in caption
+    assert fb == f"{data['facebook_post']}\n\n{LINE}"
+
+
+def test_channel_line_text_is_configurable(tmp_path):
+    config = {"telegram_channel": {"url": URL, "caption_line": "בואו לערוץ @other"}}
+    fb, ig, _ = published_captions(tmp_path, channel.channel_settings(config, {}))
+    assert fb.endswith("\nבואו לערוץ @other") and ig.endswith("\nבואו לערוץ @other")
+
+
+@pytest.mark.parametrize("section, options", [
+    ({"url": URL, "caption_line_enabled": False}, {}),
+    ({"url": URL}, {"telegram_caption_line_enabled": False}),
+    ({"url": URL, "caption_line": ""}, {}),
+    ({"url": URL}, {"telegram_channel_url": ""}),
+])
+def test_channel_line_off(tmp_path, section, options):
+    fb, ig, data = published_captions(tmp_path, channel.channel_settings({"telegram_channel": section}, options))
+    assert fb == data["facebook_post"] and "דילים יומיים" not in ig
+
+
+def test_channel_line_survives_instagram_trim_and_is_not_doubled():
+    long = dict(DATA, reel_caption="א" * 3000 + "\n\n🔗 הלינק בביו\n\n#מטבח")
+    caption = instagram_reel_caption(long, URL, LINE)
+    assert len(caption) <= IG_CAPTION_LIMIT and caption.endswith(f"\n{LINE}")
+    assert "דמות AI" in caption and "הלינק בביו" in caption
+    assert channel.end_with_line(caption, LINE) == caption
+
+
+def test_channel_line_addon_option():
+    import yaml
+    from pathlib import Path
+    addon = yaml.safe_load(Path("addon/config.yaml").read_text(encoding="utf-8"))
+    assert addon["options"]["telegram_caption_line_enabled"] is True
+    assert addon["schema"]["telegram_caption_line_enabled"] == "bool"
