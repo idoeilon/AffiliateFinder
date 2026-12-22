@@ -258,7 +258,7 @@ def test_update_pushes_whole_site_then_only_changes(tmp_path):
     assert puts(gh) == ["index.html", "p/aliexpress-a.html", "favorites.html", "assets/catalog.css",
                         "accessibility.html",
                         "assets/catalog.js", "privacy.html", "privacy-en.html", "terms.html", "terms-en.html",
-                        "sitemap.xml"]
+                        "sitemap.xml", "robots.txt"]
     assert all(c["json"]["branch"] == "main" for c in gh.calls if c["method"] == "PUT")
     assert "github.com/repos/shoppingtimeisrael/shoppingtimeisrael.github.io/contents/" in gh.calls[0]["url"]
     local = (tmp_path / "bio" / "p" / "aliexpress-a.html").read_text(encoding="utf-8")

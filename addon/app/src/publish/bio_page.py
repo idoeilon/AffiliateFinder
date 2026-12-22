@@ -127,6 +127,7 @@ def bio_settings(config: dict, options: dict | None = None) -> dict:
         result["legal"] = legal
     from src.publish.catalog import catalog_settings
     result["catalog"] = catalog_settings(result, config, options)
+    result["seo"] = dict(config.get("seo") or {})   # seo.google_verification - לדף הבית של הקטלוג
     return result
 
 
@@ -525,6 +526,7 @@ def cleanup_product_pages(db_path: Path, cfg: dict, items: list[dict], token: st
                           folder: str = "") -> int:
     """דפי מוצר (p/) של מוצרים שיצאו מהרשימה יותר מ-PRODUCT_KEEP_DAYS יום - נמחקים מה-repo
     ומהעותק המקומי. מחזיר כמה נמחקו. דף שנדחף לפני שהיה מעקב: השעון מתחיל היום.
+    נמחקים רק דפים שאנחנו דחפנו (יש להם hash ב-state); קובץ אחר ב-repo (אימות של Google וכו') לא נמחק לעולם.
     באתר הקטלוג: מוצר שהוצא (הוסתר / לא בתוכנית / הפוסט נמחק) - הדף נמחק מיד, בלי 30 הימים."""
     from src.core.events import set_state
     today = (now or datetime.now().astimezone()).date()
@@ -540,7 +542,7 @@ def cleanup_product_pages(db_path: Path, cfg: dict, items: list[dict], token: st
     products_dir = str(cfg.get("products_dir") or BIO_DEFAULTS["products_dir"]).strip("/")
     publisher = None
     removed = 0
-    for slug in sorted((set(seen) | pushed) - current):
+    for slug in sorted(pushed - current):
         now_gone = slug in blocked
         try:
             last = datetime.fromisoformat(seen.get(slug, "")).date()
