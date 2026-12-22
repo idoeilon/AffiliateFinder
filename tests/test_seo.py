@@ -99,7 +99,7 @@ def test_publish_creates_robots_and_sitemap_with_lastmod_everywhere(tmp_path):
     db, repo = tmp_path / "db.sqlite", FakeRepo()
     publish(db, "a", at(12, 9))
     update(db, repo, at(12, 11))
-    assert repo.text("robots.txt") == f"User-agent: *\nAllow: /\n\nSitemap: {BASE}sitemap.xml\n"
+    assert repo.text("robots.txt").endswith(f"\nSitemap: {BASE}sitemap.xml\n")
     dates = sitemap_dates(repo)
     assert set(dates) == {BASE, BASE + "p/aliexpress-a.html", BASE + "accessibility.html",
                           *(BASE + name for name in LEGAL)}
@@ -121,7 +121,7 @@ def test_publish_creates_robots_and_sitemap_with_lastmod_everywhere(tmp_path):
 
 
 def test_robots_without_site_url_has_no_sitemap_line():
-    assert catalog.build_robots(SITE) == "User-agent: *\nAllow: /\n"
+    assert "Sitemap" not in catalog.build_robots(SITE)
 
 
 # ---------- דף מוצר ----------

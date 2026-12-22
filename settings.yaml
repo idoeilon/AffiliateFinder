@@ -317,6 +317,16 @@ telegram_channel:
   id: "@shoppingtime_il"
   enabled: false
   whatsapp_copy: false
+  # השורה האחרונה בכל כיתוב בפייסבוק ובאינסטגרם. כיבוי: false (או telegram_caption_line_enabled ב-add-on).
+  # גם url ריק מכבה אותה.
+  caption_line_enabled: true
+  caption_line: "דילים יומיים בטלגרם 👈 @shoppingtime_il"
+
+social:
+  # הפרופילים שלנו ברשתות: sameAs ב-JSON-LD (Organization) בדף הבית של הקטלוג. רק https. ריק = לא נכנס.
+  instagram: ""            # למלא: https://www.instagram.com/<שם המשתמש>/
+  facebook: "https://www.facebook.com/122810855075215"   # לפי publish.facebook_page_id
+  telegram: "https://t.me/shoppingtime_il"
 
 finance:
   # כספים לדוח היומי: הכנסה (עמלות מ-aliexpress.affiliate.order.list), עלות ורווח,

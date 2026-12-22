@@ -642,9 +642,11 @@ class ApprovalBot:
         platforms = self.platforms()
         fb = ig = None
         fb_error = ig_error = ""
+        from src.publish.channel import caption_line, end_with_line
+        last_line = caption_line(self.channel_cfg)   # "דילים יומיים בטלגרם" בסוף כל כיתוב
         if "facebook" in platforms and not row.get("fb_video_id"):
             try:
-                fb = self.publisher.publish_facebook(video, data.get("facebook_post", ""),
+                fb = self.publisher.publish_facebook(video, end_with_line(data.get("facebook_post", ""), last_line),
                                                      self._first_comment(data))
                 queue.save_platform(self.db_path, row["id"], self.now_fn(), fb=fb)
                 log.info("טיוטה %d (%s) פורסמה בפייסבוק: %s", row["id"], row["product_id"], fb.get("url"))
@@ -655,7 +657,7 @@ class ApprovalBot:
             from src.content.writer import instagram_reel_caption
             try:
                 ig = self.publisher.publish_instagram(
-                    video, instagram_reel_caption(data, self.channel_cfg.get("url", "")))
+                    video, instagram_reel_caption(data, self.channel_cfg.get("url", ""), last_line))
                 queue.save_platform(self.db_path, row["id"], self.now_fn(), ig=ig)
                 log.info("טיוטה %d (%s) פורסמה באינסטגרם: %s", row["id"], row["product_id"], ig.get("url"))
             except Exception as exc:

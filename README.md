@@ -846,6 +846,11 @@ branch `main`, GitHub Pages). כבוי כברירת מחדל: `catalog_enabled` 
 - **SEO:** לכל דף מוצר title ותיאור ייחודיים בעברית, canonical ו-JSON-LD מסוג Product (שם, תמונות ומחיר
   בש"ח; בלי דירוגים וביקורות). `sitemap.xml` כולל `lastmod` לכל דף, ו-`robots.txt` פותח הכול לסריקה ומפנה
   ל-sitemap. תגית האימות של Google בדף הבית: `seo.google_verification` ב-settings.yaml.
+- **מנועי AI:** `robots.txt` מתיר בשמם GPTBot, OAI-SearchBot, ClaudeBot, PerplexityBot, Google-Extended ו-Bingbot.
+  `llms.txt` נבנה בכל פרסום: מה האתר, גילוי נאות, הדפים הראשיים ו-10 המוצרים עם הכי הרבה הזמנות. בדף הבית
+  JSON-LD מסוג Organization עם `sameAs` מ-`social` ב-settings.yaml (שדה ריק לא נכנס).
+- **"פרטי המוצר"** בכל דף מוצר, כטקסט (`src/publish/product_facts.py`, בלי מודל): מה זה פותר ולמי (לפי הקטגוריה),
+  מפרט משם המוצר בחנות (מידות, נפח, כמות, חומר) ומחיר. נתון שלא קיים לא נכתב.
 - **קבצים שלא נוצרו כאן** (למשל קובץ אימות של Google ב-repo) לא נמחקים: רק דפי מוצר שהמערכת דחפה נמחקים.
 - **פרטיות:** באתר הקטלוג הדפים המשפטיים תמיד נבנים, ודף הפרטיות מתאר את ה-localStorage של המועדפים,
   את החיפוש המקומי ושאין עוגיות מעקב או כלי מדידה. כדאי למלא את שדות `legal_*` (אחרת אזהרה בלוג).

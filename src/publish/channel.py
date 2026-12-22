@@ -11,6 +11,8 @@
 ההפניה לערוץ נוספת בזמן הפרסום (לא בכתיבת הטיוטה), כך שהיא חלה גם על טיוטות שכבר בתור:
 - פייסבוק: בתגובה הראשונה, מיד אחרי לינק המוצר
 - אינסטגרם: בכיתוב, שורה "📢 ערוץ טלגרם – הלינק בביו" (אחרי "הלינק בביו")
+- שתיהן: השורה האחרונה בכיתוב, caption_line ("דילים יומיים בטלגרם 👈 @shoppingtime_il").
+  כיבוי: caption_line_enabled: false, או telegram_caption_line_enabled ב-add-on
 """
 
 from __future__ import annotations
@@ -20,7 +22,8 @@ import logging
 
 log = logging.getLogger(__name__)
 
-CHANNEL_DEFAULTS = {"url": "", "id": "", "enabled": False, "whatsapp_copy": False}
+CHANNEL_DEFAULTS = {"url": "", "id": "", "enabled": False, "whatsapp_copy": False,
+                    "caption_line_enabled": True, "caption_line": "דילים יומיים בטלגרם 👈 @shoppingtime_il"}
 FB_CHANNEL_LINE = "📢 כל המציאות בערוץ הטלגרם: {url}"
 IG_CHANNEL_NOTE = "📢 ערוץ טלגרם – הלינק בביו"
 SHORT_LIMIT = 500        # הכיתוב הקצר בערוץ / בוואטסאפ
@@ -37,7 +40,8 @@ def channel_settings(config: dict, options: dict | None = None) -> dict:
     for key, option in (("url", "telegram_channel_url"), ("id", "telegram_channel_id")):
         if option in options:
             cfg[key] = str(options.get(option) or "")
-    for key, option in (("enabled", "telegram_channel_enabled"), ("whatsapp_copy", "whatsapp_copy_enabled")):
+    for key, option in (("enabled", "telegram_channel_enabled"), ("whatsapp_copy", "whatsapp_copy_enabled"),
+                        ("caption_line_enabled", "telegram_caption_line_enabled")):
         if options.get(option) is not None:
             cfg[key] = bool(options[option])
     cfg["url"], cfg["id"] = str(cfg["url"] or "").strip(), str(cfg["id"] or "").strip()
@@ -67,6 +71,20 @@ def instagram_note(caption: str, url: str) -> str:
         return f"{caption}\n{IG_CHANNEL_NOTE}"
     end = at + len(IG_BIO_NOTE)
     return f"{caption[:end]}\n{IG_CHANNEL_NOTE}{caption[end:]}"
+
+
+def caption_line(cfg: dict) -> str:
+    """השורה שסוגרת כל כיתוב. ריק = כבוי: caption_line_enabled, טקסט ריק, או בלי url של ערוץ."""
+    if not cfg.get("caption_line_enabled") or not cfg.get("url"):
+        return ""
+    return " ".join(str(cfg.get("caption_line") or "").split())
+
+
+def end_with_line(caption: str, line: str) -> str:
+    """הכיתוב עם line כשורה אחרונה (אחרי הגילוי הנאות). כבר בסוף, או line ריק - בלי שינוי."""
+    if not line or caption.rstrip().endswith(line):
+        return caption
+    return f"{caption.rstrip()}\n\n{line}".lstrip()
 
 
 # ---------- הטקסטים לערוץ ולוואטסאפ ----------
