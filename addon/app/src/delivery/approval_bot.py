@@ -656,8 +656,7 @@ class ApprovalBot:
         if "instagram" in platforms and not row.get("ig_media_id"):
             from src.content.writer import instagram_reel_caption
             try:
-                ig = self.publisher.publish_instagram(
-                    video, instagram_reel_caption(data, self.channel_cfg.get("url", ""), last_line))
+                ig = self.publisher.publish_instagram(video, instagram_reel_caption(data, last_line))
                 queue.save_platform(self.db_path, row["id"], self.now_fn(), ig=ig)
                 log.info("טיוטה %d (%s) פורסמה באינסטגרם: %s", row["id"], row["product_id"], ig.get("url"))
             except Exception as exc:

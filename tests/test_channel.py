@@ -11,6 +11,7 @@ from tests.test_instagram import FakeBothPublisher, setup
 
 URL = "https://t.me/shoppingtime_il"
 LINE = "דילים יומיים בטלגרם 👈 @shoppingtime_il"
+OLD_NOTE = "📢 ערוץ טלגרם – הלינק בביו"      # הוסרה ב-0.20.4
 CFG = {"url": URL, "id": "@shoppingtime_il", "enabled": True, "whatsapp_copy": True}
 DATA = {"source": "aliexpress", "short_name": "מתקן לספוג",
         "affiliate_url": "https://s.click.aliexpress.com/e/_abc",
@@ -74,14 +75,11 @@ def test_facebook_comment_line_right_after_product_link():
     assert channel.facebook_comment(comment, "") == comment
 
 
-def test_instagram_caption_line_after_bio_and_kept_when_trimmed():
-    caption = instagram_reel_caption(DATA, URL)
-    assert "🔗 הלינק בביו\n📢 ערוץ טלגרם – הלינק בביו" in caption
-    assert instagram_reel_caption(DATA, "") == instagram_reel_caption(DATA)
-    assert "ערוץ טלגרם" not in instagram_reel_caption(DATA)
-    long = dict(DATA, reel_caption="א" * 3000 + "\n\n🔗 הלינק בביו\n\n#מטבח")
-    trimmed = instagram_reel_caption(long, URL)
-    assert len(trimmed) <= IG_CAPTION_LIMIT and "📢 ערוץ טלגרם – הלינק בביו" in trimmed and "דמות AI" in trimmed
+def test_instagram_caption_mentions_telegram_only_in_last_line():
+    caption = instagram_reel_caption(DATA, LINE)
+    assert caption == f"{DATA['reel_caption']}\n\n{LINE}"
+    assert OLD_NOTE not in caption and caption.count("טלגרם") == 1
+    assert instagram_reel_caption(DATA) == DATA["reel_caption"]      # בלי שורה: בלי טלגרם בכלל
 
 
 # ---------- הטקסטים לערוץ ולוואטסאפ ----------
@@ -138,16 +136,16 @@ def test_share_failure_is_reported_and_retried_next_time(tmp_path):
 
 # ---------- בבוט: אחרי הצלחה ב-Meta ----------
 
-def test_bot_publish_adds_channel_lines_and_posts_after_meta(tmp_path):
+def test_bot_publish_adds_channel_line_and_posts_after_meta(tmp_path):
     pub = FakeBothPublisher()
     db, draft_id, session, bot = setup(tmp_path, pub)
     ch = FakeSender()
-    bot.channel_cfg, bot.channel_sender = dict(CFG), ch
+    bot.channel_cfg, bot.channel_sender = channel.channel_settings({"telegram_channel": CFG}, {}), ch
     assert bot.publish_due() == 1
     comment = pub.calls[0][2]
     assert f"📢 כל המציאות בערוץ הטלגרם: {URL}" in comment
     assert comment.index("http") < comment.index("📢") < comment.index("#פרסומת")
-    assert "📢 ערוץ טלגרם – הלינק בביו" in pub.ig_calls[0][1]
+    assert OLD_NOTE not in pub.ig_calls[0][1] and pub.ig_calls[0][1].endswith(f"\n{LINE}")
     assert len(ch.texts) == 1 and "דמות AI" in ch.texts[0]          # reel.mp4 לא קיים: טקסט
     texts = [c.get("text", "") for c in session.of("sendMessage")]
     assert any("להעתקה לערוץ הוואטסאפ" in t for t in texts)
@@ -192,6 +190,7 @@ def test_facebook_and_instagram_captions_end_with_channel_line(tmp_path):
     for caption in (fb, ig):
         assert caption.split("\n")[-1] == LINE and caption.count(LINE) == 1
         assert "#פרסומת" in caption and "דמות AI" in caption
+    assert OLD_NOTE not in ig and "🔗 הלינק בביו" in ig
     assert fb == f"{data['facebook_post']}\n\n{LINE}"
 
 
@@ -214,7 +213,7 @@ def test_channel_line_off(tmp_path, section, options):
 
 def test_channel_line_survives_instagram_trim_and_is_not_doubled():
     long = dict(DATA, reel_caption="א" * 3000 + "\n\n🔗 הלינק בביו\n\n#מטבח")
-    caption = instagram_reel_caption(long, URL, LINE)
+    caption = instagram_reel_caption(long, LINE)
     assert len(caption) <= IG_CAPTION_LIMIT and caption.endswith(f"\n{LINE}")
     assert "דמות AI" in caption and "הלינק בביו" in caption
     assert channel.end_with_line(caption, LINE) == caption

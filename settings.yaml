@@ -309,7 +309,7 @@ engagement:
 
 telegram_channel:
   # ערוץ הטלגרם (src/publish/channel.py). options של ה-add-on גוברים; שדה ריק = לא מוסיפים כלום.
-  # url: בתגובה הראשונה בפייסבוק אחרי לינק המוצר, ושורה "📢 ערוץ טלגרם – הלינק בביו" באינסטגרם.
+  # url: בתגובה הראשונה בפייסבוק אחרי לינק המוצר. באינסטגרם: רק caption_line בסוף הכיתוב.
   # id: לאן הבוט מפרסם (הבוט צריך להיות מנהל בערוץ).
   # enabled (פיצ'ר telegram_channel): כל פוסט שפורסם ב-Meta נשלח גם לערוץ - וידאו, כיתוב קצר,
   #   לינק וגילוי נאות. whatsapp_copy (פיצ'ר whatsapp_copy): הודעה מוכנה להעתקה לערוץ הוואטסאפ.
@@ -324,7 +324,7 @@ telegram_channel:
 
 social:
   # הפרופילים שלנו ברשתות: sameAs ב-JSON-LD (Organization) בדף הבית של הקטלוג. רק https. ריק = לא נכנס.
-  instagram: ""            # למלא: https://www.instagram.com/<שם המשתמש>/
+  instagram: "https://www.instagram.com/shoppingtime.il/"
   facebook: "https://www.facebook.com/122810855075215"   # לפי publish.facebook_page_id
   telegram: "https://t.me/shoppingtime_il"
 
