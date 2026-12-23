@@ -10,8 +10,7 @@
 
 ההפניה לערוץ נוספת בזמן הפרסום (לא בכתיבת הטיוטה), כך שהיא חלה גם על טיוטות שכבר בתור:
 - פייסבוק: בתגובה הראשונה, מיד אחרי לינק המוצר
-- אינסטגרם: בכיתוב, שורה "📢 ערוץ טלגרם – הלינק בביו" (אחרי "הלינק בביו")
-- שתיהן: השורה האחרונה בכיתוב, caption_line ("דילים יומיים בטלגרם 👈 @shoppingtime_il").
+- פייסבוק ואינסטגרם: השורה האחרונה בכיתוב, caption_line ("דילים יומיים בטלגרם 👈 @shoppingtime_il").
   כיבוי: caption_line_enabled: false, או telegram_caption_line_enabled ב-add-on
 """
 
@@ -25,7 +24,6 @@ log = logging.getLogger(__name__)
 CHANNEL_DEFAULTS = {"url": "", "id": "", "enabled": False, "whatsapp_copy": False,
                     "caption_line_enabled": True, "caption_line": "דילים יומיים בטלגרם 👈 @shoppingtime_il"}
 FB_CHANNEL_LINE = "📢 כל המציאות בערוץ הטלגרם: {url}"
-IG_CHANNEL_NOTE = "📢 ערוץ טלגרם – הלינק בביו"
 SHORT_LIMIT = 500        # הכיתוב הקצר בערוץ / בוואטסאפ
 CAPTION_LIMIT = 1024     # מגבלת כיתוב לסרטון בטלגרם
 STATE_POSTED = "channel_post:{id}"
@@ -59,18 +57,6 @@ def facebook_comment(comment: str, url: str) -> str:
     at = next((i for i, text in enumerate(lines) if "http" in text), len(lines) - 1)
     lines.insert(at + 1, line)
     return "\n".join(lines)
-
-
-def instagram_note(caption: str, url: str) -> str:
-    """שורת הערוץ בכיתוב באינסטגרם, אחרי "🔗 הלינק בביו" (או בסוף). בלי url - בלי שינוי."""
-    if not url or IG_CHANNEL_NOTE in caption:
-        return caption
-    from src.content.writer import IG_BIO_NOTE
-    at = caption.find(IG_BIO_NOTE)
-    if at < 0:
-        return f"{caption}\n{IG_CHANNEL_NOTE}"
-    end = at + len(IG_BIO_NOTE)
-    return f"{caption[:end]}\n{IG_CHANNEL_NOTE}{caption[end:]}"
 
 
 def caption_line(cfg: dict) -> str:

@@ -83,6 +83,13 @@ def test_home_organization_same_as_from_settings():
     assert "Organization" not in catalog.build_product(an_item(), cfg)
 
 
+def test_home_same_as_includes_our_instagram():
+    config = yaml.safe_load(Path("settings.yaml").read_text(encoding="utf-8"))
+    assert config["social"]["instagram"] == "https://www.instagram.com/shoppingtime.il/"
+    data = json_ld(catalog.build_home(two_items(), bio_page.bio_settings(config)))
+    assert data["sameAs"] == [config["social"][name] for name in ("instagram", "facebook", "telegram")]
+
+
 def test_organization_skips_empty_and_non_https():
     cfg = {**SITE_URL, "social": {"instagram": "", "facebook": "javascript:x", "telegram": "https://t.me/a"}}
     assert json_ld(catalog.build_home([], cfg))["sameAs"] == ["https://t.me/a"]
