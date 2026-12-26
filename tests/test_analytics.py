@@ -36,8 +36,14 @@ class FakeInsightsGraph:
         if path.endswith("/video_insights"):
             if "fb_views" in self.denied:
                 return self._error("(#10) Application does not have permission for this action")
+            if params["metric"] == "post_video_avg_time_watched":
+                return self._resp({"data": [{"name": "post_video_avg_time_watched", "values": [{"value": 6500}]}]})
             return self._resp({"data": [{"name": "blue_reels_play_count", "values": [{"value": self.views}]}]})
+        if params == {"fields": "length"}:
+            return self._resp({"length": 20.0, "id": path})
         if path.startswith("PAGE1_"):
+            if params["fields"].startswith("reactions"):
+                return self._resp({"reactions": {"data": [], "summary": {"total_count": 7}}, "id": path})
             if params["fields"].startswith("comments"):
                 return self._resp({"comments": {"data": [], "summary": {"total_count": 4}}, "id": path})
             if "fb_shares" in self.denied:
@@ -49,7 +55,7 @@ class FakeInsightsGraph:
             if bad:
                 return self._error(f"(#100) metric[0] must be one of the following values: {bad[0]}")
             values = {"views": self.views * 2, "reach": 150, "likes": 12, "comments": 3, "saved": 5,
-                      "shares": 2}
+                      "shares": 2, "ig_reels_avg_watch_time": 8000}
             return self._resp({"data": [{"name": m, "period": "lifetime", "values": [{"value": values[m]}]}
                                         for m in wanted]})
         raise AssertionError(f"unexpected {path}")
@@ -78,13 +84,15 @@ def test_collects_facebook_and_instagram_metrics(tmp_path):
     draft_id = published(db)
     graph = FakeInsightsGraph()
     saved = InsightsCollector(publisher(graph), db).collect(at(14, 21))
-    assert saved == {"facebook": 3, "instagram": 6, "posts": 1}
+    assert saved == {"facebook": 6, "instagram": 7, "posts": 1}
     metrics = latest_metrics(db)[draft_id]
-    assert metrics["facebook"] == {"views": 100, "comments": 4, "shares": 0}
+    assert metrics["facebook"] == {"views": 100, "comments": 4, "shares": 0,
+                                   "avg_watch_ms": 6500, "length_s": 20, "likes": 7}
     assert metrics["instagram"] == {"views": 200, "reach": 150, "likes": 12, "comments": 3,
-                                    "saves": 5, "shares": 2}
-    ig_calls = [c for c in graph.calls if c["path"] == "M1/insights"]
-    assert len(ig_calls) == 1  # בקשה אחת כשהכול עובד
+                                    "saves": 5, "shares": 2, "avg_watch_ms": 8000}
+    ig_calls = [c for c in graph.calls if c["path"] == "M1/insights"
+                and c["params"]["metric"] != "ig_reels_avg_watch_time"]
+    assert len(ig_calls) == 1  # בקשה אחת כשהכול עובד (זמן הצפייה בבקשה נפרדת)
     for call in graph.calls:
         assert TOKEN not in call["path"] and PAGE_TOKEN not in json.dumps(call["params"] or {})
 
@@ -96,8 +104,9 @@ def test_missing_or_denied_metrics_are_skipped_and_logged(tmp_path, caplog):
     collector.collect(at(14, 21))
     metrics = latest_metrics(db)[draft_id]
     assert "views" not in metrics["facebook"] and metrics["facebook"]["comments"] == 4
-    assert metrics["instagram"] == {"views": 200, "reach": 150, "likes": 12, "comments": 3}
-    assert set(collector.skipped) == {"facebook:views", "instagram:saves", "instagram:shares"}
+    assert metrics["instagram"] == {"views": 200, "reach": 150, "likes": 12, "comments": 3, "avg_watch_ms": 8000}
+    assert set(collector.skipped) == {"facebook:views", "facebook:avg_watch", "instagram:saves",
+                                      "instagram:shares"}
     assert "דולג" in caplog.text
 
 
@@ -185,7 +194,8 @@ class ReelsGraph(FakeInsightsGraph):
             metric = params["metric"]
             if "," in metric:
                 return self._error("(#100) Invalid metric combination")
-            value = {"blue_reels_play_count": 40, "fb_reels_total_plays": 57}[metric]
+            value = {"blue_reels_play_count": 40, "fb_reels_total_plays": 57,
+                     "post_video_avg_time_watched": 5000}[metric]
             return self._resp({"data": [{"name": metric, "values": [{"value": value}]}]})
         if path == "V1" and params == {"fields": "post_id"}:
             self.calls.append({"path": path, "params": params, "headers": headers})
@@ -242,7 +252,7 @@ def test_deleted_post_is_marked_and_not_polled_again(tmp_path, caplog):
     graph = DeletedIgGraph()
     with caplog.at_level("INFO"):
         saved = InsightsCollector(publisher(graph), db).collect(at(14, 21))
-    assert saved["facebook"] == 3 and saved["instagram"] == 0
+    assert saved["facebook"] == 6 and saved["instagram"] == 0
     assert not [r for r in caplog.records if r.levelname == "WARNING"]
     assert len([c for c in graph.calls if c["path"].startswith("M1")]) == 1   # בלי ניסיון metric-metric
     with queue._connect(db) as conn:
@@ -253,3 +263,44 @@ def test_deleted_post_is_marked_and_not_polled_again(tmp_path, caplog):
     InsightsCollector(publisher(graph), db).collect(at(15, 21))
     assert not [c for c in graph.calls if c["path"].startswith("M1")]
     assert any(c["path"] == "V1/video_insights" for c in graph.calls)   # פייסבוק ממשיך
+
+
+# ---------- רילס השבוע בדוח היומי ----------
+
+def test_weekly_reels_with_watch_percent_and_top_bottom(tmp_path):
+    from src.analytics.summary import reel_lines, reel_week
+    db = tmp_path / "db.sqlite"
+    ids = [published(db, str(i), when=at(12, 6 + i)) for i in range(3)]
+    old = published(db, "9", when=at(1, 9))                      # מחוץ לשבוע
+    for draft_id, views in zip(ids, [300, 1200, 40]):
+        save_metrics(db, draft_id, "facebook", {"views": views / 2, "avg_watch_ms": 10000, "length_s": 20,
+                                                "likes": 2, "comments": 1}, at(14, 21))
+        save_metrics(db, draft_id, "instagram", {"views": views / 2, "avg_watch_ms": 5000, "likes": 3,
+                                                 "saves": 4, "comments": 1}, at(14, 21))
+    save_metrics(db, old, "instagram", {"views": 99999}, at(14, 21))
+    reels = reel_week(db, at(14, 21))
+    assert [r["id"] for r in reels] == [ids[1], ids[0], ids[2]]
+    assert round(reels[0]["watch_s"], 1) == 7.5 and round(reels[0]["watch_pct"]) == 38   # משוקלל: (10+5)/2 מתוך 20
+    assert reels[0]["likes"] == 5 and reels[0]["saves"] == 4 and reels[0]["comments"] == 2
+    text = "\n".join(reel_lines(db, at(14, 21)))
+    assert "רילס ב-7 ימים" in text and text.count("• ") == 3
+    assert "⏱️ 38% (7.5ש')" in text and "🔖 4" in text and "🔗 0" in text
+    assert "🏆 הכי טוב:" in text and "🐢 הכי חלש:" in text and "(40)" in text
+
+
+def test_weekly_reels_without_length_show_seconds_and_no_data_no_section(tmp_path):
+    from src.analytics.summary import reel_lines
+    db = tmp_path / "db.sqlite"
+    assert reel_lines(db, at(14, 21)) == []
+    draft_id = published(db)
+    save_metrics(db, draft_id, "instagram", {"views": 50, "avg_watch_ms": 4200}, at(14, 21))
+    text = "\n".join(reel_lines(db, at(14, 21)))
+    assert "⏱️ 4.2ש'" in text and "🏆" not in text               # ריל אחד: בלי טוב / חלש
+
+
+def test_daily_report_includes_weekly_reels(tmp_path):
+    from src.delivery.report import build_report
+    db = tmp_path / "db.sqlite"
+    draft_id = published(db)
+    save_metrics(db, draft_id, "instagram", {"views": 50, "saves": 2}, at(14, 21))
+    assert "רילס ב-7 ימים" in build_report(db, at(14, 21))

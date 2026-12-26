@@ -9,6 +9,8 @@
   shares   - GET /{page_id}_{post_id}?fields=shares
 אינסטגרם (Reel):
   GET /{media_id}/insights?metric=views,reach,likes,comments,saved,shares
+  + זמן צפייה ממוצע: ig_reels_avg_watch_time / post_video_avg_time_watched, אורך הריל (length)
+    ולייקים בפייסבוק (reactions) - כל אחד בבקשה נפרדת
   (בקשה אחת; אם נכשלה - metric אחד בכל פעם, כדי ש-metric בעייתי לא יפיל את השאר)
 
 כל metric שלא קיים או שאין עליו הרשאה - מדלגים עליו ורושמים לוג, בלי לקרוס.
@@ -39,6 +41,9 @@ CREATE TABLE IF NOT EXISTS post_metrics (
 
 LOOKBACK_DAYS = 14
 FB_VIEWS_METRICS = ("blue_reels_play_count", "fb_reels_total_plays")
+# זמן צפייה ממוצע (מילישניות) - בקשה נפרדת, כדי שלא יפיל את שאר ה-metrics
+FB_WATCH_METRIC = "post_video_avg_time_watched"
+IG_WATCH_METRIC = "ig_reels_avg_watch_time"
 IG_METRICS = {"views": "views", "reach": "reach", "likes": "likes", "comments": "comments",
               "saved": "saves", "shares": "shares"}   # שם ב-API -> השם אצלנו
 
@@ -259,6 +264,55 @@ class InsightsCollector:
                 self._skip("instagram", IG_METRICS[name], str(media_id), exc)
         return values
 
+    # ---------- זמן צפייה, אורך ולייקים ----------
+
+    def watch(self, row: dict, platform: str) -> dict[str, float]:
+        """avg_watch_ms (זמן צפייה ממוצע), ובפייסבוק גם length_s (אורך הריל) ו-likes (תגובות רגש).
+        כל ערך בבקשה משלו; מה שלא קיים / אין הרשאה - מדלגים ורושמים לוג."""
+        from src.publish.meta import MetaError
+        get = self.publisher._request
+        out: dict[str, float] = {}
+
+        def pick(data: dict, name: str) -> float | None:
+            for item in data.get("data") or []:
+                if item.get("name") == name:
+                    return _insight_value(item)
+            return None
+
+        if platform == "instagram":
+            media_id = str(row["ig_media_id"])
+            try:
+                value = pick(get("GET", f"{media_id}/insights", self.publisher.token,
+                                 params={"metric": IG_WATCH_METRIC}), IG_WATCH_METRIC)
+                if value is not None:
+                    out["avg_watch_ms"] = value
+            except MetaError as exc:
+                self._skip("instagram", "avg_watch", media_id, exc)
+            return out
+        token = self.publisher.page_token()
+        video_id = str(row["fb_video_id"])
+        try:
+            value = pick(get("GET", f"{video_id}/video_insights", token, params={"metric": FB_WATCH_METRIC}),
+                         FB_WATCH_METRIC)
+            if value is not None:
+                out["avg_watch_ms"] = value
+        except MetaError as exc:
+            self._skip("facebook", "avg_watch", video_id, exc)
+        try:
+            length = get("GET", video_id, token, params={"fields": "length"}).get("length")
+            if length:
+                out["length_s"] = float(length)
+        except MetaError as exc:
+            self._skip("facebook", "length", video_id, exc)
+        if row.get("fb_post_id"):
+            target = f"{self.publisher.page_id}_{row['fb_post_id']}"
+            try:
+                data = get("GET", target, token, params={"fields": "reactions.limit(0).summary(true)"})
+                out["likes"] = ((data.get("reactions") or {}).get("summary") or {}).get("total_count", 0)
+            except MetaError as exc:
+                self._skip("facebook", "likes", target, exc)
+        return out
+
     # ---------- הכול ----------
 
     def collect(self, now: datetime, days: int = LOOKBACK_DAYS) -> dict[str, int]:
@@ -280,6 +334,10 @@ class InsightsCollector:
                 except Exception as exc:  # כשל לא צפוי בפוסט אחד לא עוצר את השאר
                     log.warning("אנליסט: %s לטיוטה %s נכשל (%s)", platform, row["id"], exc)
                     continue
+                try:
+                    values = {**self.watch(row, platform), **values}
+                except Exception as exc:  # זמן צפייה הוא תוספת: כשל בו לא מפיל את הצפיות
+                    log.warning("אנליסט: זמן צפייה (%s) לטיוטה %s נכשל (%s)", platform, row["id"], exc)
                 if values:
                     save_metrics(self.db_path, row["id"], platform, values, now)
                     saved[platform] += len(values)
