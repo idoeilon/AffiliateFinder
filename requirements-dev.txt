@@ -1,6 +1,7 @@
 -r requirements.txt
 pytest>=8.0
-# בחירת חלון בלי עיניים עצומות לספריית נועה מדברת (src/avatar/eyes.py, scripts/talk_library_v2.py) - במחשב
-# הפיתוח בלבד. להתקין בלי תלויות, כדי לא להוסיף opencv-contrib שמתנגש ב-opencv-python:
-#   pip install --no-deps mediapipe==1.5.0 absl-py "flatbuffers~=25.9" sounddevice cffi pycparser matplotlib
-# המודל: face_landmarker.task (mediapipe-models) ב-output/models/
+# בדיקת העיניים / הפה לספריית נועה מדברת (src/avatar/landmarks.py, eyes.py, mouth.py) - במחשב הפיתוח בלבד:
+# Face Mesh V2 ב-ONNX דרך onnxruntime (חתום, נטען גם עם Smart App Control) + YuNet של OpenCV. בלי mediapipe:
+# ה-DLL שלו לא חתום ו-Windows חוסם אותו.
+#   pip install opencv-python onnxruntime numpy
+# המודל (face_mesh_v2.onnx, ~4.9MB) יורד בפעם הראשונה ל-output/models/ ונבדק מול SHA-256 קבוע.

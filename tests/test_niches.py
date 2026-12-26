@@ -31,7 +31,7 @@ def test_settings_has_home_categories_and_even_split():
     niches = {c["name"]: c["niche"] for c in ali["categories"]}
     assert HOME_CATEGORIES <= {name for name, niche in niches.items() if niche == "home"}
     assert "kitchen_tools" in niches and niches["kitchen_tools"] == "kitchen"
-    assert config["pipeline"]["niche_split"] == {"kitchen": 50, "home": 50}
+    assert config["pipeline"]["niche_split"] == {"kitchen": 50, "home": 50, "gift": 10}   # gift = קוביות בנייה (wildcard)
     # רשת הביטחון הקיימת נשמרה
     excluded = set(ali["filters"]["exclude_keywords"])
     assert {"shoe", "auto", "phone", "toy", "jewelry", "clothing"} <= excluded

@@ -10,10 +10,12 @@ neutral: תמונת בסיס ניטרלית (assets/avatar/noa_neutral.png) מ-n
 (Nano Banana ב-fal): אותה אישה בדיוק, הבעה ניטרלית ופה סגור, בלי חיוך. בדיקת זהות (SFace >= 0.60).
 library: קליפים של Veo 3.1 Fast (בלי אודיו, 4 שניות, 9:16) מהתמונה הניטרלית, 2 לכל רגש
 (problem / curious / fact / excited), עם הפרומפט וה-negative של נועה מדברת. כל קליפ עובר בדיקת זהות
-(SFace מול noa_canonical.png, סף 0.60); מה שנכשל לא נכנס לספרייה (נשמר ב-output/talk_library_rejected
+(SFace מול noa_canonical.png, סף 0.60) ובדיקת עיניים על כל הקליפ (src/avatar/eyes.py: לא יותר מ-0.15s
+עצומות ברצף ו-10% מהפריימים); מה שנכשל לא נכנס לספרייה (נשמר ב-output/talk_library_rejected
 לעיון). התוצאה: assets/avatar/talk_library/ עם talk_library.yaml (קובץ, רגש, תיאור, ציון זהות, אורך,
 מיקום הפנים).
-reaction: קליפ התגובה "רגע!" (assets/avatar/reactions/wait.mp4) מחדש, עם בדיקת זהות. את זמני
+reaction: קליפ התגובה "רגע!" (assets/avatar/reactions/wait.mp4) מחדש, עם בדיקת זהות ועיניים.
+בדיקת העיניים חייבת לרוץ (Face Mesh V2 ב-ONNX): אם היא לא יכולה - עוצרים לפני כל קריאה בתשלום (קוד 2). את זמני
 המחוות ב-wait.yaml מעדכנים אחרי בדיקת פריימים, ואת הפנים עם scripts/annotate_faces.py.
 
 תקרת עלות (--cap): לפני כל קריאה ל-Veo בודקים שהיא לא תעבור את התקרה; אם כן - עוצרים ומדווחים.
@@ -34,7 +36,8 @@ sys.path.insert(0, str(ROOT))
 
 import yaml  # noqa: E402
 
-from src.avatar import identity  # noqa: E402
+from src.avatar import eyes, identity, landmarks  # noqa: E402
+from src.avatar.landmarks import LandmarkError  # noqa: E402
 from src.avatar.fal import AvatarError, FalAvatar  # noqa: E402
 from src.avatar.talk import EMOTIONS, VEO_NEGATIVE, VEO_PROMPT  # noqa: E402
 from src.lab.talk import jpeg_data_uri  # noqa: E402
@@ -207,6 +210,7 @@ def make_library(cap: float, emotions: list[str] | None = None) -> int:
     if not NEUTRAL.exists():
         print("חסרה noa_neutral.png - קודם: make_talk_library.py neutral")
         return 1
+    mesh = landmarks.load()               # לפני כל קריאה בתשלום; LandmarkError = עוצרים (ב-main)
     fal = fal_client()
     matcher = identity.FaceMatcher(IMAGE)
     budget = Budget(cap)
@@ -234,7 +238,11 @@ def make_library(cap: float, emotions: list[str] | None = None) -> int:
                 break
             result = identity.check_clip(clip, matcher, THRESHOLD, 8)
             print(f"  {name}: {result.text()}")
-            if not result.ok:
+            seen = eyes.check_clip(clip, mesh) if result.ok else None
+            if seen is not None:
+                print(f"  {name}: עיניים עצומות {seen.closed_share:.0%} (רצף {seen.closed_run:.2f}s)"
+                      + (f" - {'; '.join(seen.reasons)}" if seen.reasons else ""))
+            if not result.ok or not seen.ok:
                 clip.replace(REJECTED / f"{clip.stem}_{attempt}.mp4")
                 failed.append(variant)
                 continue
@@ -262,6 +270,7 @@ def write_index(index: Path, rows: list[dict]) -> None:
 
 
 def make_reaction(cap: float) -> int:
+    mesh = landmarks.load()               # לפני כל קריאה בתשלום
     fal = fal_client()
     matcher = identity.FaceMatcher(IMAGE)
     budget = Budget(cap)
@@ -276,7 +285,10 @@ def make_reaction(cap: float) -> int:
         return 1
     result = identity.check_clip(clip, matcher, THRESHOLD, 8)
     print(result.text())
-    if not result.ok:
+    seen = eyes.check_clip(clip, mesh)
+    print(f"עיניים עצומות {seen.closed_share:.0%} (רצף {seen.closed_run:.2f}s)"
+          + (f" - {'; '.join(seen.reasons)}" if seen.reasons else ""))
+    if not result.ok or not seen.ok:
         print(f"הקליפ לא בשימוש ({clip})")
         return 1
     shutil.copyfile(clip, REACTION)
@@ -315,4 +327,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except LandmarkError as exc:          # גם באמצע ריצה: עוצרים, לא מעבירים קליפ בלי מדידה
+        print(landmarks.STOP.format(reason=exc))
+        sys.exit(2)

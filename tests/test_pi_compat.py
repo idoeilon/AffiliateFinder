@@ -1,8 +1,8 @@
 """תאימות ל-Pi: ה-add-on רץ על HA OS, aarch64, Alpine (musl).
 
-ל-mediapipe ול-OpenCV אין wheel ל-aarch64 musl, ו-numpy לא ב-requirements.txt. הקוד של הייצור (ריצת התוכן,
-/check, נועה מדברת / lip-sync) חייב להיטען ולעבוד בלעדיהם. mediapipe נטען רק בתוך src/avatar/eyes.measure
-(סקריפטים של בניית הספרייה במחשב הפיתוח), ו-cv2 רק עם fallback (בלי SFace - השוואה לקליפ המאומת).
+ל-OpenCV ול-onnxruntime אין wheel ל-aarch64 musl, ו-numpy לא ב-requirements.txt. הקוד של הייצור (ריצת התוכן,
+/check, נועה מדברת / lip-sync) חייב להיטען ולעבוד בלעדיהם. Face Mesh (src/avatar/landmarks.py) נטען רק בתוך
+eyes.measure / mouth.measure (סקריפטים של בניית הספרייה וה-lab במחשב הפיתוח), ו-cv2 רק עם fallback (בלי SFace - השוואה לקליפ המאומת).
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ def test_production_imports_without_mediapipe_or_opencv():
     assert out.returncode == 0, out.stderr[-3000:]
     result = json.loads(out.stdout.strip().splitlines()[-1])
     for module in ("main", "src.content.runner", "src.avatar.talk", "src.avatar.identity", "src.avatar.fal",
-                   "src.avatar.eyes", "src.supervisor.health", "src.core.noa_identity", "src.voice.elevenlabs"):
+                   "src.avatar.eyes", "src.avatar.landmarks", "src.supervisor.health", "src.core.noa_identity", "src.voice.elevenlabs"):
         assert module in result["loaded"]
     assert result["blocked_loaded"] == []
     extra = {n for n in result["third"] if not n.startswith("_")} - ALLOWED_THIRD_PARTY
@@ -115,8 +115,8 @@ def test_check_noa_voice_runs_on_pi_without_dev_packages():
 
 @pytest.fixture
 def no_cv(monkeypatch):
-    """כמו על ה-Pi: import cv2 / mediapipe נכשל."""
-    for name in ("cv2", "mediapipe", "mediapipe.tasks", "mediapipe.tasks.python"):
+    """כמו על ה-Pi: import cv2 / onnxruntime / mediapipe נכשל."""
+    for name in ("cv2", "onnxruntime", "mediapipe", "mediapipe.tasks", "mediapipe.tasks.python"):
         monkeypatch.setitem(sys.modules, name, None)
 
 
@@ -139,11 +139,12 @@ def test_identity_check_falls_back_without_opencv(no_cv, tmp_path):
     assert used == ["problem_1"]
 
 
-def test_eyes_needs_mediapipe_only_when_measuring(no_cv, tmp_path):
-    from src.avatar import eyes
+def test_eyes_need_opencv_only_when_measuring(no_cv, tmp_path):
+    from src.avatar import eyes, landmarks, mouth
     assert eyes.ear([(0, 0), (1, 1), (2, 1), (3, 0), (2, -1), (1, -1)]) == pytest.approx(2 / 3)
-    with pytest.raises(ImportError):
-        eyes.measure(tmp_path / "clip.mp4", tmp_path / "face_landmarker.task")
+    with pytest.raises(landmarks.LandmarkError, match="cv2"):     # שגיאה ברורה, אף פעם לא "עבר"
+        eyes.measure(tmp_path / "clip.mp4")
+    assert not mouth.available()                                    # שער הסנכרון: לא נמדד (כמו קודם)
 
 
 def test_requirements_have_no_dev_only_packages():

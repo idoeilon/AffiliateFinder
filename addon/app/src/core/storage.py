@@ -88,6 +88,36 @@ def save_sqlite(products: list[Product], db_path: Path, run_at: str) -> None:
             )
 
 
+CANDIDATES_SCHEMA = """
+CREATE TABLE IF NOT EXISTS candidates_seen (
+    source TEXT NOT NULL,
+    id TEXT NOT NULL,
+    first_seen TEXT,
+    last_seen TEXT,
+    times INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (source, id)
+);
+"""
+
+
+def record_candidates(products: list[Product], db_path: Path, run_at: str) -> tuple[int, int]:
+    """כל מועמד שעבר סינון נרשם (רעננות האיתור). מחזיר (חדשים, נראו כבר).
+
+    "נראה כבר" = היה מועמד בריצה קודמת, או נשמר אי פעם בטבלת products (היסטוריה מלפני הטבלה הזו)."""
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    keys = list(dict.fromkeys((p.source, p.id) for p in products))
+    with sqlite3.connect(db_path, timeout=30) as conn:
+        conn.executescript(SCHEMA + CANDIDATES_SCHEMA)
+        known = {tuple(r) for r in conn.execute("SELECT source, id FROM candidates_seen")}
+        known |= {tuple(r) for r in conn.execute("SELECT source, id FROM products")}
+        new = [k for k in keys if k not in known]
+        conn.executemany(
+            "INSERT INTO candidates_seen (source, id, first_seen, last_seen, times) VALUES (?, ?, ?, ?, 1) "
+            "ON CONFLICT(source, id) DO UPDATE SET last_seen = excluded.last_seen, times = times + 1",
+            [(s, i, run_at, run_at) for s, i in keys])
+    return len(new), len(keys) - len(new)
+
+
 def save_csv(products: list[Product], output_dir: Path, run_at: str) -> Path:
     """כותב קובץ CSV עם חותמת זמן + עותק latest.csv. מחזיר את נתיב הקובץ המתוארך."""
     output_dir.mkdir(parents=True, exist_ok=True)

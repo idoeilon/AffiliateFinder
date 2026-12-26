@@ -132,8 +132,11 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     def job() -> RunResult:
-        # בונים מקורות מחדש בכל ריצה, כדי לקלוט שינויי מפתחות
-        run_config = seasonal_config(config)
+        # בונים מקורות מחדש בכל ריצה, כדי לקלוט שינויי מפתחות. קודם תוכנית היום (סבב ביטויים /
+        # מזהים / ערוץ, src/core/discovery.py) ואחריה הביטויים העונתיים - שתמיד נכנסים
+        from datetime import date
+        from src.core import discovery
+        run_config = seasonal_config(discovery.apply(config, date.today()))
         sources = build_sources(names, run_config)
         return run_pipeline(sources, run_config, output_dir, top_n)
 
@@ -182,7 +185,12 @@ def main(argv: list[str] | None = None) -> int:
                    "כבוי (content)" if not content_on() else "לא רץ (אין פלט טרי)")
         status = "✅" if result.saved else "⚠️"
         problems = "".join(f"\n• {html.escape(p)}" for p in result.problems[:5])
-        return f"{status} <b>/run הסתיים</b>\nאיתור: {len(result.products)} מוצרים · תוכן: {content}{problems}"
+        fresh = sum(f["new"] for f in result.freshness.values())
+        seen = sum(f["seen"] for f in result.freshness.values())
+        freshness = (f"\nמועמדים: {fresh} חדשים · {seen} נראו כבר" if result.freshness else "")
+        plan = f" · {html.escape(result.plan)}" if result.plan else ""
+        return (f"{status} <b>/run הסתיים</b>\nאיתור: {len(result.products)} מוצרים · תוכן: {content}"
+                f"{freshness}{plan}{problems}")
 
     if args.bot:
         bot = build_approval_bot(config, db_path, cycle=cycle_text)

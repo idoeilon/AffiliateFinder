@@ -22,6 +22,7 @@ pipeline:
   niche_split:
     kitchen: 50
     home: 50
+    gift: 10       # קוביות בנייה: רק wildcard (content.audience.wildcard_niches), לא בסבב הנישות היומי
 
 content:
   # מחולל התוכן "נועה מהמטבח". רץ אחרי האיתור היומי אם content_enabled ב-add-on,
@@ -123,6 +124,13 @@ content:
     model: claude-haiku-5-5
     effort: low
     core_share: 0.8
+    # נישות שנכנסות רק כ"מציאה חמה" (wildcard), אף פעם לא core ולא בסבב הנישות
+    wildcard_niches: [gift]
+  blocks:
+    # קוביות בנייה (src/content/blocks.py): כותרת + vision על תמונות המוצר, כל ספק = לא נכנס.
+    # מוצר חדש נבדק פעם אחת (נשמר ב-DB). עד vision_max_per_run חדשים בריצה, השאר - בריצות הבאות.
+    vision_model: claude-opus-5-5
+    vision_max_per_run: 6
   editor:
     enabled: true
     min_score: 7
@@ -404,6 +412,30 @@ seo:
   # (ערך ציבורי, לא סוד). ריק = בלי תגית.
   google_verification: "tYBVvcOU6taNtXj2rtqZ-SbqsOH4yhyXI6sbF5ujql0"
 
+discovery:
+  # רעננות האיתור (src/core/discovery.py): כל יום תוכנית אחרת, כדי שיגיעו מועמדים חדשים ולא אותם
+  # נמכרים מובילים. ה-cooldown (content.cooldown_days) לא משתנה.
+  #   keywords_per_day - כמה ביטויים מ-keyword_pool נוספים כל יום מעל keywords הקבועים (העונתיים תמיד נוספים)
+  #   category_id_pool - מזהי קטגוריה נוספים לסבב (מ-python main.py --list-categories)
+  #   sorts - סבב יומי: sales (חיפוש רגיל לפי מכירות), hot / newest (featuredpromo, חלון עמודים שזז).
+  #   ל-API אין מיון "חדש": ערך לא מוכר חוזר ל"רלוונטיות" (בעיקר מוצרים בלי מכירות).
+  enabled: true
+  keywords_per_day: 3
+  sorts: [sales, hot, newest]
+  feed_pages: 2
+  feed_depth: 20
+  feeds:
+    hot: {promotion_name: "DS_Home&Kitchen_bestsellers", category_ids: ["15", "39"]}
+    newest: {promotion_name: DS_NewArrivals, category_ids: ["15", "39"], depth: 10}   # ~650 מוצרים לבית
+  # מוצר מערוץ hot / newest -> הקטגוריה שלנו, לפי מזהה רמה 2 (ואם אין - רמה 1). בלי מיפוי = לא בנישה
+  category_map:
+    "200000920": kitchen_tools        # Kitchen,Dining & Bar
+    "1541": home_organization         # Home Storage & Organization
+    "3710": home_gadgets              # Home Decor
+    "200033149": cleaning             # Household Merchandises
+    "100000041": kitchen_appliances   # Kitchen Appliances
+    "39": lighting                    # Lights & Lighting (רמה 1)
+
 sources:
   # מקור דמה - לבדיקות. --dry-run מריץ אותו גם כשהוא כבוי כאן.
   mock:
@@ -463,23 +495,28 @@ sources:
         niche: kitchen
         category_ids: "200000920"
         keywords: kitchen tools gadgets
+        keyword_pool: [kitchen gadgets, vegetable chopper, peeler, garlic press, kitchen scissors, measuring spoons, silicone spatula, can opener]
       # keywords כרשימה = חיפוש נפרד לכל ביטוי, התוצאות מאוחדות
       - name: cookware
         niche: kitchen
         category_ids: "200000920"
         keywords: [pan, pot, wok, frying]
+        keyword_pool: [nonstick pan, saucepan, steamer basket, splatter screen, pot lid, egg pan]
       - name: bakeware
         niche: kitchen
         category_ids: "200000920"
         keywords: [baking, cake pan, muffin, silicone mold, cookie cutter, pastry]
+        keyword_pool: [baking mat, piping bag, bread mold, pie dish, cupcake liner, rolling pin]
       - name: coffee_tea
         niche: kitchen
         category_ids: "200000920"
         keywords: coffee tea
+        keyword_pool: [coffee filter, milk frother, tea infuser, french press, coffee scoop, espresso tamper]
       - name: kitchen_storage
         niche: kitchen
         category_ids: "200000920,1541"
         keywords: kitchen storage organizer
+        keyword_pool: [spice rack, food storage container, fridge organizer, bag clip, cutlery organizer, pantry storage]
       - name: kitchen_appliances
         niche: kitchen
         category_ids: "100000041"
@@ -488,23 +525,47 @@ sources:
         niche: home
         category_ids: "15"
         keywords: [cleaning brush, mop, microfiber cloth, lint remover, dust cleaner, squeegee]
+        keyword_pool: [scrub brush, cleaning gloves, window cleaner, sponge holder, drain cleaner, spray bottle]
+        category_id_pool: ["200033149", "100000038"]
       - name: home_organization
         niche: home
         category_ids: "1541"
         keywords: [storage box, closet organizer, drawer organizer, storage rack, hanger]
+        keyword_pool: [shoe rack, under bed storage, cable organizer, wall hook, storage basket, vacuum storage bag]
+        category_id_pool: ["200033149"]
       - name: bathroom
         niche: home
         category_ids: "15"
         keywords: [bathroom shelf, shower caddy, toothbrush holder, soap dispenser, toilet brush]
+        keyword_pool: [shower head, bath mat, towel rack, toothpaste dispenser, shower curtain hooks, bathroom organizer]
+        category_id_pool: ["200033149"]
       - name: laundry
         niche: home
         category_ids: "15,1541"
         keywords: [laundry basket, laundry bag, clothes drying rack, clothespin, ironing]
+        keyword_pool: [laundry hamper, sock drying rack, lint brush, wash bag, folding board, hanger clips]
+        category_id_pool: ["200033149"]
       - name: lighting
         niche: home
         category_ids: "39"
         keywords: [led night light, motion sensor light, led strip, cabinet light, desk lamp]
+        keyword_pool: [solar light, under cabinet light, smart bulb, plug in night light, closet light, ambient lamp]
+        category_id_pool: ["1504", "39050508", "202255001", "390501"]
       - name: home_gadgets
         niche: home
         category_ids: "15"
         keywords: home gadgets
+        keyword_pool: [household gadgets, home accessories, mini humidifier, electric lighter, door stopper, home decor ornament]
+        category_id_pool: ["3710", "200033149"]
+      # ---------- מתנות ----------
+      # 200001383 = Building & Construction Toys (תחת 26 Toys & Hobbies). רק עיצובים מקוריים:
+      # LEGO / לגו, זיכיונות, דמויות, מיני-פיגורות והעתקים נפסלים בכותרת וב-vision (src/content/blocks.py).
+      # בכיתובים ובקריינות: "קוביות בנייה" בלבד.
+      - name: building_blocks
+        niche: gift
+        category_ids: "200001383"
+        keywords: [building blocks flowers, building blocks bouquet, building blocks plant,
+                   building blocks house, building blocks car, building blocks desk decor]
+        keyword_pool: [building blocks succulent, building blocks bonsai, building blocks orchid,
+                       building blocks cherry blossom, building blocks pen holder]
+        allow_keywords: [toy, toys, vehicle]   # מתוך exclude_keywords - מותר רק בקטגוריה הזו

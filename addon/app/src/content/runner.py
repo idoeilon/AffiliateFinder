@@ -46,12 +46,40 @@ def structures_for_day(count: int, structures: list[str], day: datetime) -> list
     return [structures[(start + i) % len(structures)] for i in range(count)]
 
 
+def wildcard_niches(config: dict) -> list[str]:
+    """נישות שנכנסות רק כ-wildcard ("מציאה חמה"), לא לסבב הנישות היומי (למשל gift - קוביות בנייה)."""
+    return list(((config.get("content") or {}).get("audience") or {}).get("wildcard_niches") or [])
+
+
+def blocks_gate(products: list[Product], config: dict, db_path: Path, exclude: set, credentials: dict,
+                client, now: datetime, funnel=None) -> list[Product]:
+    """סטי קוביות בנייה: כותרת + vision (src/content/blocks.py). כל ספק = לא נכנס (fail closed)."""
+    from src.content import blocks
+    bcfg = (config.get("content") or {}).get("blocks") or {}
+
+    def factory():
+        if client is not None:
+            return client
+        key = credentials.get("anthropic_api_key")
+        return make_client(key) if key else None
+
+    kept, blocked = blocks.gate(products, db_path, exclude, factory, now,
+                                max_new=int(bcfg.get("vision_max_per_run", blocks.VISION_MAX_PER_RUN)),
+                                model=str(bcfg.get("vision_model", blocks.VISION_MODEL)))
+    for product_id, reason in blocked:
+        log.info("קוביות בנייה: %s נפסל - %s", product_id, reason)
+        if funnel is not None:
+            funnel.drop("קוביות", reason)
+    return kept
+
+
 def niche_rotation(config: dict, day: datetime) -> dict:
     """לסירוגין בין הנישות של niche_split, והנישה הראשונה מתחלפת מיום ליום (50/50 לאורך זמן)."""
     from src.core.niches import niche_map, niche_of
 
+    wildcard_only = set(wildcard_niches(config))
     niches = [k for k, v in ((config.get("pipeline") or {}).get("niche_split") or {}).items()
-              if float(v) > 0]
+              if float(v) > 0 and k not in wildcard_only]
     if len(niches) < 2:
         return {}
     mapping = niche_map(config)
@@ -706,6 +734,13 @@ def audience_selection(products: list[Product], config: dict, db_path: Path, cli
     fresh = [p for p in products if (p.source, p.id) not in exclude]
     decisions = audience.classify(fresh, client, db_path, acfg, now)
     core_pool, wild_pool = audience.split_pools(fresh, decisions)
+    from src.content import blocks
+    from src.core.niches import niche_map, niche_of
+    only_wild, mapping = set(wildcard_niches(config)), niche_map(config)
+    moved = [p for p in core_pool if blocks.is_blocks(p) or niche_of(p, mapping) in only_wild]
+    if moved:   # קוביות בנייה / מתנות: רק "מציאה חמה", אף פעם לא core
+        core_pool = [p for p in core_pool if p not in moved]
+        wild_pool = wild_pool + moved
     if funnel is not None:
         funnel.fit_pool = len(core_pool) + len(wild_pool)
         unknown = sum(1 for p in fresh if (p.source, p.id) not in decisions)
@@ -774,7 +809,10 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
     season = season_for(config, now)
     slot_types: dict[tuple[str, str], str] = {}
     if requested:
-        chosen = list(products)
+        chosen = blocks_gate(list(products), config, db_path, set(), credentials, client, now, funnel)
+        if len(chosen) < len(products):
+            reasons = [reason for (_, reason), _n in funnel.drops.items()] or ["קוביות בנייה"]
+            raise ContentError("המוצר לא נכנס לתוכן: " + "; ".join(reasons))
     else:
         # רק מוצרים עם עמלה מאומתת (productdetail.get החזיר אותם עם עמלה)
         unverified = [p for p in products if not p.commission_verified]
@@ -785,6 +823,7 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
         exclude = recently_posted(db_path, int(cfg["cooldown_days"]), now)
         funnel.drop("cooldown", f"פורסמו ב-{cfg['cooldown_days']} הימים האחרונים (cooldown)",
                     sum(1 for p in products if (p.source, p.id) in exclude))
+        products = blocks_gate(products, config, db_path, exclude, credentials, client, now, funnel)
         selection = dict(learning["selection"])
         if season.weights:  # לוח עונתי: כפול משקלי הלמידה (כבוי = בלי שינוי)
             from src.content.seasonal import combine_weights

@@ -335,7 +335,8 @@ python main.py --content             # מהטופ האחרון ב-DB, שליחה
 
 - **ספרייה לפי רגש v2** (`assets/avatar/talk_library/`): קליפי Veo 3.1 Fast ישר מהתמונה הקנונית (בלי
   אודיו), בפרומפט העדין מקובץ הזהות. מכל קליפ נשמר רק החלון הנקי: בלי עיניים עצומות בהתחלה (EAR עם
-  mediapipe, `src/avatar/eyes.py`) וזהות ≥0.75 מול הקנונית (`scripts/talk_library_v2.py`, במחשב הפיתוח).
+  Face Mesh V2 ב-ONNX, `src/avatar/landmarks.py` + `src/avatar/eyes.py`; אם הבדיקה לא יכולה לרוץ, סקריפטי
+  הספרייה עוצרים לפני כל תשלום) וזהות ≥0.75 מול הקנונית (`scripts/talk_library_v2.py`, במחשב הפיתוח).
   עכשיו: problem_1 (חצי חיוך וגבה מורמת). curious / fact / excited - בהמשך. הקליפים הקודמים (מ-noa_neutral)
   ב-`archive/talk_library_neutral/` (לא נכנסים ל-add-on).
 - **בכל ריל** (`src/avatar/talk.py`): הרגש לפי סוג ה-hook (בעיה מוכרת / POV → problem, שאלה / סקרנות →

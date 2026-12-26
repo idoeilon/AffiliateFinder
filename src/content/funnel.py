@@ -11,7 +11,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 # סדר השלבים בהודעה (כמו הסדר ב-run_content)
-STAGES = ["עמלה", "cooldown", "תמונות", "בחירה", "קהל", "כתיבה", "קול"]
+STAGES = ["עמלה", "cooldown", "קוביות", "תמונות", "בחירה", "קהל", "כתיבה", "קול"]
 
 
 @dataclass
