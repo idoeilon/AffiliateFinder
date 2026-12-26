@@ -6,7 +6,9 @@ Veo נוטה "לשחק" אנחה עם עיניים עצומות, בעיקר בה
 או יותר מ-10% מהפריימים עצומים, או זהות (חציון SFace מול הקנונית) מתחת ל-0.75. תמיד מדלגים על
 0.5 השניות הראשונות.
 
-המדידה (mediapipe face landmarker) רצה רק במחשב הפיתוח; בחירת החלון עצמה היא פונקציה טהורה.
+המדידה (Face Mesh V2 ב-ONNX דרך onnxruntime + YuNet, src/avatar/landmarks.py) רצה רק במחשב הפיתוח;
+בחירת החלון עצמה היא פונקציה טהורה. אם אי אפשר למדוד (ספרייה / מודל חסרים, קליפ שלא נקרא) - measure
+זורק LandmarkError, ואף פעם לא מחזיר "עבר": סקריפטים שבונים ספרייה עוצרים עם שגיאה ברורה.
 """
 
 from __future__ import annotations
@@ -14,11 +16,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-# נקודות העין ב-face mesh של mediapipe (478 נקודות): פינה, עליון, עליון, פינה, תחתון, תחתון
+# נקודות העין ב-face mesh (478 נקודות, אותו מספור כמו mediapipe): פינה, עליון, עליון, פינה, תחתון, תחתון
 RIGHT_EYE = (33, 160, 158, 133, 153, 144)
 LEFT_EYE = (362, 385, 387, 263, 373, 380)
 
-CLOSED_EAR = 0.18          # מתחת לזה העין נחשבת עצומה (כויל על קליפי Veo של נועה)
+# מתחת לזה העין נחשבת עצומה. 0.18 כויל עם mediapipe; עם ה-ONNX (חיתוך קצת אחר) ה-EAR יוצא מעט גבוה יותר.
+# 0.22 כויל 26.12.2026 על 5 קליפי ה-v2 שנמדדו ב-mediapipe: אותן הכרעות בכל החלונות, ובכל קליפ לפחות
+# אותו חלק של פריימים "עצומים" (אף פעם לא מקל יותר). ב-0.23 כבר נפסל i2v_2 שאושר.
+CLOSED_EAR = 0.22
 MAX_CLOSED_RUN = 0.15      # שניות ברצף
 MAX_CLOSED_SHARE = 0.10    # חלק מהפריימים בחלון
 MIN_IDENTITY = 0.75        # חציון הזהות בחלון מול noa_canonical
@@ -116,32 +121,31 @@ def best_window(frames: list[Frame], fps: float, length: float, duration: float)
     return best[1]
 
 
-def measure(video: Path, model: Path, matcher=None, identity_every: int = 3) -> tuple[list[Frame], float]:
-    """EAR לכל פריים של הקליפ (ממוצע שתי העיניים), וזהות SFace כל identity_every פריימים."""
-    import cv2
-    import mediapipe as mp
-    from mediapipe.tasks.python import BaseOptions
-    from mediapipe.tasks.python import vision
+def measure(video: Path, mesh=None, matcher=None, identity_every: int = 3) -> tuple[list[Frame], float]:
+    """EAR לכל פריים של הקליפ (ממוצע שתי העיניים), וזהות SFace כל identity_every פריימים.
 
+    mesh = landmarks.FaceMesh (נוצר כאן אם לא הועבר). זורק LandmarkError אם אי אפשר למדוד."""
+    import cv2
+
+    from src.avatar.landmarks import FaceMesh, LandmarkError
     from src.avatar.mouth import opening
 
-    options = vision.FaceLandmarkerOptions(base_options=BaseOptions(model_asset_path=str(model)),
-                                           running_mode=vision.RunningMode.VIDEO, num_faces=1)
+    mesh = mesh or FaceMesh()
     cap = cv2.VideoCapture(str(video))
+    if not cap.isOpened():
+        raise LandmarkError(f"בדיקת העיניים: לא הצלחתי לפתוח את {Path(video).name}")
     fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
     frames: list[Frame] = []
-    with vision.FaceLandmarker.create_from_options(options) as marker:
+    try:
         n = 0
         while True:
             ok, bgr = cap.read()
             if not ok:
                 break
             h, w = bgr.shape[:2]
-            image = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
-            found = marker.detect_for_video(image, int(n * 1000 / fps))
+            lm = mesh.detect(bgr)
             value = mouth = None
-            if found.face_landmarks:
-                lm = found.face_landmarks[0]
+            if lm:
                 pts = lambda idx: [(lm[i].x * w, lm[i].y * h) for i in idx]  # noqa: E731
                 value = round((ear(pts(RIGHT_EYE)) + ear(pts(LEFT_EYE))) / 2, 4)
                 mouth = round(opening(lm, w, h), 4)
@@ -151,5 +155,16 @@ def measure(video: Path, model: Path, matcher=None, identity_every: int = 3) -> 
                 score = None if score is None else round(score, 3)
             frames.append(Frame(round(n / fps, 4), value, score, mouth))
             n += 1
-    cap.release()
+    finally:
+        cap.release()
+    if not frames:
+        raise LandmarkError(f"בדיקת העיניים: אין פריימים ב-{Path(video).name}")
     return frames, fps
+
+
+def check_clip(video: Path, mesh=None, matcher=None) -> Window:
+    """כל הקליפ (אחרי SKIP_START) כחלון אחד, לקליפים שנכנסים לספרייה בשלמותם. זורק LandmarkError."""
+    frames, fps = measure(video, mesh, matcher)
+    if matcher is None:            # בלי מדידת זהות כאן (נבדקה בנפרד) - לא נפסל על זהות
+        frames = [Frame(f.t, f.ear, 1.0, f.mouth) for f in frames]
+    return judge(frames, fps, SKIP_START, len(frames) / fps)

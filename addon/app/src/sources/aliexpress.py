@@ -411,6 +411,43 @@ class AliExpressSource(AffiliateSource):
         log.info("aliexpress/%s: %d מוצרים", name, len(products))
         return products
 
+    def search_feed(self, feed: dict) -> list[Product]:
+        """ערוץ hot / newest (src/core/discovery.py): featuredpromo.products.get לכל מזהה ועמוד.
+
+        המוצר משויך לקטגוריה שלנו לפי category_map (מזהה רמה 2, ואם אין - רמה 1). מוצר בלי מיפוי
+        לא נכנס (לא בנישה). כשל בערוץ לא מפיל את הריצה - נרשם ללוג וחוזר מה שכבר נשלף."""
+        mapping = {str(k): v for k, v in (feed.get("category_map") or {}).items()}
+        page_size = int(self.opts["page_size"])
+        products: list[Product] = []
+        seen: set[str] = set()
+        skipped = 0
+        for category_id in feed.get("category_ids") or [None]:
+            for page in feed.get("pages") or [1]:
+                params = {**self._common_params(), "promotion_name": feed["promotion_name"],
+                          "sort": self.opts["sort"], "page_no": page, "page_size": page_size}
+                if category_id:
+                    params["category_id"] = category_id
+                try:
+                    result = self.call("aliexpress.affiliate.featuredpromo.products.get", params)
+                except AliExpressError as exc:
+                    log.warning("ערוץ %s (%s, עמוד %s) נכשל: %s", feed.get("name"), category_id, page, exc)
+                    break
+                raw_items = _as_list((result.get("products") or {}).get("product"))
+                for raw in raw_items:
+                    ours = (mapping.get(str(raw.get("second_level_category_id")))
+                            or mapping.get(str(raw.get("first_level_category_id"))))
+                    if not ours:
+                        skipped += 1
+                        continue
+                    product = parse_product(raw, ours)
+                    if product.id and product.id not in seen:
+                        seen.add(product.id)
+                        products.append(product)
+                if len(raw_items) < page_size:
+                    break
+        log.info("aliexpress/%s: %d מוצרים (%d מחוץ לנישות שלנו)", feed.get("name"), len(products), skipped)
+        return products
+
     def get_commissions(self, products: list[Product]) -> dict[str, float | None]:
         """עמלה אמיתית מ-productdetail.get, בקריאה אחת לכל קבוצה של עד 20 מוצרים.
 
