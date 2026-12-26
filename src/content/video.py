@@ -562,7 +562,7 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
                 intro_faces: list | None = None, layout: dict | None = None,
                 manifest: dict | None = None, image_variant: str = "", ocr=None,
                 exclude_images: list[str] | None = None, image_hints: dict | None = None,
-                broll: list[dict] | None = None) -> Path:
+                broll: list[dict] | None = None, beats: list[float] | None = None) -> Path:
     """מרנדר את הריל של טיוטה אחת. זורק VideoError אם אין ffmpeg או שהרינדור נכשל.
 
     music = קובץ שיר לרקע (או None); music_offset = מאיזו שנייה בשיר להתחיל.
@@ -671,7 +671,7 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
             hidden = (intro_seconds - crossfade) if (voice and intro and Path(intro).exists()
                                                      and intro_seconds > crossfade) else 0.0
             shots = image_template.plan_shots(image_variant, infos, float(sum(durations)), starts,
-                                              words, offset_voice, hidden, broll=broll)
+                                              words, offset_voice, hidden, broll=broll, beats=beats)
             segments, layers = _image_segments(draft, scenes, shots, by_key, font_path, folder, ffmpeg_bin,
                                                preset, encode, band, single_layer, plates)
             durations = [s.duration for s in shots]

@@ -212,7 +212,8 @@ def image_params(draft: Draft, cfg: dict, db_path: Path | None, vcfg: dict) -> d
         else:
             log.info("tesseract לא מותקן: תמונות עם טקסט לא מסוננות")
     if draft.template == "images":
-        if draft.template_variant not in image_template.VARIANTS:
+        # LAB_VARIANTS (img_beat): רק המעבדה קובעת אותם במפורש; הייצור לא מגיע לכאן איתם
+        if draft.template_variant not in {**image_template.VARIANTS, **image_template.LAB_VARIANTS}:
             draft.template_variant = image_template.next_variant(db_path, draft.product.id)
         params["image_variant"] = draft.template_variant
         log.info("ריל %s: תבנית תמונות %s", draft.product.id, draft.template_variant)
