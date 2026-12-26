@@ -69,6 +69,11 @@ NEGATIVE = ("closed eyes, eye roll, sigh, squinting, looking away, exaggerated e
             "identity change, different hairstyle, tied hair, ponytail, bun, different clothes, big grin, over-acting, "
             "laughing, camera movement, zoom, text, subtitles, watermark, distorted face, wide eyes, fear, grimace, "
             "distorted mouth, wink, head turn, exaggerated emotion")
+# סבב ב' (26.12.2026): בסבב א' התמונות ירשו את החיוך הרחב והעיניים המצומצמות של הקנונית, ו-Veo "יצא" ממנו
+# אל חצי החיוך של problem_1 - הזהות ירדה והצמצום נספר כעיניים עצומות. הבעלים אישר להחליף גם את ההבעה.
+SOFT = ("Change only her clothes, hairstyle and expression: she now wears a {outfit}, her hair is {hair}, and her "
+        "expression is a soft, closed-mouth half-smile, lips gently together, no teeth showing, relaxed eyes fully "
+        "open looking into the camera, not squinting, like a calm, friendly 'you know this?'.")
 EDIT_PROMPT = ("Keep the woman exactly as in the image: the same face, facial features, skin, makeup and expression, the "
                "same kitchen background, lighting, camera angle and framing. Change only her clothes and hairstyle: she "
                "now wears a {outfit}, and her hair is {hair}. Photorealistic, natural phone photo, same person.")
@@ -142,6 +147,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--cap", type=float, required=True)
     ap.add_argument("--looks", default=",".join(LOOKS))
+    ap.add_argument("--soft", action="store_true", help="סבב ב': גם הבעה - חצי חיוך עדין עם פה סגור")
     args = ap.parse_args()
     import cv2
     import requests
@@ -226,7 +232,14 @@ def main() -> int:
             while not img.get("ok") and img["tries"] < MAX_TRIES and not stopped:
                 n = img["tries"] + 1
                 print(f"{name}: עריכת תמונה (ניסיון {n})")
-                done = paid(EDIT_MODEL, {"prompt": EDIT_PROMPT.format(**look), "image_urls": [fal.upload(CANONICAL)],
+                prompt = EDIT_PROMPT.format(**look)
+                if args.soft:
+                    prompt = prompt.replace("Change only her clothes and hairstyle: she now wears a {outfit}, and her "
+                                            "hair is {hair}.".format(**look), SOFT.format(**look))
+                    prompt = prompt.replace("skin, makeup and expression", "skin and makeup")
+                    assert "half-smile" in prompt and "expression," not in prompt
+                img["prompt"] = prompt
+                done = paid(EDIT_MODEL, {"prompt": prompt, "image_urls": [fal.upload(CANONICAL)],
                                          "num_images": 1, "output_format": "png"}, EDIT_COST, f"תמונה {name} ({n})")
                 if done is None:
                     break
