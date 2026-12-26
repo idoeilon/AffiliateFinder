@@ -365,7 +365,7 @@ def _all_text(data: dict) -> str:
 
 def validate(data: dict, price_ils: int, cfg: dict, media: list[str] | None = None,
              used_today: list[str] | None = None, orders: int | None = None,
-             title: str = "", period: str = "month") -> list[str]:
+             title: str = "", period: str = "month", blocks_product: bool = False) -> list[str]:
     """מחזיר רשימת בעיות (ריקה = הטיוטה עומדת בכללים).
 
     media = החומרים הזמינים לריל; used_today = ביטויים מוגבלים שכבר הופיעו היום;
@@ -394,6 +394,7 @@ def validate(data: dict, price_ils: int, cfg: dict, media: list[str] | None = No
     problems += _validate_voiceover(data.get("voiceover", ""), price_ils, orders, cfg, period)
     problems += _validate_orders(texts, orders, period)
     problems += _validate_terms(texts, data.get("instagram_hashtags") or [], title)
+    problems += _blocks_problems(data, texts, blocks_product)
     problems += _validate_timing(texts)
     for name, text in texts.items():
         if _ENGLISH_IN_PARENS.search(text):
@@ -493,6 +494,14 @@ def _validate_terms(texts: dict[str, str], hashtags: list[str], title: str) -> l
         for brand in find_brands(plain, title):
             problems.append(f"{name}: שם מותג {brand} שלא מופיע בכותרת המוצר")
     return problems
+
+
+def _blocks_problems(data: dict, texts: dict[str, str], blocks_product: bool) -> list[str]:
+    """LEGO / לגו אסור בכל טיוטה; בסט קוביות גם זיכיונות ומותגים (src/content/blocks.py)."""
+    from src.content.blocks import text_problems
+    every = {**texts, "short_name": data.get("short_name", ""),
+             "instagram_hashtags": " ".join(data.get("instagram_hashtags") or [])}
+    return text_problems(every, blocks_product)
 
 
 SHORT_NAME_MAX_WORDS = 4
@@ -751,22 +760,30 @@ def write_draft(client, product: Product, usd_to_ils: float, system_prompt: str,
     structure = מבנה הפוסט למוצר הזה; used_today = ביטויים מוגבלים שכבר הופיעו היום;
     feedback = הערות לשכתוב (מהעורך השיווקי), נשלחות כבר בכתיבה הראשונה.
     """
+    from src.content import blocks
     price_ils = to_ils(product.price, usd_to_ils)
     media = available_media(product)
     avoid = list(used_today or [])
+    is_blocks = blocks.is_blocks(product)
+    extra = cfg.get("extra_context", "")
+    if is_blocks:   # "קוביות בנייה" בלבד, בלי שם מותג / זיכיון
+        extra = f"{extra}\n\n{blocks.WRITING_NOTE}".strip()
     data = _call(client, system_prompt,
                  user_message(product, price_ils, feedback, structure, avoid,
-                              cfg.get("hook_hint", ""), cfg.get("extra_context", "")), cfg)
+                              cfg.get("hook_hint", ""), extra), cfg)
     period = orders_period(product.source)
-    problems = validate(data, price_ils, cfg, media, avoid, product.orders, product.title, period)
+    problems = validate(data, price_ils, cfg, media, avoid, product.orders, product.title, period, is_blocks)
     if problems:
         log.warning("טיוטה ל-%s לא עמדה בכללים, כותבים מחדש: %s", product.id, "; ".join(problems))
         data = _call(client, system_prompt,
                      user_message(product, price_ils, problems + list(feedback or []), structure,
-                                  avoid, cfg.get("hook_hint", ""), cfg.get("extra_context", "")), cfg)
-        problems = validate(data, price_ils, cfg, media, avoid, product.orders, product.title, period)
+                                  avoid, cfg.get("hook_hint", ""), extra), cfg)
+        problems = validate(data, price_ils, cfg, media, avoid, product.orders, product.title, period, is_blocks)
         if problems:
             log.warning("גם הטיוטה החוזרת ל-%s לא עמדה בכללים: %s", product.id, "; ".join(problems))
+        brand = [p for p in problems if "LEGO" in p or "לגו" in p or "שם מותג אסור" in p or "זיכיון / מותג אסור" in p]
+        if brand:   # שם מותג / זיכיון אסור לא יוצא גם כטיוטה לאישור (fail closed)
+            raise ContentError("הטיוטה נפסלה - שם מותג / זיכיון אסור: " + "; ".join(brand))
     if not data.get("instagram_hashtags") or not data.get("reel_scenes"):
         raise ContentError("חסרים האשטגים או סצנות בתשובת המודל")
     return assemble(data, product, price_ils, problems, cfg.get("disclosure") or DISCLOSURE,

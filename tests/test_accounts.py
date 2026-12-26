@@ -110,7 +110,7 @@ def test_default_account_from_current_settings_no_behavior_change():
     assert default.id == "default" and default.active
     assert default.persona == config["content"]["prompt_file"]
     assert default.voice_profile == config["content"]["voice_profile"]
-    assert default.niches == ["kitchen", "home"] and default.language == "he"
+    assert default.niches == ["kitchen", "home", "gift"] and default.language == "he"
     assert accounts.account_config(config, default) is config
     assert [a.id for a in accounts.active_accounts(config)] == ["default"]
 

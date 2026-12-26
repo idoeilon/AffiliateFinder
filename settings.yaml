@@ -22,6 +22,7 @@ pipeline:
   niche_split:
     kitchen: 50
     home: 50
+    gift: 10       # קוביות בנייה: רק wildcard (content.audience.wildcard_niches), לא בסבב הנישות היומי
 
 content:
   # מחולל התוכן "נועה מהמטבח". רץ אחרי האיתור היומי אם content_enabled ב-add-on,
@@ -123,6 +124,13 @@ content:
     model: claude-haiku-5-5
     effort: low
     core_share: 0.8
+    # נישות שנכנסות רק כ"מציאה חמה" (wildcard), אף פעם לא core ולא בסבב הנישות
+    wildcard_niches: [gift]
+  blocks:
+    # קוביות בנייה (src/content/blocks.py): כותרת + vision על תמונות המוצר, כל ספק = לא נכנס.
+    # מוצר חדש נבדק פעם אחת (נשמר ב-DB). עד vision_max_per_run חדשים בריצה, השאר - בריצות הבאות.
+    vision_model: claude-opus-5-5
+    vision_max_per_run: 6
   editor:
     enabled: true
     min_score: 7
@@ -508,3 +516,13 @@ sources:
         niche: home
         category_ids: "15"
         keywords: home gadgets
+      # ---------- מתנות ----------
+      # 200001383 = Building & Construction Toys (תחת 26 Toys & Hobbies). רק עיצובים מקוריים:
+      # LEGO / לגו, זיכיונות, דמויות, מיני-פיגורות והעתקים נפסלים בכותרת וב-vision (src/content/blocks.py).
+      # בכיתובים ובקריינות: "קוביות בנייה" בלבד.
+      - name: building_blocks
+        niche: gift
+        category_ids: "200001383"
+        keywords: [building blocks flowers, building blocks bouquet, building blocks plant,
+                   building blocks house, building blocks car, building blocks desk decor]
+        allow_keywords: [toy, toys, vehicle]   # מתוך exclude_keywords - מותר רק בקטגוריה הזו

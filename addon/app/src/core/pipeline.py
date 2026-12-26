@@ -236,19 +236,39 @@ def verify_commissions(source: AffiliateSource, products: list[Product]) -> set[
 
 # ---------- ריצה ----------
 
+def category_filters(filters: dict, category: dict) -> dict:
+    """הסינון לקטגוריה: allow_keywords מוציא מילים מ-exclude_keywords רק בה (למשל toy בקוביות בנייה)."""
+    allow = {str(w).lower() for w in (category.get("allow_keywords") or [])}
+    if not allow:
+        return filters
+    return {**filters, "exclude_keywords": [w for w in filters.get("exclude_keywords") or []
+                                            if str(w).lower() not in allow]}
+
+
+def blocks_reason(product: Product) -> str | None:
+    """LEGO / לגו בכותרת = נפסל בכל קטגוריה; סט קוביות - כללי הכותרת של src/content/blocks.py."""
+    from src.content import blocks
+    if blocks.mentions_lego(product.title):
+        return "LEGO / לגו בכותרת"
+    if blocks.is_blocks(product):
+        return blocks.title_violation(product.title) or None
+    return None
+
+
 def collect_from_source(source: AffiliateSource, source_cfg: dict) -> tuple[list[Product], int]:
     """מושך את כל הקטגוריות של מקור אחד ומסנן. מחזיר (עברו, כמה נשלפו)."""
     filters = source_cfg.get("filters", {})
     seen: set[str] = set()
     passed: list[Product] = []
     for category in source_cfg.get("categories", [{}]):
-        for product in source.search_products(category, filters):
+        cat_filters = category_filters(filters, category)
+        for product in source.search_products(category, cat_filters):
             if product.id in seen:  # אותו מוצר בשתי קטגוריות
                 continue
             seen.add(product.id)
             if product.commission_rate is None:
                 product.commission_rate = source.get_commission(product)
-            reason = check_filters(product, filters)
+            reason = check_filters(product, cat_filters) or blocks_reason(product)
             if reason:
                 log.debug("נפסל %s/%s: %s | %s", source.name, product.id, reason, product.title[:60])
                 continue
@@ -295,7 +315,9 @@ def run_pipeline(sources: dict[str, AffiliateSource], config: dict, output_dir: 
                             "מוצרים לא נבדקו, AliExpress חסם או לא ענה). הטופ הקודם נשמר")
             continue
         verified_ids = {p.id for p in to_verify}
-        final = [p for p in unique if p.id not in verified_ids or not check_filters(p, filters)]
+        by_category = {c.get("name"): c for c in source_cfg.get("categories") or []}
+        final = [p for p in unique if p.id not in verified_ids
+                 or not check_filters(p, category_filters(filters, by_category.get(p.category) or {}))]
         if len(final) < len(unique):
             log.info("%s: %d נפסלו אחרי אימות עמלה", name, len(unique) - len(final))
         if opts["require_verified_commission"]:
