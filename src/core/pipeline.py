@@ -43,6 +43,8 @@ class RunResult:
     products: list[Product]                         # המובילים, מדורגים
     saved: bool = False                             # האם נכתב פלט
     problems: list[str] = field(default_factory=list)  # מקורות שנכשלו / ריקים
+    freshness: dict = field(default_factory=dict)   # מקור -> {"new": n, "seen": n} (מועמדים שעברו סינון)
+    plan: str = ""                                  # ערוץ האיתור של היום (src/core/discovery.py)
 
 
 # ---------- סינון ----------
@@ -273,6 +275,29 @@ def collect_from_source(source: AffiliateSource, source_cfg: dict) -> tuple[list
                 log.debug("נפסל %s/%s: %s | %s", source.name, product.id, reason, product.title[:60])
                 continue
             passed.append(product)
+    # ערוץ hot / newest של היום (src/core/discovery.py) - אותו סינון כמו החיפוש הרגיל
+    by_name = {c.get("name"): c for c in source_cfg.get("categories") or []}
+    for feed in source_cfg.get("feeds") or []:
+        if not hasattr(source, "search_feed"):
+            break
+        try:
+            found = source.search_feed(feed)
+        except Exception as exc:   # ערוץ שנכשל לא מפיל את האיתור
+            log.warning("%s: ערוץ %s נכשל: %s", source.name, feed.get("name"), exc, exc_info=True)
+            continue
+        for product in found:
+            if product.id in seen:
+                continue
+            seen.add(product.id)
+            if product.commission_rate is None:
+                product.commission_rate = source.get_commission(product)
+            # הקטגוריה שהערוץ מיפה אליה קובעת את הסינון, ו-LEGO / קוביות בנייה נבדקים תמיד (fail closed)
+            reason = (check_filters(product, category_filters(filters, by_name.get(product.category) or {}))
+                      or blocks_reason(product))
+            if reason:
+                log.debug("נפסל %s/%s: %s | %s", source.name, product.id, reason, product.title[:60])
+                continue
+            passed.append(product)
     log.info("%s: %d מוצרים נשלפו, %d עברו סינון", source.name, len(seen), len(passed))
     return passed, len(seen)
 
@@ -287,6 +312,10 @@ def run_pipeline(sources: dict[str, AffiliateSource], config: dict, output_dir: 
     opts = {**PIPELINE_DEFAULTS, **(config.get("pipeline") or {})}
     problems: list[str] = []
     ranked_all: list[Product] = []
+    freshness: dict = {}
+    candidates: dict[str, list[Product]] = {}   # מקור -> מועמדים שעברו סינון (לרעננות)
+    from src.core.discovery import describe
+    plan = describe(config)
 
     for name, source in sources.items():
         source_cfg = config.get("sources", {}).get(name, {})
@@ -297,6 +326,7 @@ def run_pipeline(sources: dict[str, AffiliateSource], config: dict, output_dir: 
             log.exception("המקור %s נכשל", name)
             problems.append(f"{name}: נכשל ({exc})")
             continue
+        candidates[name] = passed
         if fetched == 0:
             problems.append(f"{name}: החזיר 0 מוצרים")
             continue
@@ -334,7 +364,7 @@ def run_pipeline(sources: dict[str, AffiliateSource], config: dict, output_dir: 
                           int(opts["min_per_category"] or 0),
                           niche_for=lambda p: niche_of(p, mapping),
                           split=opts.get("niche_split") or {})
-    result = RunResult(products=top, problems=problems)
+    result = RunResult(products=top, problems=problems, freshness=freshness, plan=plan)
 
     if problems or not top:
         if not top and not problems:
@@ -351,6 +381,16 @@ def run_pipeline(sources: dict[str, AffiliateSource], config: dict, output_dir: 
             log.warning("יצירת לינק נכשלה ל-%s/%s: %s", product.source, product.id, exc)
 
     run_at = datetime.now().replace(microsecond=0).isoformat()
+    # רעננות: רק בריצה שנשמרת (כמו שאר הפלט), ולפני save_sqlite - כדי שהטופ של היום לא ייספר כ"נראה"
+    for name, passed in candidates.items():
+        try:
+            from src.core.storage import record_candidates
+            new, old = record_candidates(passed, output_dir / "affiliate_finder.db", run_at)
+            freshness[name] = {"new": new, "seen": old}
+            log.info("%s: רעננות - %d מועמדים חדשים, %d נראו כבר%s", name, new, old,
+                     f" ({plan})" if plan else "")
+        except Exception:
+            log.exception("רישום המועמדים נכשל")
     save_sqlite(top, output_dir / "affiliate_finder.db", run_at)
     csv_path = save_csv(top, output_dir, run_at)
     log.info("נשמרו %d מוצרים: %s", len(top), csv_path)
