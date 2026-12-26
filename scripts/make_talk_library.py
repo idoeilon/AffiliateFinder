@@ -3,7 +3,6 @@
 הרצה (במחשב הפיתוח, עם opencv-python ו-FAL_KEY ב-.env):
     python scripts/make_talk_library.py neutral [--cap 0.1]
     python scripts/make_talk_library.py library [--emotions problem,fact] [--cap 3]
-    python scripts/make_talk_library.py reaction [--cap 0.5]
     python scripts/make_talk_library.py faces      (מיקום הפנים מחדש, בלי עלות)
 
 neutral: תמונת בסיס ניטרלית (assets/avatar/noa_neutral.png) מ-noa_canonical.png עם image-edit
@@ -14,9 +13,8 @@ library: קליפים של Veo 3.1 Fast (בלי אודיו, 4 שניות, 9:16) 
 עצומות ברצף ו-10% מהפריימים); מה שנכשל לא נכנס לספרייה (נשמר ב-output/talk_library_rejected
 לעיון). התוצאה: assets/avatar/talk_library/ עם talk_library.yaml (קובץ, רגש, תיאור, ציון זהות, אורך,
 מיקום הפנים).
-reaction: קליפ התגובה "רגע!" (assets/avatar/reactions/wait.mp4) מחדש, עם בדיקת זהות ועיניים.
-בדיקת העיניים חייבת לרוץ (Face Mesh V2 ב-ONNX): אם היא לא יכולה - עוצרים לפני כל קריאה בתשלום (קוד 2). את זמני
-המחוות ב-wait.yaml מעדכנים אחרי בדיקת פריימים, ואת הפנים עם scripts/annotate_faces.py.
+בדיקת העיניים חייבת לרוץ (Face Mesh V2 ב-ONNX): אם היא לא יכולה - עוצרים לפני כל קריאה בתשלום (קוד 2).
+קליפ התגובה "רגע!" (wait.mp4) יצא משימוש (archive/reactions) - אין יותר פקודה שיוצרת אותו.
 
 תקרת עלות (--cap): לפני כל קריאה ל-Veo בודקים שהיא לא תעבור את התקרה; אם כן - עוצרים ומדווחים.
 העלות נכתבת ל-output/talk_library_costs.txt (לא ל-DB של הייצור).
@@ -47,7 +45,6 @@ NEUTRAL = ROOT / "assets" / "avatar" / "noa_neutral.png"     # נקודת ההת
 LIBRARY = ROOT / "assets" / "avatar" / "talk_library"
 REJECTED = ROOT / "output" / "talk_library_rejected"
 COSTS = ROOT / "output" / "talk_library_costs.txt"
-REACTION = ROOT / "assets" / "avatar" / "reactions" / "wait.mp4"
 
 VEO_MODEL = "fal-ai/veo3.1/fast/image-to-video"
 EDIT_MODEL = "fal-ai/nano-banana/edit"
@@ -88,15 +85,6 @@ NEUTRAL_PROMPT = ("The exact same woman as in the image: the same face and facia
                   "shoulder-length wavy hair, the same plain white t-shirt, the same kitchen background, "
                   "lighting and framing. Change only her expression: a neutral, relaxed expression with her "
                   "mouth closed, lips together, no smile, eyes open and looking at the camera.")
-
-REACTION_PROMPT = ("Keep the woman exactly as in the image: the same face, the same loose shoulder-length "
-                   "wavy hair, the same plain white t-shirt, the same kitchen and lighting. Do not change her "
-                   "identity, hairstyle or clothes. She looks at the camera, calmly raises one index finger as "
-                   "if saying 'wait', holds it for a moment, then lowers her hand and points down toward the "
-                   "bottom of the frame. Subtle, gentle, natural expression with low intensity, a soft slight "
-                   "smile, not exaggerated, no wide eyes. Mouth closed the whole time, she does not speak. "
-                   "Static camera, casual home phone footage, natural movement.")
-REACTION_NEGATIVE = ("talking, lip movement, open mouth, surprised face, exaggerated expression, " + VEO_NEGATIVE)
 
 
 class Budget:
@@ -269,33 +257,6 @@ def write_index(index: Path, rows: list[dict]) -> None:
                      encoding="utf-8")
 
 
-def make_reaction(cap: float) -> int:
-    mesh = landmarks.load()               # לפני כל קריאה בתשלום
-    fal = fal_client()
-    matcher = identity.FaceMatcher(IMAGE)
-    budget = Budget(cap)
-    REJECTED.mkdir(parents=True, exist_ok=True)
-    out = REJECTED / "wait_new.mp4"
-    try:
-        clip = veo(fal, REACTION_PROMPT, REACTION_NEGATIVE, out, budget, "קליפ תגובה wait")
-    except AvatarError as exc:
-        print(f"fal נכשל: {exc}")
-        return 1
-    if clip is None:
-        return 1
-    result = identity.check_clip(clip, matcher, THRESHOLD, 8)
-    print(result.text())
-    seen = eyes.check_clip(clip, mesh)
-    print(f"עיניים עצומות {seen.closed_share:.0%} (רצף {seen.closed_run:.2f}s)"
-          + (f" - {'; '.join(seen.reasons)}" if seen.reasons else ""))
-    if not result.ok or not seen.ok:
-        print(f"הקליפ לא בשימוש ({clip})")
-        return 1
-    shutil.copyfile(clip, REACTION)
-    print(f"נשמר: {REACTION} · עלות ${budget.spent:.2f}. עכשיו: זמני המחוות ב-wait.yaml + annotate_faces.py")
-    return 0
-
-
 def refresh_faces() -> int:
     """מחשב מחדש את מיקום הפנים לכל הקליפים בספרייה (בלי fal, בלי עלות)."""
     index = LIBRARY / "talk_library.yaml"
@@ -309,7 +270,7 @@ def refresh_faces() -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("what", choices=["neutral", "library", "reaction", "faces"])
+    parser.add_argument("what", choices=["neutral", "library", "faces"])
     parser.add_argument("--emotions", default="", help="רק הרגשות האלה (למשל problem,fact)")
     parser.add_argument("--cap", type=float, default=None, help="תקרת עלות בדולרים")
     args = parser.parse_args()
@@ -317,13 +278,11 @@ def main() -> int:
         return refresh_faces()
     if args.what == "neutral":
         return make_neutral(0.1 if args.cap is None else args.cap)
-    if args.what == "library":
-        emotions = [e.strip() for e in args.emotions.split(",") if e.strip()]
-        unknown = set(emotions) - set(EMOTIONS)
-        if unknown:
-            parser.error(f"רגש לא מוכר: {', '.join(sorted(unknown))}")
-        return make_library(3.0 if args.cap is None else args.cap, emotions)
-    return make_reaction(0.5 if args.cap is None else args.cap)
+    emotions = [e.strip() for e in args.emotions.split(",") if e.strip()]
+    unknown = set(emotions) - set(EMOTIONS)
+    if unknown:
+        parser.error(f"רגש לא מוכר: {', '.join(sorted(unknown))}")
+    return make_library(3.0 if args.cap is None else args.cap, emotions)
 
 
 if __name__ == "__main__":

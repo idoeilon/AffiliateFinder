@@ -92,7 +92,7 @@ schema:
   bio_github_token: password
   avatar_enabled: bool
   avatar_image_path: str
-  avatar_mode: list(talk|reactions)
+  avatar_mode: list(talk|off|reactions)
   fal_key: password
   comment_links_enabled: bool
   engagement_enabled: bool

@@ -38,7 +38,7 @@ QUEUE_URL = "https://queue.fal.run"
 STORAGE_INITIATE = "https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3"
 AVATAR_DEFAULTS = {
     "enabled": False,
-    "mode": "talk",            # פתיחת הריל: talk (נועה מדברת, src/avatar/talk.py) / reactions
+    "mode": "talk",            # פתיחת הריל: talk (נועה מדברת, src/avatar/talk.py) / off
     "image_path": "",          # תמיד noa_identity.canonical_image() (avatar_settings)
     # Kling AI Avatar v2 Standard. הסכמה (image_url, audio_url, prompt -> video.url, duration)
     # נלקחה מהטיפוסים הרשמיים של @fal-ai/client 1.11.0 (src/types/endpoints.d.ts).

@@ -398,7 +398,7 @@ def test_without_noa_only_for_pending_and_once_at_a_time(tmp_path):
 def test_render_one_without_noa_skips_every_noa_opening(tmp_path, monkeypatch):
     from src.content import runner
     seen = {}
-    for name in ("talk_for", "opening_for", "intro_for"):
+    for name in ("talk_for", "intro_for"):
         monkeypatch.setattr(runner, name, lambda *a, _n=name, **k: seen.setdefault(_n, True) and {})
     monkeypatch.setattr(runner, "choose_template", lambda *a, **k: {})
     monkeypatch.setattr(runner, "vet_product_images", lambda *a, **k: {})
