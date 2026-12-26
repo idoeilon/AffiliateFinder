@@ -3,3 +3,7 @@
 *.sh text eol=lf
 Dockerfile text eol=lf
 .githooks/* text eol=lf
+# הזהות של נועה נעולה ב-sha256 (noa_identity.yaml): בלי המרת סיומות שורה בשום קובץ תחת assets/avatar
+# (yaml, json, mp4, png, mp3) - הבתים בדיסק זהים לבתים ב-git, גם ב-Windows וגם בעותק של ה-add-on
+assets/avatar/** -text
+addon/app/assets/avatar/** -text
