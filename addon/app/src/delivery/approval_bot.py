@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Callable
 
 from src.core.events import get_state, set_state
+from src.delivery import feedback
 from src.delivery.telegram import TelegramSender
 from src.publish import queue
 
@@ -276,6 +277,8 @@ class ApprovalBot:
         elif action.startswith("eng"):
             reply = (self.engagement.handle(action, int(raw_id), self.now_fn()) if self.engagement
                      else "סוכן המעורבות כבוי")
+        elif action.startswith("fb"):   # למה ❌ / מה היה טוב (src/delivery/feedback.py)
+            reply = self.handle_feedback(action, int(raw_id), (cq.get("message") or {}).get("message_id"))
         elif action.startswith("unp"):   # /unpublish: ✅ / ❌ (src/delivery/control.py)
             reply = (self.control.handle_button(action, int(raw_id), (cq.get("message") or {}).get("message_id"))
                      if self.control else "השליטה מטלגרם כבויה")
@@ -295,6 +298,7 @@ class ApprovalBot:
                 return f"כבר טופלה ({row['status']})"
             log.info("טיוטה %d (%s) אושרה, בתור ל-%s", draft_id, row["product_id"], slot.isoformat())
             self._edit(row, *queued_message(row, slot, now))
+            self.ask_feedback(row, "approved", now)
             return f"✅ בתור: {slot_text(slot, now)}"
         if action == "cancel":
             if not queue.cancel_auto(self.db_path, draft_id, now):
@@ -311,6 +315,7 @@ class ApprovalBot:
                 return f"כבר טופלה ({row['status']})"
             log.info("טיוטה %d (%s) דולגה", draft_id, row["product_id"])
             self._edit(row, *skipped_message(row))
+            self.ask_feedback(row, "rejected", now)
             return "❌ דולג"
         if action == "now":
             if row["status"] == "queued" and self._needs_render(row):
@@ -342,9 +347,45 @@ class ApprovalBot:
             if not queue.unqueue(self.db_path, draft_id, now):
                 return f"אי אפשר לבטל ({row['status']})"
             log.info("האישור לטיוטה %d (%s) בוטל", draft_id, row["product_id"])
+            self._safe(lambda: feedback.clear_decision(self.db_path, draft_id))
             self._edit(row, *pending_message(row))
             return "↩️ בוטל, הטיוטה ממתינה שוב"
         return "פעולה לא מוכרת"
+
+    # ---------- למה ❌ / מה היה טוב ----------
+
+    def _safe(self, fn) -> None:
+        try:
+            fn()
+        except Exception:   # משוב שנכשל לא עוצר אישור / דילוג
+            log.exception("רישום המשוב נכשל")
+
+    def ask_feedback(self, row: dict, decision: str, now: datetime) -> None:
+        """רושם את ההחלטה ושולח את השאלה: ❌ -> "למה?", ✅ -> "מה היה טוב?" (לא חובה)."""
+        kind = "reject" if decision == "rejected" else "good"
+
+        def send() -> None:
+            feedback.record_decision(self.db_path, row["id"], decision, now)
+            self.sender.send_text(feedback.QUESTIONS[kind].format(name=_head(row)),
+                                  feedback.buttons(kind, row["id"]))
+        self._safe(send)
+
+    def handle_feedback(self, action: str, draft_id: int, message_id: int | None) -> str:
+        parsed = feedback.parse(action)
+        if not parsed:
+            return "כפתור לא מוכר"
+        kind, reason = parsed
+        row = queue.get_draft(self.db_path, draft_id)
+        if not row:
+            return "הטיוטה לא נמצאה"
+        on = feedback.toggle(self.db_path, draft_id, kind, reason, self.now_fn())
+        if message_id:
+            try:
+                self.sender.edit_text(message_id, feedback.QUESTIONS[kind].format(name=_head(row)),
+                                      feedback.marked_buttons(self.db_path, kind, draft_id))
+            except Exception:
+                log.exception("עדכון שאלת המשוב נכשל")
+        return f"{'נרשם' if on else 'הוסר'}: {feedback.NAMES[reason]}"
 
     # ---------- תקציב שיווק ממומן (מודל בלבד) ----------
 
