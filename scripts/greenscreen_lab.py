@@ -150,7 +150,7 @@ def compose(bg: Path, noa: Path, voice: Path, music: Path | None, music_offset: 
 def vet(path: Path, lab_db: Path) -> str:
     """ההחלטה של ה-vision מריצת ה-lab (cache לפי hash של התמונה): ok / סיבת פסילה / "" = לא נבדקה."""
     import sqlite3
-    from src.content.reel_qa import image_hash
+    from src.content.reel_qa import _box01, croppable_logo, image_hash
     try:
         with sqlite3.connect(lab_db) as conn:
             row = conn.execute("SELECT row FROM image_vets WHERE image_hash = ?", (image_hash(path),)).fetchone()
@@ -158,27 +158,51 @@ def vet(path: Path, lab_db: Path) -> str:
         return ""
     if not row:
         return ""
-    return str(json.loads(row[0]).get("issue") or "")
+    data = json.loads(row[0])
+    issue = str(data.get("issue") or "")
+    if issue == "ok" and _box01(data.get("logo_box")):
+        issue = "logo"
+    if issue == "logo" and croppable_logo(data.get("logo_box")):
+        return "crop:" + json.dumps(_box01(data.get("logo_box")))   # כמו במעבדה: חותכים את הפס, לא פוסלים
+    return issue
 
 
 def product_images(draft: dict, lab_db: Path, work: Path) -> tuple[list[Path], dict[str, str]]:
-    """התמונות שה-vision אישר (ok). מחזיר גם {תמונה: החלטה} - "" = לא נבדקה (לא נכנסת)."""
-    import requests
-    urls = draft["product"].get("image_urls") or [draft["product"].get("image_url")]
-    found, decisions = [], {}
-    for i, url in enumerate(u for u in urls if u):
-        key = f"image_{i + 1}"
-        path = work / f"{key}.jpg"
-        if not path.exists():
-            try:
-                r = requests.get(url, timeout=30)
-                r.raise_for_status()
-                path.write_bytes(r.content)
-            except Exception:   # noqa: BLE001 - תמונה אחת שלא ירדה לא עוצרת
-                continue
-        decisions[key] = vet(path, lab_db) or "לא נבדקה"
-        if decisions[key] == "ok":
-            found.append(path)
+    """התמונות שה-vision אישר (ok), מאותה הורדה כמו המעבדה (collect_media - אותו hash כמו ב-cache).
+    מחזיר גם {תמונה: החלטה}; "לא נבדקה" = לא נכנסת (בדיקה שלא רצה = לא עובר)."""
+    from src.content.video import collect_media
+    from src.lab.runner import draft_from_state
+    (work / "media").mkdir(parents=True, exist_ok=True)
+    media = collect_media(draft_from_state(draft), work / "media", use_video=False)
+    images = {k: v for k, v in media.items() if k.startswith("image_") and v.name != "background.jpg"}
+    # אותה החלטה כמו במעבדה: reel_qa.vet_images על ה-cache (בלי client - בלי קריאה חדשה).
+    # שם: לוגו חלק / בדיקה דטרמיניסטית שלא מסכימה = לא נפסל, ואם כל התמונות מסומנות - לא פוסלים אף אחת.
+    from src.content import reel_qa
+    from src.content.reel_qa import QA_DEFAULTS
+    ordered = sorted(images.items(), key=lambda kv: int(kv[0].split("_")[1]))
+    decisions = {key: ("" if vet(path, lab_db) else "לא נבדקה") for key, path in ordered}
+    checked = {key: path for key, path in ordered if not decisions[key]}
+    hints: dict = {}
+    flagged = reel_qa.vet_images(None, checked, draft.get("short_name") or "", dict(QA_DEFAULTS), hints, lab_db)
+    found = []
+    for key, path in checked.items():
+        if key in flagged:
+            decisions[key] = flagged[key]
+            continue
+        decisions[key] = "ok"
+        logo = (hints.get(key) or {}).get("logo")
+        if logo:   # לוגו קטן בשוליים: חותכים את הפס, כמו במעבדה
+            from PIL import Image
+            from src.content.image_prep import logo_strip
+            with Image.open(path) as img:
+                cropped = img.convert("RGB").crop(logo_strip(img.size, tuple(logo)))
+            path = work / f"{key}.nologo.jpg"
+            cropped.save(path, "JPEG", quality=92)
+            decisions[key] = "ok (לוגו בשוליים נחתך)"
+        found.append(path)
+    if checked and not flagged and any(vet(p, lab_db) not in ("ok", "") and not vet(p, lab_db).startswith("crop:")
+                                       for p in checked.values()):
+        decisions["_note"] = "ok: כל התמונות סומנו ב-vision, ולכן (כמו במעבדה) אף אחת לא נפסלה"
     return found, decisions
 
 
@@ -234,7 +258,9 @@ def gallery(results: dict, lab_run: Path, fal_total: float, cap: float) -> str:
                 fails.append(f"עיניים עצומות ב-{r.get('closed', 0):.0%} מהפריימים")
             # החוקים של המעבדה (vision, כתוביות, פה סגור) לא רצים על הקומפוזיציה הזו - בדיקה שלא רצה = ❌
             fails.append("הבדיקה הוויזואלית והחוקים של approved.md לא רצו על greenscreen")
-            skipped = {k: d for k, d in (r.get("images") or {}).items() if d != "ok"}
+            skipped = {k: d for k, d in (r.get("images") or {}).items() if k != "_note" and not d.startswith("ok")}
+            if (r.get("images") or {}).get("_note"):
+                fails.append("כל התמונות סומנו ב-vision (לוגו) ולא נפסלו - כמו במעבדה; בלי בדיקה אחרי הרינדור")
             sheet = frames_sheet(OUT / r["file"], OUT / pid / "greenscreen_frames.jpg")
             sync = "לא נמדד" if r.get("sync") is None else f"{r['sync']:.2f}"
             cost = f"${r.get('cost', 0):.3f}{'' if r.get('measured') else ' (הערכה)'}"
