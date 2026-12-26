@@ -1,5 +1,5 @@
 name: Affiliate Finder
-version: "0.20.6"
+version: "0.20.7"
 slug: affiliate_finder
 description: איתור מוצרים נמכרים מאתרי אפיליאייט ויצירת לינקי שותפים
 arch:
@@ -92,7 +92,7 @@ schema:
   bio_github_token: password
   avatar_enabled: bool
   avatar_image_path: str
-  avatar_mode: list(talk|reactions)
+  avatar_mode: list(talk|off|reactions)
   fal_key: password
   comment_links_enabled: bool
   engagement_enabled: bool

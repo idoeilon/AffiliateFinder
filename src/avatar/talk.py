@@ -33,7 +33,10 @@ from src.core import noa_identity
 
 log = logging.getLogger(__name__)
 
-MODES = ("talk", "reactions")
+# talk = נועה מדברת; off = בלי פתיחה של נועה. "reactions" (קליפ התגובה) יצא משימוש: נשאר רק כשם ישן
+# של off, כדי ש-option שמור ב-add-on לא ימנע הפעלה.
+MODES = ("talk", "off")
+RETIRED_MODES = {"reactions": "off"}
 EMOTIONS = ("problem", "curious", "fact", "excited")
 # סוג ה-hook (src/content/writer.py HOOK_TYPES) -> הרגש של הקליפ
 EMOTION_FOR = {"problem": "problem", "pov": "problem", "question": "curious", "curiosity": "curious",
@@ -79,6 +82,9 @@ def talk_settings(avatar_cfg: dict) -> dict:
 
 def avatar_mode(avatar_cfg: dict) -> str:
     mode = str(avatar_cfg.get("mode") or "talk").strip().lower()
+    if mode in RETIRED_MODES:
+        log.warning("avatar.mode %s יצא משימוש (קליפ התגובה בארכיון) - %s", mode, RETIRED_MODES[mode])
+        return RETIRED_MODES[mode]
     if mode not in MODES:
         log.warning("avatar.mode לא מוכר (%s) - talk", mode)
         mode = "talk"

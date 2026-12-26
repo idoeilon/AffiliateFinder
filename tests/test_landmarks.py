@@ -84,8 +84,6 @@ def test_library_script_stops_before_paying(monkeypatch):
     monkeypatch.setattr(mtl, "NEUTRAL", ROOT / "assets/avatar/noa_canonical.png")   # קיים
     with pytest.raises(landmarks.LandmarkError):
         mtl.make_library(1.0)
-    with pytest.raises(landmarks.LandmarkError):
-        mtl.make_reaction(1.0)
     assert called == []
     assert "אף קליפ לא עובר" in landmarks.STOP.format(reason="x")
 

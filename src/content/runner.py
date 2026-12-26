@@ -261,7 +261,7 @@ def _choose_template(draft: Draft, cfg: dict, output_dir: Path, db_path: Path | 
 
 def talk_for(draft: Draft, talk, words: list, voice: Path | None, workdir: Path) -> dict:
     """פתיחת "נועה מדברת" (src/avatar/talk.py). נכשל = {} ואזהרה, והריל בלי פנים של נועה
-    (קליפ התגובה כבוי כברירת מחדל: פה סגור בזמן שדנית מדברת)."""
+    (אין קליפ תגובה: הוא יצא משימוש, archive/reactions)."""
     if not talk or not voice or not words:
         return {}
     from src.avatar.talk import TalkError
@@ -276,19 +276,6 @@ def talk_for(draft: Draft, talk, words: list, voice: Path | None, workdir: Path)
         log.info("נועה מדברת ל-%s: \"%s\" (%s/%s, $%.2f)", draft.product.id, info["text"], info["emotion"],
                  info["clip"], info["cost_usd"])
     return intro
-
-
-def opening_for(draft: Draft, cfg: dict, words: list, voice: Path | None, workdir: Path) -> dict:
-    """פתיחת נועה מקליפ התגובה (בשתי התבניות), עם קריינות מיושרת למחוות. כשל = בלי, עם לוג."""
-    from src.avatar.reaction import ReactionError, opening, reaction_settings
-    rcfg = reaction_settings(cfg)
-    if not rcfg["enabled"] or not voice or not words:
-        return {}
-    try:
-        return opening(words, rcfg, workdir, cfg.get("ffmpeg", "ffmpeg"))
-    except (ReactionError, OSError, ValueError) as exc:
-        log.warning("פתיחת נועה (קליפ תגובה) נכשלה ל-%s: %s", draft.product.id, exc)
-        return {}
 
 
 def video_bonus(products: list[Product], cfg: dict, db_path: Path, output_dir: Path,
@@ -386,13 +373,11 @@ def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=
         words = load_words(voice) if voice else []
         video = choose_template(draft, cfg, output_dir, db_path, alert)
         started = time.monotonic()
-        # פתיחה: נועה מדברת (avatar.mode talk) -> קליפ התגובה -> talking-head של fal (אם מוגדר)
+        # פתיחה: נועה מדברת (avatar.mode talk) -> talking-head של fal (אם מוגדר). אין קליפ תגובה.
         intro = talk_for(draft, talk, words, voice, output_dir / "content" / "avatar") if noa else {}
         if intro:
             timings["avatar"] = round(time.monotonic() - started, 1)
-        elif noa:
-            intro = opening_for(draft, cfg, words, voice, output_dir / "content" / "avatar")
-        if not intro and noa:   # בלי קליפ התגובה: talking-head מ-fal (אם מוגדר)
+        if not intro and noa:   # בלי נועה מדברת: talking-head מ-fal (אם מוגדר)
             intro = intro_for(draft, avatar, words, voice, output_dir / "content" / "avatar")
             if avatar and voice:
                 timings["avatar"] = round(time.monotonic() - started, 1)

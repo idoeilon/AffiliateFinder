@@ -41,11 +41,9 @@ def test_talk_failed_or_off_is_red_and_no_face_is_fine():
     assert not off["talk_opening"]["ok"] and "--no-talk" in off["talk_opening"]["reason"]
 
 
-def test_face_while_narrator_continues_or_reaction_clip_is_red():
+def test_face_while_narrator_continues_is_red():
     late = by_id(approved.check_video({**MANIFEST, "intro": [0.0, 1.8]}, QA_PASS, TALK, WORDS, FONT))
     assert not late["no_silent_face"]["ok"] and "1.40" in late["no_silent_face"]["reason"]
-    reaction = by_id(approved.check_video(MANIFEST, QA_PASS, TALK, WORDS, FONT, reaction_on=True))
-    assert not reaction["no_silent_face"]["ok"] and "wait.mp4" in reaction["no_silent_face"]["reason"]
     face_no_talk = by_id(approved.check_video(MANIFEST, QA_PASS, {"ok": False}, WORDS, FONT))
     assert not face_no_talk["no_silent_face"]["ok"]
 

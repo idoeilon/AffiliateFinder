@@ -487,7 +487,6 @@ def render_variant(draft: Draft, variant: str, pdir: Path, ctx: Context, track=N
                    talk: dict | None = None) -> dict:
     """ריל אחד (מוצר × וריאנט) + בדיקה ויזואלית + frames.jpg + החוקים המאושרים. כשל = רשומה עם
     error, בלי לעצור. talk = הפתיחה של "נועה מדברת" למוצר (product_talk); נכשלה = בלי פנים של נועה."""
-    from src.avatar.reaction import reaction_settings
     from src.content import reel_qa, video_check
     from src.content.render import RENDER_DEFAULTS
     from src.content.runner import image_params, vet_product_images, visual_qa
@@ -563,7 +562,7 @@ def render_variant(draft: Draft, variant: str, pdir: Path, ctx: Context, track=N
         talk_check = {**(talk.get("info") or {}), "ok": bool(talk.get("ok")), "error": talk.get("error", ""),
                       "text": talk.get("text", ""), "emotion": talk.get("emotion", "")}
     rules = approved.check_video(manifest, d.visual_qa, talk_check, words, Path(cfg["font_file"]),
-                                 talk_on=ctx.talk_on, reaction_on=bool(reaction_settings(cfg)["enabled"]))
+                                 talk_on=ctx.talk_on)
     frames = report.frames_sheet(out, pdir / f"{variant}_frames.jpg", d.visual_qa, find_tool(cfg["ffmpeg"]),
                                  Path(cfg["font_file"]), f"{d.short_name or d.product.id} · {label}")
     if kwargs.get("exclude_images"):

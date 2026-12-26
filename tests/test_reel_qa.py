@@ -9,17 +9,17 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from src.avatar import reaction
 from src.content import reel_qa, runner
 from src.content.captions import build_captions
 from src.content.reel_qa import Issue
 from src.content.video import SAFE_BOTTOM, alpha_box, render_overlay, render_reel
 from src.content.writer import find_time_mentions, validate
 from tests.test_content import CFG, PROMPT, RATE, FakeClient, good_data, product, response
-from tests.test_video_first import FONT, ROOT, make_video, words
+from tests.test_video_first import FONT, ROOT, make_video, talk_intro, words
 
-WAIT = ROOT / "assets/avatar/reactions/wait.yaml"
-NOA_FACE = reaction.face_union(reaction.load_reaction(WAIT))[0]
+# הפנים של נועה בפתיחה: קליפ "נועה מדברת" מהספרייה, מיקום הפנים מה-YAML
+NOA_FACE = talk_intro()["intro_faces"][0]
+NOA_CLIP = talk_intro()["intro"]
 
 
 def manifest(*layers, intro=None, faces=None, duration=6.0):
@@ -46,7 +46,7 @@ def test_frame_with_text_over_face_fails_with_real_detection(tmp_path):
     if not faces.available():
         pytest.skip("אין OpenCV (כמו ב-Pi) - הבדיקה נשענת על הפנים מה-YAML")
     frame = tmp_path / "noa.jpg"
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", "0.5", "-i", str(ROOT / "assets/avatar/reactions/wait.mp4"),
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", "0.5", "-i", str(NOA_CLIP),
                     "-frames:v", "1", "-vf", "scale=540:960", str(frame)], check=True)
     detected = {0.5: [tuple(v * 2 for v in b) for b in faces.detect(frame)]}
     assert detected[0.5], "YuNet לא מצא את הפנים של נועה"
@@ -97,7 +97,7 @@ def test_render_with_opening_one_layer_no_hook_and_captions_below_chin(tmp_path)
     draft.scenes = [{"start_sec": 0, "end_sec": 3, "on_screen_text": "רגע! זה שינה לי את המטבח", "media": "video"},
                     {"start_sec": 3, "end_sec": 6, "on_screen_text": "עוד טקסט", "media": "video"},
                     {"start_sec": 6, "end_sec": 8, "on_screen_text": "הלינק בביו", "media": "video"}]
-    opening = reaction.opening(spoken, reaction.reaction_settings({"reaction": {"enabled": True, "clip": str(WAIT)}}), tmp_path / "av")
+    opening = talk_intro()
     info: dict = {}
     out = render_reel(draft, tmp_path / "reel.mp4", FONT, voice=voice, voice_seconds=6.0, words=spoken,
                       video_ranges=[(0.0, 12.0)], video_file=video, manifest=info, **opening)

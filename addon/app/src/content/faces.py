@@ -2,8 +2,8 @@
 
 - המודל: assets/models/face_detection_yunet_2023mar.onnx (opencv_zoo, MIT).
 - OpenCV הוא תלות אופציונלית: אין לו גרסה ל-Alpine (ה-add-on על ה-Pi). בלעדיו available() = False,
-  והבדיקה הוויזואלית נשענת על מיקום הפנים של נועה שנשמר ב-YAML של קליפ התגובה
-  (scripts/annotate_faces.py, פעם אחת לכל קליפ) ועל בדיקת Claude vision.
+  והבדיקה הוויזואלית נשענת על מיקום הפנים של נועה שנשמר ב-talk_library.yaml (face, מ-make_talk_library.py)
+  ועל בדיקת Claude vision.
 - מלבן = (x0, y0, x1, y1) בפיקסלים של הפריים.
 """
 

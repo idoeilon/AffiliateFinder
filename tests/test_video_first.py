@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 from PIL import Image, ImageDraw
 
-from src.avatar import reaction
 from src.content import runner, video_check as vc
 from src.content.selector import select_for_content
 from src.content.video import card_durations, plan_clips, render_reel, voice_mix_filter
@@ -201,58 +200,12 @@ def test_voice_delay_in_mix():
 
 # ---------- פתיחת נועה ----------
 
-def wait_clip():
-    return reaction.load_reaction(ROOT / "assets" / "avatar" / "reactions" / "wait.yaml")
+def talk_intro(seconds: float = 2.4) -> dict:
+    """פתיחה כמו של "נועה מדברת" (src/avatar/talk.py): קליפ מהספרייה ומיקום הפנים מה-YAML."""
+    from src.avatar import talk
+    clip = talk.load_library(ROOT / "assets/avatar/talk_library/talk_library.yaml")[0]
+    return {"intro": clip.path, "intro_seconds": seconds, "crossfade": 0.3, "intro_faces": [clip.face_box()]}
 
-
-def test_reaction_yaml_and_clip_exist():
-    data = wait_clip()
-    assert data["path"].exists()
-    g = data["gestures"]
-    assert g["finger_up"] < g["hold_end"] < g["point"] < g["point_end"] <= data["end"]
-
-
-def test_align_puts_first_word_on_finger_and_second_on_point():
-    clip = wait_clip()
-    hook = words(("רגע,", 0.05, 0.4), ("לפני", 0.7, 0.95), ("שאתם", 1.0, 1.3), ("גוללים", 1.35, 1.8))
-    timing = reaction.align(hook, clip)
-    g = clip["gestures"]
-    assert timing["voice_offset"] + 0.05 == pytest.approx(g["finger_up"])
-    # ההצבעה (אחרי הקיצור) מגיעה עם המילה השנייה
-    assert g["point"] - timing["trim"] == pytest.approx(timing["voice_offset"] + 0.7, abs=0.01)
-    assert timing["seconds"] == pytest.approx(clip["end"] - timing["trim"])
-    assert 2.0 <= timing["seconds"] <= 4.0
-
-
-def test_align_without_trim_when_speech_is_slow():
-    clip = wait_clip()
-    timing = reaction.align(words(("רגע", 0.0, 0.5), ("תראו", 2.0, 2.4)), clip)
-    assert timing["trim"] == 0 and timing["seconds"] == clip["end"]    # הקליפ כולו (בלי חיתוך)
-
-
-def test_build_clip_is_shorter_by_trim(tmp_path):
-    clip = wait_clip()
-    out = reaction.build_clip(clip, 0.8, tmp_path)
-    duration = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
-                                     "-of", "csv=p=0", str(out)], capture_output=True, text=True).stdout)
-    assert duration == pytest.approx(clip["end"] - 0.8, abs=0.08)
-    assert reaction.build_clip(clip, 0.8, tmp_path) == out          # מה-cache
-    assert reaction.build_clip(clip, 0.0, tmp_path) == clip["path"]
-
-
-def test_opening_params_for_render(tmp_path):
-    cfg = reaction.reaction_settings({"reaction": {"enabled": True,
-                                                   "clip": str(ROOT / "assets/avatar/reactions/wait.yaml")}})
-    params = reaction.opening(words(("רגע", 0.0, 0.4), ("לפני", 0.6, 0.9)), cfg, tmp_path)
-    assert set(params) == {"intro", "intro_seconds", "crossfade", "voice_offset", "intro_faces"}
-    # הפנים של נועה מה-YAML: מעל פס הכתוביות (הסנטר מעל ראש הכתובית)
-    (x0, y0, x1, y1), = params["intro_faces"]
-    assert 300 < y0 < y1 < 1100 and x0 < 540 < x1
-    assert Path(params["intro"]).exists() and params["voice_offset"] > 0
-    assert reaction.opening([], cfg, tmp_path) == {}
-
-
-# ---------- בחירה ----------
 
 def test_video_bonus_lifts_product_in_selection():
     with_video = product(id="v", category="a", orders=10000)
@@ -369,12 +322,10 @@ def test_render_video_first_with_opening_keeps_full_length(tmp_path):
     video_mod.collect_media = lambda d, folder, session=None, **kw: {**real(d, folder, session, **kw),
                                                                      "image_1": image}
     try:
-        opening = reaction.opening(spoken, reaction.reaction_settings(
-            {"reaction": {"enabled": True, "clip": str(ROOT / "assets/avatar/reactions/wait.yaml")}}),
-            tmp_path / "av")
+        opening = talk_intro()
         out = render_reel(draft, tmp_path / "reel.mp4", FONT, voice=voice, voice_seconds=6.0, words=spoken,
                           video_ranges=[(0.0, 12.0)], video_file=video, **opening)
     finally:
         video_mod.collect_media = real
-    expected = opening["voice_offset"] + 5.8 + 0.5
+    expected = 5.8 + 0.5
     assert duration_of(out) >= expected - 0.1

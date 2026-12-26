@@ -12,7 +12,7 @@ from pathlib import Path
 RULES = [
     ("talk_opening", "פתיחה = נועה מדברת (Veo מהספרייה לפי רגש + lip-sync של fal), בכל סרטון"),
     ("no_silent_face", "אין פנים של נועה עם פה סגור בזמן שדנית מדברת. אין קליפ מדבר תקין = אין פנים. "
-                       "קליפ התגובה wait.mp4 לא בשימוש עד שתהיה לו גרסה מסונכרנת"),
+                       "קליפ התגובה wait.mp4 יצא משימוש (archive/reactions)"),
     ("full_frame", "התמונות ממלאות את כל המסך, בלי פס מטושטש"),
     ("captions", "כתוביות לפי צירופים: אף כתובית לא מתחילה במילה שמשלימה את הקודמת "
                  "(\"ותשעה\", \"שקלים\", \"בחודש\"); מספר + \"שקלים\" / \"הזמנות\" באותה כתובית"),
@@ -43,7 +43,7 @@ def ensure_approved(root: Path) -> Path:
     return path
 
 
-def _talk_checks(manifest: dict, talk: dict | None, talk_on: bool, reaction_on: bool) -> list[tuple]:
+def _talk_checks(manifest: dict, talk: dict | None, talk_on: bool) -> list[tuple]:
     intro = manifest.get("intro")
     out = []
     if talk and talk.get("ok") and intro:
@@ -53,9 +53,7 @@ def _talk_checks(manifest: dict, talk: dict | None, talk_on: bool, reaction_on: 
     else:
         out.append(("talk_opening", False, (talk or {}).get("error") or "אין קליפ מדבר בפתיחה"))
     # פנים בזמן קריינות: רק קליפ מדבר, ורק עד שדנית ממשיכה (והקליפ לא נגמר לפני שהפנים יורדות)
-    if reaction_on:
-        out.append(("no_silent_face", False, "קליפ התגובה (wait.mp4) פעיל - פה סגור בזמן הקריינות"))
-    elif intro and not (talk and talk.get("ok")):
+    if intro and not (talk and talk.get("ok")):
         out.append(("no_silent_face", False, "פנים של נועה בפתיחה בלי קליפ מדבר תקין"))
     elif intro:
         end = float(intro[1])
@@ -127,11 +125,11 @@ def _whip_check(manifest: dict) -> tuple:
     return ("whip", blur <= MAX_WHIP_BLUR + 1e-6, f"טשטוש עד {blur:.2f}s בחיתוך")
 
 
-def check_video(manifest: dict, qa: dict, talk: dict | None, words: list, font: Path, talk_on: bool = True,
-                reaction_on: bool = False) -> list[dict]:
+def check_video(manifest: dict, qa: dict, talk: dict | None, words: list, font: Path,
+                talk_on: bool = True) -> list[dict]:
     """[{"id", "ok", "reason"}] לכל חוק, לפי הסדר ב-RULES."""
     found = {rule_id: (ok, reason) for rule_id, ok, reason in
-             [*_talk_checks(manifest, talk, talk_on, reaction_on), *_vision_checks(qa),
+             [*_talk_checks(manifest, talk, talk_on), *_vision_checks(qa),
               _caption_check(words, font), _whip_check(manifest)]}
     return [{"id": rule_id, "ok": found[rule_id][0], "reason": found[rule_id][1]} for rule_id, _ in RULES]
 

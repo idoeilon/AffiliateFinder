@@ -5,10 +5,10 @@
 
 מעכשיו היא תמונת הבסיס של כל קליפ:
 - ספריית "נועה מדברת" (`talk_library/`, פתיחת ברירת המחדל של כל ריל).
-- קליפ התגובה `reactions/wait.mp4` (ה-fallback).
 - הפתיחה של fal (talking-head) ו"נועה מדברת" במעבדת התוכן.
 
-שני הראשונים נוצרים עם `scripts/make_talk_library.py` (library / reaction), עם תקרת עלות ובדיקת זהות.
+הספרייה נוצרת עם `scripts/make_talk_library.py library` (או `scripts/talk_library_v2.py`), עם תקרת עלות,
+בדיקת זהות ובדיקת עיניים. קליפ התגובה `wait.mp4` יצא משימוש: `archive/reactions/`.
 
 בדיקת זהות (`src/lab/identity.py`): דמיון פנים של SFace בין הקליפ לתמונה הזו. אותה דמות מקבלת
 0.67-0.88, ודמויות אחרות 0.30-0.55. הסף הוא 0.60.

@@ -157,6 +157,7 @@ def test_build_talk_modes(tmp_path, monkeypatch):
     monkeypatch.setattr(talk.noa_identity, "talk_library", lambda: str(tmp_path / "none.yaml"))
     assert talk.build_talk({}, {"fal_key": "k"}, tmp_path / "c") is None          # ספרייה ריקה
     assert talk.avatar_mode({}) == "talk" and talk.avatar_mode({"mode": "weird"}) == "talk"
+    assert talk.avatar_mode({"mode": "reactions"}) == "off"          # שם ישן, בלי קליפ התגובה
 
 
 def test_repo_settings_default_to_talk():
