@@ -633,18 +633,66 @@ def run_content(products: list[Product], config: dict, db_path: Path, output_dir
     prices = (config.get("finance") or {}).get("prices")
     ledger = CostLedger(db_path, prices)
     set_ledger(ledger)
+    from src.content.funnel import Funnel
+    funnel = Funnel(received=len(products))
     try:
-        return _run_content(products, config, db_path, output_dir, credentials, send, now,
-                            client, sender, fx_session, voice, link_tagger, requested)
+        drafts = _run_content(products, config, db_path, output_dir, credentials, send, now,
+                              client, sender, fx_session, voice, link_tagger, requested, funnel)
+        if not drafts:
+            report_zero(funnel, db_path, credentials, send, sender)
+        else:
+            report_low_supply(funnel, config, len(drafts), credentials, send, sender)
+        return drafts
     finally:
         log.info("עלויות הריצה: %s", ledger.totals_text())
         # חזרה ליומן הקודם (ב-add-on: היומן הקבוע של התהליך), לא ל"אין יומן"
         set_ledger(previous)
 
 
+def report_zero(funnel, db_path: Path, credentials: dict, send: bool, sender=None) -> None:
+    """ריצה בלי טיוטות אף פעם לא שקטה: לוג, יומן האירועים (לדוח היומי) והודעה בטלגרם עם הסיבות."""
+    from src.core.events import record_event
+    log.warning("תוכן: %s", funnel.summary())
+    try:
+        record_event(db_path, "תוכן", funnel.summary())
+    except Exception:
+        log.exception("רישום 0 הטיוטות ביומן נכשל")
+    if not send or funnel.notified:
+        return
+    try:
+        (sender or TelegramSender(credentials.get("telegram_bot_token", ""),
+                                  credentials.get("telegram_chat_id", ""))).send_text(funnel.zero_message())
+        funnel.notified = True
+    except Exception:
+        log.exception("ההודעה על 0 טיוטות לא נשלחה")
+
+
+def report_low_supply(funnel, config: dict, used: int, credentials: dict, send: bool, sender=None) -> bool:
+    """אזהרה מוקדמת: המאגר שמתאים לקהל (בלי cooldown) מספיק לפחות מ-LOW_SUPPLY_DAYS ימים."""
+    from src.content.funnel import LOW_SUPPLY_DAYS, low_supply_message
+    if funnel.fit_pool is None:
+        return False
+    cfg = {**CONTENT_DEFAULTS, **(config.get("content") or {})}
+    per_day = int(cfg["posts_per_day"])
+    left = max(0, funnel.fit_pool - used)
+    if left >= per_day * LOW_SUPPLY_DAYS:
+        return False
+    log.warning("מאגר התוכן כמעט נגמר: %d מוצרים מתאימים נשארו", left)
+    if not send:
+        return False
+    try:
+        (sender or TelegramSender(credentials.get("telegram_bot_token", ""),
+                                  credentials.get("telegram_chat_id", ""))).send_text(
+            low_supply_message(left, per_day, cfg["cooldown_days"]))
+        return True
+    except Exception:
+        log.exception("האזהרה על המאגר לא נשלחה")
+        return False
+
+
 def audience_selection(products: list[Product], config: dict, db_path: Path, client, now: datetime,
                        exclude: set, selection: dict,
-                       fallback: list[Product]) -> tuple[list[Product], dict[tuple[str, str], str]]:
+                       fallback: list[Product], funnel=None) -> tuple[list[Product], dict[tuple[str, str], str]]:
     """בחירה לפי קהל: core_share מ-fit+core (סבב נישות וקטגוריות כרגיל), והשאר wildcard
     ("מציאה חמה") מ-fit בלי core, הנמכרים ביותר. audience_fit=false לא נכנס בכלל.
     כבוי (content.audience.enabled: false) = הבחירה הרגילה (fallback), בלי תיוג."""
@@ -658,6 +706,11 @@ def audience_selection(products: list[Product], config: dict, db_path: Path, cli
     fresh = [p for p in products if (p.source, p.id) not in exclude]
     decisions = audience.classify(fresh, client, db_path, acfg, now)
     core_pool, wild_pool = audience.split_pools(fresh, decisions)
+    if funnel is not None:
+        funnel.fit_pool = len(core_pool) + len(wild_pool)
+        unknown = sum(1 for p in fresh if (p.source, p.id) not in decisions)
+        funnel.drop("קהל", "לא סווגו (סיווג הקהל ב-Claude נכשל)", unknown)
+        funnel.drop("קהל", "לא מתאים לקהל (audience_fit)", len(fresh) - unknown - len(core_pool) - len(wild_pool))
     wild_n = audience.wildcard_slots(count, 1 - float(acfg["core_share"]), now.toordinal())
     wild = audience.pick_wildcards(wild_pool, wild_n)
     core = select_for_content(core_pool, count - len(wild), set(), **niche_rotation(config, now),
@@ -699,7 +752,10 @@ def tag_links(products: list[Product], now: datetime,
 
 
 def _run_content(products, config, db_path, output_dir, credentials, send, now,
-                 client, sender, fx_session, voice, link_tagger=None, requested=False) -> list[Draft]:
+                 client, sender, fx_session, voice, link_tagger=None, requested=False,
+                 funnel=None) -> list[Draft]:
+    from src.content.funnel import Funnel
+    funnel = funnel if funnel is not None else Funnel(received=len(products))
     cfg = {**CONTENT_DEFAULTS, **(config.get("content") or {})}
     now = now or datetime.now()
 
@@ -707,6 +763,8 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
         # לפני שכותבים טיוטות (ומשלמים ל-Claude): הקול של נועה זמין? לא = עצירה והודעה
         stop = voice_gate(config, credentials, cfg["voice_profile"])
         if stop:
+            funnel.stop("הקול של נועה לא זמין (נשלחה הודעה)")
+            funnel.notified = send
             if send:
                 (sender or TelegramSender(credentials.get("telegram_bot_token", ""),
                                           credentials.get("telegram_chat_id", ""))).send_text(stop)
@@ -722,8 +780,11 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
         unverified = [p for p in products if not p.commission_verified]
         if unverified:
             log.info("%d מוצרים בלי עמלה מאומתת לא נכנסים לטיוטות", len(unverified))
+            funnel.drop("עמלה", "עמלה לא מאומתת", len(unverified))
         products = [p for p in products if p.commission_verified]
         exclude = recently_posted(db_path, int(cfg["cooldown_days"]), now)
+        funnel.drop("cooldown", f"פורסמו ב-{cfg['cooldown_days']} הימים האחרונים (cooldown)",
+                    sum(1 for p in products if (p.source, p.id) in exclude))
         selection = dict(learning["selection"])
         if season.weights:  # לוח עונתי: כפול משקלי הלמידה (כבוי = בלי שינוי)
             from src.content.seasonal import combine_weights
@@ -734,6 +795,9 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
             penalty, dropped = media_penalty(products, cfg, db_path, exclude, bonus)
             if dropped:
                 products = [p for p in products if (p.source, p.id) not in dropped]
+                from src.content.image_check import check_settings
+                funnel.drop("תמונות", f"פחות מ-{check_settings(cfg)['min_usable']} תמונות שמישות (ובלי וידאו)",
+                            len(dropped))
             for key, factor in penalty.items():
                 bonus[key] = bonus.get(key, 1.0) * factor
             if bonus:
@@ -757,6 +821,7 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
         if send:
             raise ContentError("חסר מפתח ל-Claude API (NOA_ANTHROPIC_KEY / anthropic_api_key)")
         # dry-run בלי מפתח: מציגים מה היה נשלח למודל, בלי לקרוא ל-API
+        funnel.stop("אין מפתח ל-Claude (dry-run)")
         print("אין NOA_ANTHROPIC_KEY ב-.env, לכן לא נקרא Claude. זה מה שהיה נשלח:\n")
         print(f"--- system ({cfg['prompt_file']}) ---\n{system_prompt}")
         for p in chosen:
@@ -766,7 +831,7 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
     client = client or make_client(credentials["anthropic_api_key"])
     if not requested:
         chosen, slot_types = audience_selection(products, config, db_path, client, now, exclude,
-                                                selection, chosen)
+                                                selection, chosen, funnel)
         if not chosen:
             log.warning("אין מוצרים שמתאימים לקהל (audience_fit) לתוכן")
             return []
@@ -792,6 +857,7 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
         except Exception as exc:  # מוצר אחד שנכשל לא עוצר את השאר
             log.exception("כתיבת טיוטה נכשלה ל-%s", product.id)
             failures.append(f"{product.id}: {exc}")
+            funnel.drop("כתיבה", f"כתיבת הטיוטה נכשלה ({type(exc).__name__})")
 
     from src.content.render import prerender_active, render_settings
     from src.core.settings import load_ha_options
@@ -813,6 +879,8 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
                 synthesize_voices(drafts, voice, cfg, output_dir, now)
             except VoiceUnavailable as exc:
                 log.error("הקול של נועה לא זמין באמצע הריצה: %s", exc)
+                funnel.stop(f"הקול של נועה לא זמין באמצע הריצה: {exc}")
+                funnel.notified = send
                 if send:
                     (sender or TelegramSender(credentials.get("telegram_bot_token", ""),
                                               credentials.get("telegram_chat_id", ""))).send_text(
