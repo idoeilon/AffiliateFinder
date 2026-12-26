@@ -149,3 +149,17 @@ class FaceMesh:
         if presence < MIN_PRESENCE:
             return None
         return [Point(px / w, py / h) for px, py in points]
+
+
+def load(path: Path = MODEL_PATH) -> FaceMesh:
+    """לסקריפטים שבונים ספרייה: מוריד את המודל אם צריך (עם SHA-256) וטוען. זורק LandmarkError עם סיבה ברורה."""
+    try:
+        ensure_model(path)
+    except LandmarkError:
+        raise
+    except Exception as exc:
+        raise LandmarkError(f"מודל Face Mesh לא זמין ({type(exc).__name__})") from None
+    return FaceMesh(path)
+
+
+STOP = "⛔ בדיקת העיניים לא יכולה לרוץ, עוצר: {reason}. אף קליפ לא עובר בלי בדיקת עיניים."

@@ -1,6 +1,6 @@
 """בחירת חלון בלי עיניים עצומות לקליפ מדבר (src/avatar/eyes.py)."""
 
-from src.avatar.eyes import Frame, best_window, ear, judge
+from src.avatar.eyes import CLOSED_EAR, Frame, best_window, ear, judge
 
 FPS = 24.0
 
@@ -16,9 +16,9 @@ def clip(closed_at=(), identity=0.8, seconds=4.0):
 
 
 def test_ear_open_vs_closed():
-    open_eye = [(0, 0), (1, -0.3), (2, -0.3), (3, 0), (2, 0.3), (1, 0.3)]
+    open_eye = [(0, 0), (1, -0.45), (2, -0.45), (3, 0), (2, 0.45), (1, 0.45)]
     shut_eye = [(0, 0), (1, -0.03), (2, -0.03), (3, 0), (2, 0.03), (1, 0.03)]
-    assert ear(open_eye) > 0.18 > ear(shut_eye)
+    assert ear(open_eye) > CLOSED_EAR > ear(shut_eye)
 
 
 def test_window_skips_start_and_avoids_long_sigh():

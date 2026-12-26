@@ -2,8 +2,8 @@
 
 לכל רגש (problem / curious / fact / excited) כמה מועמדים של Veo 3.1 Fast (4s, 9:16, בלי אודיו, seed שונה),
 עם פרומפט "עיניים פקוחות מול המצלמה כל הזמן" והרגש מההתחלה (בלי מעבר מחיוך). מכל קליפ נבחר אוטומטית
-החלון באורך ה-hook עם הכי מעט פריימים של עיניים עצומות (src/avatar/eyes.py: EAR עם mediapipe face
-landmarker; נפסל אם עיניים עצומות >0.15s ברצף, >10% מהפריימים, או זהות <0.75; תמיד מדלגים על 0.5s).
+החלון באורך ה-hook עם הכי מעט פריימים של עיניים עצומות (src/avatar/eyes.py: EAR עם Face Mesh V2
+ב-ONNX, src/avatar/landmarks.py; נפסל אם עיניים עצומות >0.15s ברצף, >10% מהפריימים, או זהות <0.75; תמיד מדלגים על 0.5s).
 החלון עובר lip-sync (sync v2 pro) עם ה-hook "העוגה שוב יצאה יבשה?" כדי לראות איך זה נראה בפועל.
 
 הפלט: output/lab/talk_library_v2/ (index.html, results.json, costs.txt). שום דבר לא נכנס ל-assets:
@@ -27,25 +27,21 @@ from __future__ import annotations
 import argparse
 import html
 import json
-import os
 import statistics
 import subprocess
 import sys
 from pathlib import Path
 
-os.environ.setdefault("GLOG_minloglevel", "2")       # שקט מ-mediapipe
-os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "3")
-
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from src.avatar import eyes  # noqa: E402
+from src.avatar import eyes, landmarks  # noqa: E402
+from src.avatar.landmarks import LandmarkError  # noqa: E402
 from src.avatar.fal import AvatarError, FalAvatar, _duration, cut_audio, opening_line  # noqa: E402
 from src.avatar.identity import FaceMatcher, extract_frames, frame_times, probe_seconds  # noqa: E402
 
 CANONICAL = ROOT / "assets/avatar/noa_canonical.png"
 OUT = ROOT / "output/lab/talk_library_v2"
-LANDMARKER = ROOT / "output/models/face_landmarker.task"
 VEO_MODEL = "fal-ai/veo3.1/fast/image-to-video"
 R2V_MODEL = "fal-ai/veo3.1/fast/reference-to-video"
 REFERENCES = [CANONICAL, ROOT / "output/stage4e_demo/noa9_4.png", ROOT / "output/stage4e_demo/noa9_smile_3_try3.png"]
@@ -215,9 +211,14 @@ def main() -> int:
     if not key:
         print("חסר FAL_KEY")
         return 1
-    if not LANDMARKER.exists() or not all(p.exists() for p in REFERENCES):
-        print("חסר face_landmarker.task או תמונת רפרנס")
+    if not all(p.exists() for p in REFERENCES):
+        print("חסרה תמונת רפרנס")
         return 1
+    try:                                  # לפני כל קריאה בתשלום
+        mesh = landmarks.load()
+    except LandmarkError as exc:
+        print(landmarks.STOP.format(reason=exc))
+        return 2
     OUT.mkdir(parents=True, exist_ok=True)
     work = OUT / "work"
     work.mkdir(exist_ok=True)
@@ -292,7 +293,7 @@ def main() -> int:
                 spend.rate[model] = round(cost / actual_secs, 4)
                 r["seconds"] = actual_secs
             r["raw"] = raw.name
-            frames, fps = eyes.measure(raw, LANDMARKER, matcher)
+            frames, fps = eyes.measure(raw, mesh, matcher)
             r["clip_closed"] = round(sum(f.closed for f in frames) / max(len(frames), 1), 3)
             w = eyes.best_window(frames, fps, seconds, len(frames) / fps)
             r["window"] = w.__dict__ if w else {"reasons": ["הקליפ קצר מה-hook"]}
@@ -338,7 +339,7 @@ def main() -> int:
             r["cost"] = round(r["cost"] + cost, 4)
             r["synced"] = synced.name
             r["synced_identity"] = identity(synced, matcher, work / f"id_{name}")
-            sframes, _ = eyes.measure(synced, LANDMARKER)
+            sframes, _ = eyes.measure(synced, mesh)
             r["synced_closed"] = round(sum(f.closed for f in sframes) / max(len(sframes), 1), 3)
             print(f"  אחרי lip-sync: זהות {r['synced_identity']['median']:.2f}/{r['synced_identity']['min']:.2f} "
                   f"עצומות {r['synced_closed']:.0%}")
@@ -362,4 +363,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except LandmarkError as exc:          # גם באמצע ריצה: עוצרים, לא מעבירים מועמד בלי מדידה
+        print(landmarks.STOP.format(reason=exc))
+        raise SystemExit(2)

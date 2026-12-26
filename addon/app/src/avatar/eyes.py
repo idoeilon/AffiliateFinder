@@ -125,12 +125,13 @@ def measure(video: Path, mesh=None, matcher=None, identity_every: int = 3) -> tu
     """EAR לכל פריים של הקליפ (ממוצע שתי העיניים), וזהות SFace כל identity_every פריימים.
 
     mesh = landmarks.FaceMesh (נוצר כאן אם לא הועבר). זורק LandmarkError אם אי אפשר למדוד."""
+    from src.avatar.landmarks import FaceMesh, LandmarkError
+
+    mesh = mesh or FaceMesh()             # בלי OpenCV / onnxruntime / מודל - LandmarkError עם הסיבה
     import cv2
 
-    from src.avatar.landmarks import FaceMesh, LandmarkError
     from src.avatar.mouth import opening
 
-    mesh = mesh or FaceMesh()
     cap = cv2.VideoCapture(str(video))
     if not cap.isOpened():
         raise LandmarkError(f"בדיקת העיניים: לא הצלחתי לפתוח את {Path(video).name}")

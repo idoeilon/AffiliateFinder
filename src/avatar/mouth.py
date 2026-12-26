@@ -7,8 +7,9 @@
 כיול (19.12.2026, שלושה קליפים מאותו קליפ ספרייה): המסננת - נראה מושלם - 0.36; האספרסו
 והביצים - הפה זז אבל לא בצורת המילים - 0.01 ו-0.17. SYNC_MIN = 0.25 ביניהם.
 
-המדידה (mediapipe face landmarker + OpenCV) רצה רק במחשב הפיתוח / ה-lab. בלי הספריות או בלי
-המודל - None (לא נמדד), והשער לא חוסם. החישובים עצמם (corr, envelope, motion) טהורים.
+המדידה (Face Mesh V2 ב-ONNX + YuNet, src/avatar/landmarks.py) רצה רק במחשב הפיתוח / ה-lab. בלי
+הספריות או בלי המודל - None (לא נמדד), והשער לא חוסם (כמו ב-Pi; נרשם ב-log למה).
+כיול SYNC_MIN נעשה עם mediapipe; נבדק מחדש עם ה-ONNX על אותם קליפים (26.12.2026). החישובים עצמם (corr, envelope, motion) טהורים.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ CORNERS = (61, 291)        # פינות הפה
 OPEN = 0.12                # פתיחה (ביחס לרוחב הפה) מעליה הפה "פתוח"
 MAX_LAG = 2                # פריימים
 SYNC_MIN = 0.25            # מתחת לזה - lip-sync חלש (הפה לא בצורת המילים)
-MODEL = Path("output/models/face_landmarker.task")
+from src.avatar.landmarks import MODEL_PATH as MODEL  # noqa: E402
 
 
 def opening(lm, w: int, h: int) -> float:
@@ -90,42 +91,38 @@ def envelope(audio: Path, fps: float, frames: int, ffmpeg: str = "ffmpeg") -> li
 
 
 def available(model: Path = MODEL) -> bool:
-    try:
-        import cv2  # noqa: F401
-        import mediapipe  # noqa: F401
-    except ImportError:
-        return False
-    return Path(model).is_file()
+    from src.avatar.landmarks import missing
+    reason = missing(model)
+    if reason:
+        log.info("מדד הסנכרון לא נמדד: %s", reason)
+    return not reason
 
 
 def measure(video: Path, model: Path = MODEL) -> tuple[list[float | None], float]:
     """פתיחת הפה לכל פריים (None = לא נמצאו פנים) וה-fps של הקליפ."""
     import cv2
-    import mediapipe as mp
-    from mediapipe.tasks.python import BaseOptions, vision
 
-    options = vision.FaceLandmarkerOptions(base_options=BaseOptions(model_asset_path=str(model)),
-                                           running_mode=vision.RunningMode.VIDEO, num_faces=1)
+    from src.avatar.landmarks import FaceMesh
+
+    mesh = FaceMesh(model)
     cap = cv2.VideoCapture(str(video))
     fps = cap.get(cv2.CAP_PROP_FPS) or 24.0
     values: list[float | None] = []
-    with vision.FaceLandmarker.create_from_options(options) as marker:
-        n = 0
+    try:
         while True:
             ok, bgr = cap.read()
             if not ok:
                 break
             h, w = bgr.shape[:2]
-            image = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
-            found = marker.detect_for_video(image, int(n * 1000 / fps))
-            values.append(round(opening(found.face_landmarks[0], w, h), 4) if found.face_landmarks else None)
-            n += 1
-    cap.release()
+            lm = mesh.detect(bgr)
+            values.append(round(opening(lm, w, h), 4) if lm else None)
+    finally:
+        cap.release()
     return values, fps
 
 
 def sync_score(video: Path, audio: Path, ffmpeg: str = "ffmpeg", model: Path = MODEL) -> float | None:
-    """מדד הסנכרון פה-קול של קליפ אחרי lip-sync. None = לא נמדד (אין mediapipe / מודל, או כשל)."""
+    """מדד הסנכרון פה-קול של קליפ אחרי lip-sync. None = לא נמדד (אין OpenCV / onnxruntime / מודל, או כשל)."""
     if not available(model):
         return None
     try:

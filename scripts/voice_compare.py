@@ -15,22 +15,22 @@ from __future__ import annotations
 import argparse
 import html
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
 
-os.environ.setdefault("GLOG_minloglevel", "2")
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from src.avatar import landmarks  # noqa: E402
+from src.avatar.landmarks import LandmarkError  # noqa: E402
+
 OUT = ROOT / "output/lab/voices"
 DRAFT = ROOT / "output/lab/20261219-122334/1005008248127286/draft.json"
 CLIP = ROOT / "output/lab/talk_library_v2/problem_i2v_3_raw.mp4"
 CANONICAL = ROOT / "assets/avatar/noa_canonical.png"
-LANDMARKER = ROOT / "output/models/face_landmarker.task"
 SYNC_MODEL = "fal-ai/sync-lipsync/v2/pro"
 SYNC_PER_SECOND = 0.0833      # $5 לדקה; fal מעגל לשנייה שלמה
 
@@ -161,7 +161,8 @@ def run_sync(voices: list[str], cap: float) -> int:
     fal = FalAvatar(key, {"image_path": str(CANONICAL), "timeout_seconds": 900, "poll_seconds": 5}, work)
     matcher = FaceMatcher(CANONICAL)
     spend = Spend(cap, key)
-    frames, fps = eyes.measure(CLIP, LANDMARKER, matcher)
+    mesh = landmarks.load()               # LandmarkError = עוצרים (ב-__main__), לפני כל קריאה בתשלום
+    frames, fps = eyes.measure(CLIP, mesh, matcher)
     state = OUT / "synced.json"
     synced = {s["key"]: s for s in json.loads(state.read_text(encoding="utf-8"))} if state.exists() else {}
     for name in voices:
@@ -192,7 +193,7 @@ def run_sync(voices: list[str], cap: float) -> int:
             continue
         out = OUT / f"talk_{name}.mp4"
         fal.save_video(result, out)
-        sframes, _ = eyes.measure(out, LANDMARKER)
+        sframes, _ = eyes.measure(out, mesh)
         synced[name] = {"key": name, "title": by_key[name]["title"], "file": out.name, "hook_seconds": seconds,
                         "window": w.__dict__, "cost": cost, "identity": identity(out, matcher, work / f"id_{name}"),
                         "closed": round(sum(f.closed for f in sframes) / max(len(sframes), 1), 3),
@@ -220,4 +221,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except LandmarkError as exc:          # גם באמצע ריצה: עוצרים, לא מעבירים מועמד בלי מדידה
+        print(landmarks.STOP.format(reason=exc))
+        raise SystemExit(2)
