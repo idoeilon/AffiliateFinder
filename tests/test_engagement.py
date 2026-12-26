@@ -24,8 +24,9 @@ CFG = {**eg.DEFAULTS, "enabled": True}
 class Graph:
     """Graph מזויף: תגובות לפוסט אחד בפייסבוק ובאינסטגרם, ורישום של כל קריאה."""
 
-    def __init__(self, fb=(), ig=(), deny=()):
+    def __init__(self, fb=(), ig=(), deny=(), replies=None):
         self.fb, self.ig, self.deny = list(fb), list(ig), set(deny)
+        self.replies = dict(replies or {})   # "<comment>/replies" או "<comment>/comments" -> תשובות קיימות
         self.calls = []
 
     @staticmethod
@@ -45,6 +46,8 @@ class Graph:
             return self._resp({"data": self.fb})
         if method == "GET" and path == "IGMEDIA1/comments":
             return self._resp({"data": self.ig})
+        if method == "GET" and (path.endswith("/replies") or path.endswith("/comments")):
+            return self._resp({"data": self.replies.get(path, [])})   # בדיקה לפני שליחה: האם הדף כבר ענה
         if method == "POST":
             return self._resp({"id": f"new_{len(self.calls)}", "success": True})
         raise AssertionError(path)
@@ -499,3 +502,99 @@ def test_other_code_100_is_not_a_deleted_post(tmp_path):
     assert post_gone(MetaError("x: Object with ID '1' does not exist", code=100))
     assert not post_gone(MetaError("OAuthException 100: (#100) The value must be a valid insights metric", code=100))
     assert not post_gone(MetaError("OAuthException 10: no", code=10))
+
+
+# ---------- אינסטגרם: כוונת רכישה והדף כבר ענה ----------
+
+def test_purchase_intent_detection():
+    for text in ("איך רוכשים?", "לינק בבקשה", "כמה עולה?", "איפה אפשר לקנות", "מה המחיר", "price?"):
+        assert eg.purchase_intent(text), text
+    for text in ("וואו איזה יופי", "את בוט?", "זה עובד גם על אינדוקציה?"):
+        assert not eg.purchase_intent(text), text
+
+
+def test_instagram_purchase_intent_points_to_bio_in_approve_mode(tmp_path):
+    """Claude סיווג "כמה עולה" כשאלה - הקוד הופך לבקשת לינק; באינסטגרם בלי DM: "הלינק בביו", בלי לינק בתגובה."""
+    db = tmp_path / "db.sqlite"
+    published(db)
+    graph = Graph(ig=[ig("i1", "A", "כמה עולה?"), ig("i2", "B", "איך רוכשים")])
+    session = FakeBotSession()
+    a = agent(db, graph, FakeClient(claude((1, "product_question", "", False), (2, "other", "בשמחה", True))), session)
+    a.run(NOW)
+    r = rows(db)
+    assert r["i1"]["category"] == r["i2"]["category"] == "link_request"
+    # יש הרשאת DM: בפומבי "שלחתי לך בפרטי" והלינק בפרטי
+    assert r["i1"]["state"] == "awaiting" and r["i1"]["reply"] == eg.DEFAULTS["instagram_public_reply"]
+    assert len(session.of("sendMessage")) == 2                    # שתיהן אליי לאישור
+    assert not graph.posts("/replies") and not graph.posts("/messages")   # approve: כלום לא יוצא בלי ✅
+    bot = bot_with(db, a, session)
+    press(bot, "engsend", r["i1"]["id"])
+    a.run(NOW + timedelta(minutes=16))
+    assert [c["path"] for c in graph.posts("/replies")] == ["i1/replies"]
+    assert graph.posts("/replies")[0]["data"]["message"] == eg.DEFAULTS["instagram_public_reply"]
+    assert "קישור שותפים" in graph.posts("/messages")[0]["json"]["message"]["text"]
+
+
+def test_instagram_purchase_intent_without_dm_says_link_in_bio(tmp_path):
+    db = tmp_path / "db.sqlite"
+    published(db)
+    graph = Graph(ig=[ig("i1", "A", "כמה עולה?")], deny=("/messages",))
+    a = agent(db, graph, FakeClient(claude((1, "product_question", "", False))), mode="auto")
+    a.run(NOW)
+    a.run(NOW + timedelta(minutes=16))                            # DM נחסם -> "הלינק בביו"
+    out = graph.posts("/replies")
+    assert [c["data"]["message"] for c in out] == [eg.DEFAULTS["instagram_public_link_reply"]]
+    assert not cl.dm_allowed(db)
+    graph2 = Graph(ig=[ig("i2", "B", "איך רוכשים")], deny=("/messages",))
+    b = agent(db, graph2, FakeClient(claude((2, "other", "", True))))
+    b.run(NOW + timedelta(minutes=40))              # אחרי fetch_minutes
+    assert rows(db)["i2"]["reply"] == eg.DEFAULTS["instagram_public_link_reply"]
+
+
+def test_spam_with_link_word_stays_spam(tmp_path):
+    db = tmp_path / "db.sqlite"
+    published(db)
+    graph = Graph(ig=[ig("i1", "A", "לינק לכסף קל במסנג'ר")])
+    a = agent(db, graph, FakeClient(claude((1, "spam_abuse", "", True))))
+    a.run(NOW)
+    assert rows(db)["i1"]["category"] == "spam_abuse"
+
+
+def test_instagram_owner_already_replied_is_skipped_at_collect(tmp_path):
+    db = tmp_path / "db.sqlite"
+    published(db)
+    c = ig("i1", "A", "לינק")
+    c["replies"] = {"data": [{"id": "r1", "from": {"id": "IG1", "username": "noa"}}]}
+    graph = Graph(ig=[c])
+    client = FakeClient(claude((1, "link_request", "", True)))
+    a = agent(db, graph, client, mode="auto")
+    a.run(NOW)
+    a.run(NOW + timedelta(minutes=16))
+    assert rows(db)["i1"]["state"] == "no_reply" and rows(db)["i1"]["error"] == eg.OWNER_REPLIED
+    assert not graph.posts("/replies") and not graph.posts("/messages")
+
+
+def test_owner_reply_during_delay_cancels_send(tmp_path):
+    """הבעלים ענו ידנית מהאפליקציה בזמן העיכוב: התשובה שאושרה לא נשלחת."""
+    db = tmp_path / "db.sqlite"
+    published(db)
+    graph = Graph(ig=[ig("i1", "A", "את בוט?")])
+    a = agent(db, graph, FakeClient(claude((1, "is_ai_question", "כן, אני דמות AI 🙂", True))), mode="auto")
+    a.run(NOW)
+    assert rows(db)["i1"]["state"] == "approved"
+    graph.replies["i1/replies"] = [{"id": "r9", "from": {"id": "IG1"}}]
+    a.run(NOW + timedelta(minutes=16))
+    assert rows(db)["i1"]["state"] == "no_reply" and not graph.posts("/replies")
+
+
+def test_facebook_page_reply_in_thread_is_skipped(tmp_path):
+    db = tmp_path / "db.sqlite"
+    published(db)
+    page_reply = fb("p1", "PAGE1", "שלחנו לך 🙂")
+    page_reply["parent"] = {"id": "c1"}
+    graph = Graph(fb=[fb("c1", "A", "לינק"), page_reply])
+    a = agent(db, graph, FakeClient(claude((1, "link_request", "", True))), mode="auto")
+    a.run(NOW)
+    a.run(NOW + timedelta(minutes=16))
+    assert rows(db)["c1"]["state"] == "no_reply"
+    assert not graph.posts("c1/comments")

@@ -85,6 +85,16 @@ FALLBACK = {
     ],
 }
 AI_WORDS = ("AI", "בינה מלאכותית", "בינה-מלאכותית")
+# כוונת רכישה ("איך רוכשים", "לינק", "כמה עולה"): תמיד link_request, גם אם Claude סיווג אחרת (חוץ מספאם).
+# באינסטגרם לינק בתגובה לא לחיץ - התשובה מפנה ללינק בביו / לאתר (או לינק בפרטי כשיש הרשאת DM).
+PURCHASE_INTENT = re.compile(
+    r"(איך|איפה|מאיפה)\s*(אפשר\s*)?(ל?רוכשים|לרכוש|קונים|לקנות|מזמינים|להזמין)|לינק|קישור|"
+    r"כמה\s*(זה\s*)?(עולה|עולים|כסף)|מה\s*המחיר|\blink\b|\bprice\b|how\s+(much|to\s+buy)",
+    re.IGNORECASE)
+
+
+def purchase_intent(text: str) -> bool:
+    return bool(PURCHASE_INTENT.search(text or ""))
 _URL = re.compile(r"(https?://|www\.)\S+", re.IGNORECASE)
 EDITING_KEY = "engagement:editing"
 FETCH_KEY = "engagement:last_fetch"
@@ -161,6 +171,13 @@ OUTPUT_SCHEMA = {
 
 class EngagementError(RuntimeError):
     pass
+
+
+OWNER_REPLIED = "הדף כבר ענה"
+
+
+def _has_own_reply(replies: list[dict], own) -> bool:
+    return any(str((c.get("from") or {}).get("id") or "") == str(own) for c in replies)
 
 
 def settings(config: dict, options: dict | None = None) -> dict:
@@ -344,16 +361,23 @@ class EngagementAgent:
             items = [{"id": c.get("id"), "text": c.get("message") or "", "user": str((c.get("from") or {}).get("id") or ""),
                       "name": (c.get("from") or {}).get("name") or "", "written": c.get("created_time"),
                       "parent": (c.get("parent") or {}).get("id")} for c in data.get("data") or []]
+            # תגובה של הדף בתוך שרשור = הדף (הבעלים) כבר ענה לשורש
+            answered = {c["parent"] for c in items if c["parent"] and c["user"] == str(own)}
+            for c in items:
+                c["owner_replied"] = c["id"] in answered
         else:
             if not (pub.instagram_enabled and row.get("ig_media_id")):
                 return []
             data = self._get_comments(f"{row['ig_media_id']}/comments", pub.token,
-                                      {"fields": "id,text,username,from{id,username},timestamp", "limit": 100})
+                                      {"fields": "id,text,username,from{id,username},timestamp,"
+                                                 "replies{id,from{id,username},username}", "limit": 100})
             own = pub.ig_user_id
             items = [{"id": c.get("id"), "text": c.get("text") or "",
                       "user": str((c.get("from") or {}).get("id") or c.get("username") or ""),
                       "name": c.get("username") or (c.get("from") or {}).get("username") or "",
-                      "written": c.get("timestamp"), "parent": None} for c in data.get("data") or []]
+                      "written": c.get("timestamp"), "parent": None,
+                      "owner_replied": _has_own_reply((c.get("replies") or {}).get("data") or [], own)}
+                     for c in data.get("data") or []]
         return [c for c in items if c["id"] and c["user"] and c["user"] != str(own)]
 
     def collect(self, now: datetime) -> int:
@@ -385,6 +409,10 @@ class EngagementAgent:
                              c["text"][:1000], c["written"], _iso(now), state,
                              _iso(now) if state == "old" else None))
                         added += cur.rowcount if state == "new" else 0
+                        if c.get("owner_replied"):   # הדף כבר ענה: לא עונים (גם לתשובה שממתינה)
+                            conn.execute("UPDATE engagement SET state = 'no_reply', error = ?, handled_at = ?"
+                                         " WHERE platform = ? AND comment_id = ? AND state IN ('new', 'awaiting',"
+                                         " 'approved')", (OWNER_REPLIED, _iso(now), platform, c["id"]))
         ev.set_state(self.db_path, FETCH_KEY, _iso(cl._aware(now)))
         return added
 
@@ -425,6 +453,8 @@ class EngagementAgent:
             seen_users: set[tuple] = set()
             for r in batch:
                 answer = answers.get(str(r["id"])) or {"category": "other", "reply": "", "answerable": True}
+                if purchase_intent(r["text"]) and answer["category"] not in ("spam_abuse", "link_request"):
+                    answer = {**answer, "category": "link_request", "reply": "", "answerable": True}
                 self.decide(r, answer, drafts[r["draft_id"]], now, seen_users)
                 done += 1
         return done
@@ -443,9 +473,15 @@ class EngagementAgent:
         with cl._connect(self.db_path) as conn:
             return cl.already_replied(conn, *key)
 
-    def compose(self, category: str, answer: dict, draft: dict) -> str:
-        """הנוסח הסופי לפי הסוג. "" = אין תשובה מוכנה."""
+    def instagram_link_text(self) -> str:
+        """מה יתפרסם בפומבי באינסטגרם לבקשת לינק: "שלחתי לך בפרטי" (כשיש הרשאת DM) או "הלינק בביו"."""
+        return self.cfg["instagram_public_reply"] if cl.dm_allowed(self.db_path) else self.cfg["instagram_public_link_reply"]
+
+    def compose(self, category: str, answer: dict, draft: dict, platform: str = "facebook") -> str:
+        """הנוסח הסופי לפי הסוג. "" = אין תשובה מוכנה. באינסטגרם: בדיוק מה שיתפרסם בתגובה."""
         reply = strip_links(answer.get("reply"))
+        if category == "link_request" and platform == "instagram":
+            return self.instagram_link_text()
         if category == "link_request":
             link = cl.link_for(draft) if draft else ""
             return link_reply(reply or self.rand.choice(FALLBACK["link_request"]), link) if link else ""
@@ -476,7 +512,7 @@ class EngagementAgent:
         if category == "praise" and self.rand.random() >= float(self.cfg["thanks_ratio"]):
             _update(self.db_path, r["id"], now, category=category, state="no_reply")
             return
-        reply = self.compose(category, answer, draft)
+        reply = self.compose(category, answer, draft, r["platform"])
         due = now + timedelta(minutes=self.rand.uniform(float(self.cfg["delay_min_minutes"]),
                                                         float(self.cfg["delay_max_minutes"])))
         seen_users.add((r["platform"], r["draft_id"], r["user_id"]))
@@ -626,6 +662,14 @@ class EngagementAgent:
                 _update(self.db_path, r["id"], now, state="no_reply", error="כבר קיבל תשובה בפוסט")
                 continue
             try:
+                if self.owner_replied(r):
+                    _update(self.db_path, r["id"], now, state="no_reply", error=OWNER_REPLIED)
+                    self._edit_message(r, "↩️ הדף כבר ענה - לא נשלח")
+                    continue
+            except MetaError as exc:   # לא יודעים אם כבר ענו - לא שולחים בסבב הזה (fail closed)
+                log.warning("מעורבות: בדיקת תשובה קיימת ל-%s נכשלה (%s) - ננסה בסבב הבא", r["comment_id"], exc)
+                continue
+            try:
                 self._send(r)
             except MetaError as exc:
                 self._meta_failed(r["platform"], exc, f"תשובה לתגובה {r['comment_id']}")
@@ -638,6 +682,18 @@ class EngagementAgent:
             sent += 1
             log.info("מעורבות: נשלחה תשובה (%s, %s)", r["platform"], r["category"])
         return sent
+
+    def owner_replied(self, r: dict) -> bool:
+        """האם הדף / החשבון שלנו כבר ענה לתגובה (גם ידנית מהאפליקציה, בזמן העיכוב)."""
+        pub = self.publisher
+        if r["platform"] == "facebook":
+            target = r.get("parent_id") or r["comment_id"]
+            data = pub._request("GET", f"{target}/comments", pub.page_token(), params={"fields": "id,from{id}",
+                                                                                    "limit": 100})
+            return any(str((c.get("from") or {}).get("id") or "") == str(pub.page_id) for c in data.get("data") or [])
+        data = pub._request("GET", f"{r['comment_id']}/replies", pub.token,
+                            params={"fields": "id,from{id,username},username", "limit": 100})
+        return _has_own_reply(data.get("data") or [], pub.ig_user_id)
 
     def _send(self, r: dict) -> None:
         pub = self.publisher
@@ -652,9 +708,13 @@ class EngagementAgent:
         pub._request("POST", f"{r['comment_id']}/replies", pub.token, data={"message": strip_links(reply)})
 
     def _instagram_link(self, r: dict) -> None:
-        """אינסטגרם: לינק לא לחיץ בתגובה. כמו comment_links - בפרטי, או "הלינק בביו" בלי הרשאת DM."""
+        """אינסטגרם: לינק לא לחיץ בתגובה. כמו comment_links - בפרטי, או "הלינק בביו" בלי הרשאת DM.
+        נוסח שהבעלים ערך (✏️) מתפרסם כמו שהוא, בלי לינקים."""
         from src.publish import queue
         pub = self.publisher
+        edited = strip_links(r.get("reply") or "").replace(DISCLOSURE, "").strip(" ·\n")
+        defaults = (self.cfg["instagram_public_reply"], self.cfg["instagram_public_link_reply"])
+        custom = edited if edited and edited not in defaults else ""
         link = cl.link_for(queue.get_draft(self.db_path, r["draft_id"]) or {})
         if link and cl.dm_allowed(self.db_path):
             try:
@@ -663,14 +723,14 @@ class EngagementAgent:
                              json={"recipient": {"comment_id": r["comment_id"]},
                                    "message": {"text": self.cfg["instagram_dm"].format(link=link)}})
                 pub._request("POST", f"{r['comment_id']}/replies", pub.token,
-                             data={"message": self.cfg["instagram_public_reply"]})
+                             data={"message": custom or self.cfg["instagram_public_reply"]})
                 return
             except MetaError as exc:
                 if exc.code == 190 or exc.code not in cl.PERMISSION_CODES:
                     raise
                 cl.note_dm_denied(self.db_path, self._now, exc)
         pub._request("POST", f"{r['comment_id']}/replies", pub.token,
-                     data={"message": self.cfg["instagram_public_link_reply"]})
+                     data={"message": custom or self.cfg["instagram_public_link_reply"]})
 
     # ---------- סבב ----------
 
