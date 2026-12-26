@@ -112,3 +112,67 @@ def performance_lines(db_path: Path, niches: dict[str, str] | None = None, tz=No
         if parts:
             lines.append(f"• ממוצע {title}: " + " · ".join(parts))
     return lines
+
+
+# ---------- רילס השבוע ----------
+
+def _watch(fb: dict, ig: dict, length: float) -> tuple[float | None, float | None]:
+    """(שניות צפייה ממוצעות, אחוז מהריל). ממוצע משוקלל לפי צפיות בפלטפורמות שיש להן נתון."""
+    parts = [(p["avg_watch_ms"] / 1000, p.get("views", 0) or 1) for p in (fb, ig) if p.get("avg_watch_ms")]
+    if not parts:
+        return None, None
+    seconds = sum(s * w for s, w in parts) / sum(w for _, w in parts)
+    return seconds, (min(100.0, seconds / length * 100) if length else None)
+
+
+def reel_week(db_path: Path, now: datetime, days: int = 7) -> list[dict]:
+    """לכל ריל שפורסם ב-days הימים האחרונים ויש לו נתונים: צפיות, % צפייה, לייקים, שמירות,
+    תגובות ובקשות לינק / הזמנות (קליקים אמיתיים על הלינק לא זמינים מ-Meta / AliExpress)."""
+    from src.analytics.insights import recent_posts
+    from src.analytics.learning import clicks_by_draft
+    from src.delivery.approval_bot import display_name
+
+    metrics = latest_metrics(db_path)
+    clicks = clicks_by_draft(db_path)
+    reels = []
+    for row in recent_posts(db_path, now, days):
+        platforms = metrics.get(row["id"])
+        if not platforms:
+            continue
+        fb, ig = platforms.get("facebook", {}), platforms.get("instagram", {})
+        length = fb.get("length_s") or 0.0
+        seconds, percent = _watch(fb, ig, length)
+        reels.append({
+            "id": row["id"], "name": display_name(row),
+            "views": fb.get("views", 0) + ig.get("views", 0),
+            "watch_s": seconds, "watch_pct": percent,
+            "likes": fb.get("likes", 0) + ig.get("likes", 0),
+            "saves": ig.get("saves", 0),
+            "comments": fb.get("comments", 0) + ig.get("comments", 0),
+            "clicks": clicks.get(row["id"], 0),
+        })
+    return sorted(reels, key=lambda r: (r["views"], r["likes"] + r["saves"] + r["comments"]), reverse=True)
+
+
+def reel_lines(db_path: Path, now: datetime, days: int = 7, limit: int = 10) -> list[str]:
+    """שורות לדוח היומי: כל ריל של השבוע + הכי טוב והכי חלש. ריק אם אין נתונים."""
+    reels = reel_week(db_path, now, days)
+    if not reels:
+        return []
+    lines = [f"\n🎬 <b>רילס ב-{days} ימים</b> (צפיות · ⏱️ צפייה ממוצעת · ❤️ · 🔖 · 💬 · 🔗 בקשות לינק/הזמנות)"]
+    for r in reels[:limit]:
+        if r["watch_pct"] is not None:
+            watch = f"⏱️ {r['watch_pct']:.0f}% ({r['watch_s']:.1f}ש')"
+        elif r["watch_s"] is not None:
+            watch = f"⏱️ {r['watch_s']:.1f}ש'"
+        else:
+            watch = "⏱️ —"
+        lines.append(f"• {html.escape(r['name'])} · {_n(r['views'])} · {watch} · ❤️ {_n(r['likes'])}"
+                     f" · 🔖 {_n(r['saves'])} · 💬 {_n(r['comments'])} · 🔗 {r['clicks']}")
+    if len(reels) > limit:
+        lines.append(f"…ועוד {len(reels) - limit}")
+    if len(reels) >= 2:
+        best, worst = reels[0], reels[-1]
+        lines.append(f"🏆 הכי טוב: {html.escape(best['name'])} ({_n(best['views'])} צפיות)"
+                     f" · 🐢 הכי חלש: {html.escape(worst['name'])} ({_n(worst['views'])})")
+    return lines
