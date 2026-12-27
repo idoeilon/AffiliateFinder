@@ -42,7 +42,7 @@ BIO_DEFAULTS = {
     # שיפורים (bio_extras_enabled, כבוי כברירת מחדל): סינון לפי נישה, תגי Open Graph ודף לכל מוצר
     "extras": False,
     "site_url": "",              # הכתובת הציבורית של הדף (https://user.github.io/repo/) - ל-og:url ולשיתוף
-    "niche_labels": {"kitchen": "🍳 מטבח", "home": "🏠 בית"},
+    "niche_labels": {"kitchen": "🍳 מטבח", "home": "🏠 בית", "gift": "מתנות"},
     "products_dir": "p",         # תיקיית הדפים של המוצרים
     # כפתור "הצטרפו לערוץ": placeholder לערוץ טלגרם / וואטסאפ עתידי. ריק = מוסתר
     "join_url": "",
