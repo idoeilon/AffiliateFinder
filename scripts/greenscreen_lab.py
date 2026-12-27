@@ -7,8 +7,10 @@
 3. בדיקות: זהות SFace מול noa_canonical, עיניים עצומות (Face Mesh V2), מדד סנכרון (מידע בלבד).
    בדיקה שלא יכולה לרוץ = עוצרים לפני קריאה בתשלום.
 4. חיתוך של נועה מהרקע (MODNet, src/lab/matting.py) ב-~45% התחתונים של המסך.
-5. מאחוריה: תמונות המוצר (בלי מה שה-vision פסל בריצת ה-lab), תמונה חדשה בכל גבול משפט בקריינות,
-   על רקע מטושטש של אותה תמונה; כתוביות מעל הראש שלה; כרטיס מחיר ב-2.5s האחרונות; קול + אותו שיר.
+5. הקומפוזיציה והבדיקות (src/lab/greenscreen.py), באותם חוקים כמו שאר התבניות: בדיקת תמונות המקור (כותרת
+   שיווקית / אינפוגרפיקה / שרטוט מידות בחוץ, לוגו בשוליים נחתך), אותה תמונה לכל היותר 3 פעמים, רקע שממלא
+   את המסך, visual_qa + Claude vision על הריל הסופי, וכל החוקים של approved.md. הכול עבר = ✅ בגלריה.
+   קריאות ה-vision נספרות באותה תקרה (--cap), לפי הערכה לפני ועלות בפועל אחרי; לא נכנס בתקרה = ❌.
 פלט: output/lab/greenscreen/<מוצר>/greenscreen.mp4 + frames.jpg, results.json, costs.txt.
 
 python scripts/greenscreen_lab.py --run <ריצת lab עם img_beat> --source-run 20261220-225951 [--cap 4.5]
@@ -18,7 +20,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import shutil
 import subprocess
 import sys
@@ -33,14 +34,8 @@ OUT = ROOT / "output/lab/greenscreen"
 CLIP_NAME = "problem_1"
 SYNC_MODEL, SYNC_PER_S = "fal-ai/sync-lipsync/v2/pro", 0.0833
 LATENT_MODEL, LATENT_PRICE = "fal-ai/latentsync", 0.20
-W, H, FPS = 1080, 1920, 30
-NOA_H = 864                    # ~45% מהגובה
-NOA_TOP = H - NOA_H
-CROP_H = 1300                  # מהקליפ: מהראש עד המותניים, מוקטן לגובה NOA_H
-NOA_W = round(W * NOA_H / CROP_H / 2) * 2
-IMAGE_AREA = 980               # אזור התמונה למעלה (contain), מעליו ומסביבו רקע מטושטש
-CAPTION_BOTTOM = 1110          # תחתית הכתוביות: מעל הראש של נועה
-PRICE_SECONDS = 2.5
+FPS = 30
+VISION_CALLS = 6                # תמונות המקור (+ שאלה חוזרת על לוגו) ועד 3 בדיקות של הריל (2 רינדורים חוזרים)
 
 
 def run(cmd: list[str]) -> None:
@@ -58,154 +53,6 @@ def pingpong(src: Path, seconds: float, out: Path) -> Path:
     return out
 
 
-def phrases(words: list, min_seconds: float = 1.0) -> list[float]:
-    """זמני ההתחלה של המשפטים: אחרי פיסוק או הפסקה של 0.28s+. משפט קצר משנייה מתחבר לבא."""
-    starts = [0.0]
-    for a, b in zip(words, words[1:]):
-        if re.search(r"[.,!?:;…]$", a.text.strip()) or b.start - a.end >= 0.28:
-            if b.start - starts[-1] >= min_seconds:
-                starts.append(round(b.start, 3))
-    return starts
-
-
-def background(images: list[Path], starts: list[float], total: float, work: Path) -> Path:
-    """קטע לכל משפט: התמונה (contain באזור העליון, zoom איטי) על רקע מטושטש שלה."""
-    parts = []
-    edges = [*starts, total]
-    for i, (a, b) in enumerate(zip(edges, edges[1:])):
-        img = images[i % len(images)]
-        d = max(0.2, b - a)
-        frames = round(d * FPS)
-        seg = work / f"bg_{i}.mp4"
-        graph = (f"[0:v]split[s1][s2];"
-                 f"[s1]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur=30:2,"
-                 f"eq=brightness=-0.08[bg];"
-                 f"[s2]scale={W * 2}:{IMAGE_AREA * 2}:force_original_aspect_ratio=decrease,"
-                 f"zoompan=z='1+0.0009*on':x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':d={frames}:fps={FPS}:"
-                 f"s={W}x{IMAGE_AREA}[fg];"
-                 f"[bg][fg]overlay=0:20,format=yuv420p[v]")
-        run(["ffmpeg", "-y", "-v", "error", "-loop", "1", "-framerate", str(FPS), "-t", f"{d:.3f}", "-i", str(img),
-             "-filter_complex", graph, "-map", "[v]", "-frames:v", str(frames), "-r", str(FPS),
-             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", str(seg)])
-        parts.append(seg)
-    lst = work / "bg.txt"
-    lst.write_text("".join(f"file '{p.as_posix()}'\n" for p in parts), encoding="utf-8")
-    out = work / "background.mp4"
-    run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(out)])
-    return out
-
-
-def cutout(synced: Path, face_top: float, out: Path) -> Path:
-    """נועה בלי הרקע: מהראש עד המותניים (CROP_H), מוקטן ל-NOA_W x NOA_H, alpha מ-MODNet, qtrle עם שקיפות."""
-    import numpy as np
-    from src.lab.matting import Matter
-    matter = Matter()
-    y0 = max(0, min(H - CROP_H, round(face_top * H) - 90))
-    dec = subprocess.Popen(["ffmpeg", "-v", "error", "-i", str(synced), "-vf",
-                            f"fps={FPS},scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
-                            f"crop={W}:{CROP_H}:0:{y0},scale={NOA_W}:{NOA_H}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-                           stdout=subprocess.PIPE)
-    enc = subprocess.Popen(["ffmpeg", "-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{NOA_W}x{NOA_H}",
-                            "-r", str(FPS), "-i", "-", "-c:v", "qtrle", str(out)], stdin=subprocess.PIPE)
-    size = NOA_W * NOA_H * 3
-    count = 0
-    while True:
-        raw = dec.stdout.read(size)
-        if len(raw) < size:
-            break
-        rgb = np.frombuffer(raw, dtype=np.uint8).reshape(NOA_H, NOA_W, 3)
-        a = matter.alpha(rgb)
-        # הקצה התחתון (החזה) נשאר אטום: הגוף נחתך בתחתית המסך, לא "מרחף"
-        a[-40:] = np.maximum(a[-40:], np.linspace(0, 1, 40)[:, None] * (a[-41:-40] > 0.5))
-        enc.stdin.write(np.dstack([rgb, (a * 255).astype(np.uint8)]).tobytes())
-        count += 1
-    dec.wait()
-    enc.stdin.close()
-    enc.wait()
-    if not count or enc.returncode:
-        raise RuntimeError("החיתוך של נועה נכשל (אין פריימים)")
-    return out
-
-
-def compose(bg: Path, noa: Path, voice: Path, music: Path | None, music_offset: float, words: list,
-            price: int, total: float, font: Path, work: Path, out: Path) -> Path:
-    from src.content.captions import build_captions
-    from src.content.video import render_overlay, voice_mix_filter
-    cap_list = build_captions(words, font, work / "captions", total, bottom=CAPTION_BOTTOM,
-                              until=total - PRICE_SECONDS)
-    price_png = render_overlay("", font, work / "price.png", price=f"₪{price}")
-    inputs = ["-i", str(bg)]
-    music_in = ["-i", str(music)] if music else ["-f", "lavfi", "-t", f"{total:.3f}", "-i", "anullsrc=r=44100:cl=stereo"]
-    inputs += [*music_in, "-i", str(voice), "-i", str(noa), "-f", "concat", "-safe", "0", "-i", str(cap_list),
-               "-loop", "1", "-i", str(price_png)]
-    audio = voice_mix_filter(music_offset, total, bool(music))
-    graph = (f"[0:v][3:v]overlay={(W - NOA_W) // 2}:{NOA_TOP}:shortest=0[v1];[4:v]format=rgba[cap];[v1][cap]overlay=0:0[v2];"
-             f"[v2][5:v]overlay=0:0:enable='gte(t,{total - PRICE_SECONDS:.2f})',format=yuv420p[v];{audio}")
-    run(["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", graph, "-map", "[v]", "-map", "[a]",
-         "-t", f"{total:.3f}", "-r", str(FPS), "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
-         "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", str(out)])
-    return out
-
-
-def vet(path: Path, lab_db: Path) -> str:
-    """ההחלטה של ה-vision מריצת ה-lab (cache לפי hash של התמונה): ok / סיבת פסילה / "" = לא נבדקה."""
-    import sqlite3
-    from src.content.reel_qa import _box01, croppable_logo, image_hash
-    try:
-        with sqlite3.connect(lab_db) as conn:
-            row = conn.execute("SELECT row FROM image_vets WHERE image_hash = ?", (image_hash(path),)).fetchone()
-    except sqlite3.Error:
-        return ""
-    if not row:
-        return ""
-    data = json.loads(row[0])
-    issue = str(data.get("issue") or "")
-    if issue == "ok" and _box01(data.get("logo_box")):
-        issue = "logo"
-    if issue == "logo" and croppable_logo(data.get("logo_box")):
-        return "crop:" + json.dumps(_box01(data.get("logo_box")))   # כמו במעבדה: חותכים את הפס, לא פוסלים
-    return issue
-
-
-def product_images(draft: dict, lab_db: Path, work: Path) -> tuple[list[Path], dict[str, str]]:
-    """התמונות שה-vision אישר (ok), מאותה הורדה כמו המעבדה (collect_media - אותו hash כמו ב-cache).
-    מחזיר גם {תמונה: החלטה}; "לא נבדקה" = לא נכנסת (בדיקה שלא רצה = לא עובר)."""
-    from src.content.video import collect_media
-    from src.lab.runner import draft_from_state
-    (work / "media").mkdir(parents=True, exist_ok=True)
-    media = collect_media(draft_from_state(draft), work / "media", use_video=False)
-    images = {k: v for k, v in media.items() if k.startswith("image_") and v.name != "background.jpg"}
-    # אותה החלטה כמו במעבדה: reel_qa.vet_images על ה-cache (בלי client - בלי קריאה חדשה).
-    # שם: לוגו חלק / בדיקה דטרמיניסטית שלא מסכימה = לא נפסל, ואם כל התמונות מסומנות - לא פוסלים אף אחת.
-    from src.content import reel_qa
-    from src.content.reel_qa import QA_DEFAULTS
-    ordered = sorted(images.items(), key=lambda kv: int(kv[0].split("_")[1]))
-    decisions = {key: ("" if vet(path, lab_db) else "לא נבדקה") for key, path in ordered}
-    checked = {key: path for key, path in ordered if not decisions[key]}
-    hints: dict = {}
-    flagged = reel_qa.vet_images(None, checked, draft.get("short_name") or "", dict(QA_DEFAULTS), hints, lab_db)
-    found = []
-    for key, path in checked.items():
-        if key in flagged:
-            decisions[key] = flagged[key]
-            continue
-        decisions[key] = "ok"
-        logo = (hints.get(key) or {}).get("logo")
-        if logo:   # לוגו קטן בשוליים: חותכים את הפס, כמו במעבדה
-            from PIL import Image
-            from src.content.image_prep import logo_strip
-            with Image.open(path) as img:
-                cropped = img.convert("RGB").crop(logo_strip(img.size, tuple(logo)))
-            path = work / f"{key}.nologo.jpg"
-            cropped.save(path, "JPEG", quality=92)
-            decisions[key] = "ok (לוגו בשוליים נחתך)"
-        found.append(path)
-    if checked and not flagged and any(vet(p, lab_db) not in ("ok", "") and not vet(p, lab_db).startswith("crop:")
-                                       for p in checked.values()):
-        decisions["_note"] = "ok: כל התמונות סומנו ב-vision, ולכן (כמו במעבדה) אף אחת לא נפסלה"
-    return found, decisions
-
-
 def lab_video(run_dir: Path, pid: str, variant: str) -> dict:
     """הרשומה של וריאנט מריצת ה-lab (<מוצר>/<וריאנט>.json): קובץ, חוקים, שיר ו-offset."""
     path = run_dir / pid / f"{variant}.json"
@@ -221,12 +68,24 @@ def frames_sheet(video: Path, out: Path) -> Path | None:
         return None
 
 
+def percent(value: float | None) -> str:
+    return "לא נמדד" if value is None else f"{value:.0%}"
+
+
+def rule_failures(rules: list[dict] | None) -> list[str]:
+    """החוקים שנכשלו, לתצוגה. ריק = הכול עבר; לא נבדק / חוק שחסר ברשימה = גם כישלון."""
+    from src.lab.approved import RULES, SHORT
+    if not rules:
+        return ["החוקים לא נבדקו"]
+    fails = [f"{SHORT.get(x['id'], x['id'])}: {x['reason']}" for x in rules if not x.get("ok")]
+    missing = [SHORT[i] for i, _ in RULES if i not in {x["id"] for x in rules}]
+    return fails + ([f"לא נבדק: {', '.join(missing)}"] if missing else [])
+
+
 def gallery(results: dict, lab_run: Path, fal_total: float, cap: float) -> str:
-    """שורה לכל מוצר: img_parallax | img_beat | greenscreen. ❌ כשמשהו חוסם (חוק שנכשל, בדיקה שלא רצה,
-    זהות / עיניים מתחת לסף); ⚪ = הבדיקות עברו, ההחלטה בעיניים של הבעלים. עלות fal לכל ריל."""
+    """שורה לכל מוצר: img_parallax | img_beat | greenscreen. ❌ כשמשהו חוסם (חוק של approved.md שנכשל, בדיקה
+    שלא רצה, זהות / עיניים מתחת לסף). greenscreen שעבר את כל החוקים = ✅; ⚪ = וריאנטים להשוואה שעברו."""
     import html
-    from src.avatar import eyes
-    from src.lab.approved import SHORT
     esc = html.escape
     rows = []
     for pid, r in results.items():
@@ -238,9 +97,7 @@ def gallery(results: dict, lab_run: Path, fal_total: float, cap: float) -> str:
                 continue
             target = OUT / pid / f"{variant}.mp4"
             shutil.copyfile(lab_run / v["file"], target)
-            fails = [f"{SHORT.get(x['id'], x['id'])}: {x['reason']}" for x in v.get("rules") or [] if not x.get("ok")]
-            if not v.get("rules"):
-                fails = ["החוקים לא נבדקו"]
+            fails = rule_failures(v.get("rules"))
             notes = " · ".join(x for x in (v.get("beat"), v.get("sfx")) if x)
             cells.append(f'<div class="c"><h3>{"❌" if fails else "⚪"} {label}</h3>'
                          f'<video src="{pid}/{variant}.mp4" controls playsinline></video>'
@@ -251,26 +108,20 @@ def gallery(results: dict, lab_run: Path, fal_total: float, cap: float) -> str:
             cells.append(f'<div class="c"><h3>❌ greenscreen</h3><p>{esc(r.get("error", "לא נוצר"))}</p></div>')
         else:
             idn = r.get("identity") or {}
-            fails = []
-            if idn.get("median", 0) < eyes.MIN_IDENTITY:
-                fails.append(f"זהות {idn.get('median', 0):.2f} מתחת ל-{eyes.MIN_IDENTITY}")
-            if r.get("closed", 1) > eyes.MAX_CLOSED_SHARE:
-                fails.append(f"עיניים עצומות ב-{r.get('closed', 0):.0%} מהפריימים")
-            # החוקים של המעבדה (vision, כתוביות, פה סגור) לא רצים על הקומפוזיציה הזו - בדיקה שלא רצה = ❌
-            fails.append("הבדיקה הוויזואלית והחוקים של approved.md לא רצו על greenscreen")
-            skipped = {k: d for k, d in (r.get("images") or {}).items() if k != "_note" and not d.startswith("ok")}
-            if (r.get("images") or {}).get("_note"):
-                fails.append("כל התמונות סומנו ב-vision (לוגו) ולא נפסלו - כמו במעבדה; בלי בדיקה אחרי הרינדור")
+            fails = rule_failures(r.get("rules"))
+            skipped = r.get("images") or {}
+            logos = r.get("logo_cropped") or []
             sheet = frames_sheet(OUT / r["file"], OUT / pid / "greenscreen_frames.jpg")
             sync = "לא נמדד" if r.get("sync") is None else f"{r['sync']:.2f}"
             cost = f"${r.get('cost', 0):.3f}{'' if r.get('measured') else ' (הערכה)'}"
-            cells.append(f'<div class="c"><h3>❌ greenscreen</h3><video src="{r["file"]}" controls playsinline></video>'
+            cells.append(f'<div class="c"><h3>{"❌" if fails else "✅"} greenscreen</h3><video src="{r["file"]}" controls playsinline></video>'
                          f'<p>fal {cost} ({esc(r.get("model", ""))}) · {r.get("seconds", 0):.1f}s · '
                          f'{r.get("phrases", 0)} משפטים · שיר {esc(r.get("music") or "—")}</p>'
-                         f'<p>זהות {idn.get("median", 0):.2f}/{idn.get("min", 0):.2f} · עצומות {r.get("closed", 0):.0%}'
+                         f'<p>זהות {idn.get("median", 0):.2f}/{idn.get("min", 0):.2f} · עצומות {percent(r.get("closed"))}'
                          f' · סנכרון {sync} (מידע בלבד)</p>'
                          + (f'<p class="n">תמונות שלא נכנסו: {esc(", ".join(f"{k} ({d})" for k, d in skipped.items()))}</p>'
                             if skipped else "")
+                         + (f'<p class="n">לוגו בשוליים נחתך: {esc(", ".join(logos))}</p>' if logos else "")
                          + (f'<img src="{pid}/greenscreen_frames.jpg" alt="">' if sheet else "")
                          + "".join(f'<p class="b">{esc(f)}</p>' for f in fails) + "</div>")
         rows.append(f'<h2>{esc(r.get("name", pid))} · {pid}</h2><div class="g">{"".join(cells)}</div>')
@@ -281,8 +132,8 @@ body{{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:20px}}
 video,img{{width:100%;border-radius:8px}}.b{{color:#ff8a80;font-size:13px}}.n{{color:#9ecbff;font-size:13px}}
 h3{{font-size:15px;margin:4px 0}}</style></head><body>
 <h1>greenscreen מול img_beat מול img_parallax (מעבדה בלבד)</h1>
-<p>ריצת lab: {esc(lab_run.name)} (--reuse --no-talk: אותה קריינות ותסריט). fal בניסוי: ${fal_total:.3f} (תקרה ${cap:g}).
-❌ = משהו חוסם (כולל "בלי נועה מדברת" ב---no-talk ובדיקות שלא רצו); ⚪ = הבדיקות עברו. מדד הסנכרון הוא מידע בלבד.
+<p>ריצת lab: {esc(lab_run.name)} (--reuse --no-talk: אותה קריינות ותסריט). fal + Claude vision בניסוי: ${fal_total:.3f} (תקרה ${cap:g}).
+❌ = משהו חוסם (כולל "בלי נועה מדברת" ב---no-talk ובדיקות שלא רצו); ✅ / ⚪ = כל החוקים עברו. מדד הסנכרון הוא מידע בלבד.
 אפקטי הסאונד: נוצרו ב-ffmpeg, CC0 (output/lab/sfx/LICENSE.txt).</p>
 {''.join(rows)}</body></html>"""
 
@@ -300,15 +151,31 @@ def main() -> int:
     from src.avatar.identity import FaceMatcher, probe_seconds
     from src.avatar.mouth import available, sync_score
     from src.avatar.talk import load_library
+    from src.content.runner import CONTENT_DEFAULTS
+    from src.content.video import VideoError
+    from src.content.writer import make_client
     from src.core import noa_identity
-    from src.core.settings import get_content_credentials, load_dotenv
+    from src.core.settings import get_content_credentials, load_config, load_dotenv
+    from src.finance.ledger import CostLedger, set_ledger
+    from src.lab.greenscreen import cutout, make, phrases, talk_check
     from src.lab.matting import MattingError, ensure_model
+    from src.lab.runner import draft_from_state
+    from src.lab.style import load_lab
     from src.voice.base import load_words
     load_dotenv(ROOT / ".env")     # קריאה בלבד
-    key = get_content_credentials().get("fal_key", "")
-    if not key:
-        print("חסר FAL_KEY")
+    credentials = get_content_credentials()
+    key = credentials.get("fal_key", "")
+    if not key or not credentials.get("anthropic_api_key"):
+        print("חסר FAL_KEY / NOA_ANTHROPIC_KEY (בלי Claude vision הריל לא יכול לעבור)")
         return 1
+    config = load_config(ROOT / "settings.yaml")
+    cfg = {**CONTENT_DEFAULTS, **(config.get("content") or {})}
+    cfg["font_file"] = str(ROOT / cfg["font_file"])
+    lab_db = ROOT / "output/lab/lab.db"
+    client = make_client(credentials["anthropic_api_key"])
+    ledger = CostLedger(lab_db, (config.get("finance") or {}).get("prices"))
+    set_ledger(ledger)             # עלות ה-vision בפועל, מה-usage
+    vision_estimate = VISION_CALLS * float(load_lab(ROOT / "lab.yaml")["estimates"]["vision_per_video"])
     canonical = ROOT / "assets/avatar/noa_canonical.png"
     try:                           # כל הבדיקות והחיתוך חייבים לעבוד - לפני כל קריאה בתשלום
         mesh = landmarks.load()
@@ -320,7 +187,6 @@ def main() -> int:
         print(f"בדיקה לא יכולה לרוץ ({type(exc).__name__}: {str(exc)[:150]}) - עוצרים")
         return 2
     clip = next(c for c in load_library(noa_identity.talk_library()) if c.name == CLIP_NAME)
-    font = ROOT / "assets/fonts/Heebo.ttf"      # כמו font_file ב-settings.yaml
     fal = FalAvatar(key, {"image_path": str(canonical), "timeout_seconds": 900, "poll_seconds": 5}, OUT / "work")
     spend = Spend(args.cap, key)
     start_balance = spend.balance()
@@ -377,32 +243,48 @@ def main() -> int:
             print("  lip-sync: כבר קיים (בלי הוצאה)")
         if "identity" not in r:
             frames, _ = eyes.measure(synced, mesh)
-            r["closed"] = round(sum(f.closed for f in frames) / max(len(frames), 1), 3)
+            r["closed"] = round(sum(f.closed for f in frames) / len(frames), 3) if frames else None   # None = לא נמדד
             r["identity"] = identity(synced, matcher, work / "id")
             try:
                 r["sync"] = sync_score(synced, voice)
             except Exception:   # noqa: BLE001
                 r["sync"] = None
-            print(f"  זהות {r['identity']['median']:.2f}/{r['identity']['min']:.2f} · עצומות {r['closed']:.0%} · "
+            print(f"  זהות {r['identity']['median']:.2f}/{r['identity']['min']:.2f} · עצומות {percent(r['closed'])} · "
                   f"סנכרון {r['sync']}")
             save()
         beat = lab_video(ROOT / "output/lab" / args.lab_run, pid, "img_beat")
-        images, r["images"] = product_images(draft, ROOT / "output/lab/lab.db", work)
-        if not images:
-            r["error"] = "אין תמונות שה-vision אישר"
+        for old in ("error", "file", "rules"):      # תוצאה של ריצה קודמת לא נשארת ליד בדיקה חדשה
+            r.pop(old, None)
+        if not spend.can(vision_estimate):
+            r["error"] = f"דולג - בדיקת ה-vision (~${vision_estimate:.2f}) לא נכנסת בתקרה ${args.cap:g}"
+            print(f"  {r['error']}")
             save()
             continue
         starts = phrases(words)
         r["phrases"] = len(starts)
         noa = cutout(synced, clip.face[1], work / "noa.mov")
-        bg = background(images, starts, total, work)
         music = Path(beat["music"]) if beat.get("music") else None     # אותו שיר ו-offset כמו img_beat
+        music = music if music and music.exists() else None
         r["music"], r["music_offset"] = (music.name if music else ""), float(beat.get("music_offset") or 0)
-        out = compose(bg, noa, voice, music if music and music.exists() else None, r["music_offset"],
-                      words, int(draft.get("price_ils") or 0), total, font, work, pdir / "greenscreen.mp4")
-        r["file"] = f"{pid}/greenscreen.mp4"
-        r["render_ok"] = True
-        print(f"  ✔ {out}")
+        opening = " ".join(w.text for w in words if len(starts) < 2 or w.start < starts[1])
+        talk = talk_check(r["identity"].get("median"), r.get("closed"), probe_seconds(synced), words[-1].end,
+                          text=opening, emotion=CLIP_NAME)
+        out = pdir / "greenscreen.mp4"
+        spent = sum(usd for _, usd in ledger.totals.values())
+        try:
+            made = make(draft_from_state(draft), out, cfg, talk, noa=noa, face=clip.face, voice=voice, words=words,
+                        total=total, music=music, music_offset=r["music_offset"], client=client, db=lab_db, work=work)
+        except (VideoError, OSError) as exc:
+            r["error"] = f"הרינדור נכשל: {str(exc)[:200]}"
+            print(f"  {r['error']}")
+            continue
+        finally:
+            spend.add(sum(usd for _, usd in ledger.totals.values()) - spent, f"{pid} Claude vision", True)
+            save()
+        r.update({"file": f"{pid}/greenscreen.mp4", "rules": made["rules"], "images": made["excluded"],
+                  "logo_cropped": made["logo_cropped"], "shots": made["shots"], "ok": made["ok"]})
+        print("  " + ("✅ כל החוקים עברו" if made["ok"] else "❌ " + "; ".join(rule_failures(made["rules"]))))
+        print(f"  {out}")
         save()
 
     (OUT / "index.html").write_text(gallery(results, ROOT / "output/lab" / args.lab_run, spend.total, args.cap),
@@ -412,7 +294,7 @@ def main() -> int:
     (OUT / "costs.txt").write_text("\n".join([*spend.lines, f"סה\"כ ${spend.total:.3f} (תקרה ${args.cap:g})",
                                               f"יתרה: ${start_balance or 0:.2f} -> ${end_balance or 0:.2f}"]) + "\n",
                                    encoding="utf-8")
-    print(f"\nסה\"כ fal ${spend.total:.3f}")
+    print(f"\nסה\"כ ${spend.total:.3f}")
     return 0
 
 
