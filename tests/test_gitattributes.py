@@ -7,7 +7,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ["assets/avatar/noa_identity.yaml", "assets/avatar/talk_library/talk_library.yaml",
+FILES = ["assets/avatar/noa_identity.yaml", "assets/avatar/noa_words.yaml",
+         "assets/avatar/talk_library/talk_library.yaml",
          "assets/avatar/voice_reference.words.json", "assets/avatar/noa_canonical.png",
          "addon/app/assets/avatar/noa_identity.yaml", "addon/app/assets/avatar/talk_library/talk_library.yaml"]
 
