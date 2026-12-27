@@ -41,7 +41,8 @@ CATEGORY_NAMES = {"kitchen_tools": "כלי מטבח", "cookware": "כלי ביש
                   "coffee_tea": "מוצר לקפה ותה", "kitchen_storage": "אחסון למטבח",
                   "kitchen_appliances": "מכשיר חשמלי למטבח", "cleaning": "מוצר ניקיון",
                   "home_organization": "מוצר לארגון ואחסון", "bathroom": "מוצר לאמבטיה",
-                  "laundry": "מוצר לכביסה", "lighting": "תאורה לבית", "home_gadgets": "גאדג'ט לבית"}
+                  "laundry": "מוצר לכביסה", "lighting": "תאורה לבית", "home_gadgets": "גאדג'ט לבית",
+                  "building_blocks": "קוביות בנייה"}
 
 
 def display_name(row: dict) -> str:

@@ -4,6 +4,9 @@
 נשארת הגרסה הטובה מבין השתיים: השכתוב נבחר רק אם הציון שלו לא נמוך יותר ואין בו
 יותר הפרות כללים מהמקור. הציון והנימוק נשמרים בטיוטה ומוצגים בהודעת הטלגרם.
 
+העורך גם מסמן כל מילה שאינה עברית תקנית (non_standard_words). מילה כזו = שכתוב גם כשהציון גבוה, וטיוטה
+שנשארה איתה מקבלת לכל היותר 4 (כמו הפרת כלל), כך שהיא לא מתפרסמת לבד.
+
 כשל של העורך (API, JSON) לא עוצר את התוכן: הטיוטה נשארת בלי ציון, ובמצב auto
 טיוטה בלי ציון לא מתפרסמת לבד (מחכה ל-✅ ידני).
 """
@@ -12,12 +15,13 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from src.content.writer import (
-    DEFAULT_MODEL, FALLBACK_BETA, HOOK_TYPES, ContentError, Draft, _create, choose_hook,
+    DEFAULT_MODEL, FALLBACK_BETA, HOOK_TYPES, WRONG_TERMS, ContentError, Draft, _create, choose_hook,
     product_payload, write_draft,
 )
 
@@ -43,9 +47,13 @@ EDITOR_SCHEMA = {
         "reason": {"type": "string"},
         "suggestions": {"type": "array", "items": {"type": "string"}},
         "hook_choice": {"type": "string", "enum": ["A", "B"]},   # איזה hook לריל
+        "non_standard_words": {"type": "array", "items": {       # מילים שאינן עברית תקנית
+            "type": "object",
+            "properties": {"word": {"type": "string"}, "instead": {"type": "string"}},
+            "required": ["word", "instead"], "additionalProperties": False}},
     },
     "required": ["hook", "clarity", "scroll_stop", "noa_rules", "score", "reason", "suggestions",
-                 "hook_choice"],
+                 "hook_choice", "non_standard_words"],
     "additionalProperties": False,
 }
 
@@ -57,6 +65,7 @@ class Review:
     scores: dict[str, int] = field(default_factory=dict)
     suggestions: list[str] = field(default_factory=list)
     hook_choice: str = ""
+    bad_words: list[tuple[str, str]] = field(default_factory=list)   # (מילה לא תקנית, מה במקום)
 
 
 def _clamp(value) -> int:
@@ -94,6 +103,32 @@ def review_message(draft: Draft, calibration: str = "") -> str:
     return text + ("\n\n" + calibration.strip() if calibration else "")
 
 
+_HEBREW_LETTER = re.compile("[א-ת]")
+
+
+def _draft_text(draft: Draft) -> str:
+    hooks = [str(o.get("text", "")) for o in draft.hook_options]
+    return " ".join([draft.short_name, draft.facebook_post, draft.instagram_caption, draft.reel_script,
+                     draft.reel_caption, draft.voiceover, *hooks]).replace("_", " ")
+
+
+def flagged_words(rows, draft: Draft) -> list[tuple[str, str]]:
+    """[(מילה, במקום)] ממה שהעורך סימן: רק מילה בעברית שבאמת מופיעה בטיוטה (כמילה שלמה), ולא מונח
+    שהמילון של נועה דורש (איירפרייר, מיקרופייבר...) - כדי שטעות של המודל לא תגרור שכתוב."""
+    text = _draft_text(draft)
+    allowed = {w for term in WRONG_TERMS.values() for w in (term, *term.split())}
+    found: list[tuple[str, str]] = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        word = " ".join(str(row.get("word") or "").replace("_", " ").replace("#", " ").split())
+        if not _HEBREW_LETTER.search(word) or word in allowed or word in [w for w, _ in found]:
+            continue
+        if re.search(rf"(?<![א-ת]){re.escape(word)}(?![א-ת])", text):
+            found.append((word, " ".join(str(row.get("instead") or "").split())[:60]))
+    return found
+
+
 def review(client, draft: Draft, prompt: str, cfg: dict, editor_cfg: dict,
            sleep=time.sleep) -> Review:
     """ציון אחד לטיוטה. ContentError אם המודל לא החזיר ציון שמיש."""
@@ -117,14 +152,18 @@ def review(client, draft: Draft, prompt: str, cfg: dict, editor_cfg: dict,
         raise ContentError(f"JSON לא תקין מהעורך: {exc}") from exc
     scores = {name: _clamp(data.get(name)) for name in CRITERIA}
     score = _clamp(data.get("score"))
-    if draft.warnings:  # הפרת כללים בקוד: לא יותר מ-4, מה שהמודל לא יגיד
+    bad_words = flagged_words(data.get("non_standard_words"), draft)
+    if draft.warnings or bad_words:  # הפרת כללים / מילה לא תקנית: לא יותר מ-4, מה שהמודל לא יגיד
         scores["noa_rules"] = min(scores["noa_rules"], 4)
         score = min(score, 4)
-    reason = " ".join(str(data.get("reason") or "").split())[:300]
+    reason = " ".join(str(data.get("reason") or "").split())
+    if bad_words:
+        reason = f"מילים לא תקניות: {', '.join(w for w, _ in bad_words)}. {reason}"
+    reason = reason[:300]
     suggestions = [" ".join(str(s).split())[:200] for s in data.get("suggestions") or []][:4]
     choice = str(data.get("hook_choice") or "").upper()
     return Review(score=score, reason=reason, scores=scores, suggestions=suggestions,
-                  hook_choice=choice if choice in ("A", "B") else "")
+                  hook_choice=choice if choice in ("A", "B") else "", bad_words=bad_words)
 
 
 def apply_review(draft: Draft, result: Review, rewritten: bool = False) -> Draft:
@@ -141,6 +180,8 @@ def feedback_for(result: Review, min_score: int) -> list[str]:
     lines = [f"עורך שיווקי: ציון {result.score}/10 (צריך לפחות {min_score}). {result.reason}"]
     if weak:
         lines.append("חלש: " + ", ".join(weak))
+    lines += [f'"{word}" היא לא מילה תקנית בעברית' + (f" - אפשר: {instead}" if instead else " - לנסח אחרת")
+              for word, instead in result.bad_words]
     return lines + result.suggestions
 
 
@@ -161,10 +202,11 @@ def edit(client, draft: Draft, usd_to_ils: float, noa_prompt: str, cfg: dict, st
         return draft
     apply_review(draft, first)
     log.info("עורך: %s קיבל %d/10 (%s)", draft.product.id, first.score, first.reason)
-    if first.score >= min_score:
+    if first.score >= min_score and not first.bad_words:
         return draft
 
-    log.info("עורך: %s מתחת ל-%d, נועה כותבת מחדש", draft.product.id, min_score)
+    log.info("עורך: %s %s, נועה כותבת מחדש", draft.product.id,
+             "עם מילים לא תקניות" if first.bad_words else f"מתחת ל-{min_score}")
     try:
         rewrite = write_draft(client, draft.product, usd_to_ils, noa_prompt, cfg, structure,
                               used_today, feedback=feedback_for(first, min_score))

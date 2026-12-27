@@ -395,6 +395,7 @@ def validate(data: dict, price_ils: int, cfg: dict, media: list[str] | None = No
     problems += _validate_orders(texts, orders, period)
     problems += _validate_terms(texts, data.get("instagram_hashtags") or [], title)
     problems += _blocks_problems(data, texts, blocks_product)
+    problems += _validate_words(data, texts)
     problems += _validate_timing(texts)
     for name, text in texts.items():
         if _ENGLISH_IN_PARENS.search(text):
@@ -502,6 +503,16 @@ def _blocks_problems(data: dict, texts: dict[str, str], blocks_product: bool) ->
     every = {**texts, "short_name": data.get("short_name", ""),
              "instagram_hashtags": " ".join(data.get("instagram_hashtags") or [])}
     return text_problems(every, blocks_product)
+
+
+def _validate_words(data: dict, texts: dict[str, str]) -> list[str]:
+    """מילים מומצאות / פעלים מאנגלית מהרשימה הנעולה (assets/avatar/noa_words.yaml), בכל טקסט של הטיוטה."""
+    from src.core.noa_words import find_banned
+    every = {**texts, "short_name": data.get("short_name", ""),
+             "alt_hook": (data.get("alt_hook") or {}).get("text", ""),
+             "instagram_hashtags": " ".join(data.get("instagram_hashtags") or [])}
+    return [f'{name}: "{word}" היא לא מילה תקנית בעברית - לכתוב {instead}'
+            for name, text in every.items() for word, instead in find_banned(text)]
 
 
 SHORT_NAME_MAX_WORDS = 4
