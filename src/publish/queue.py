@@ -151,7 +151,8 @@ def add_draft(db_path: Path, draft, created_at: datetime) -> int:
 
 
 def set_video(db_path: Path, draft_id: int, video_path: str, music_track: str = "",
-              visual_qa: dict | None = None, template: str = "", template_variant: str = "") -> None:
+              visual_qa: dict | None = None, template: str = "", template_variant: str = "",
+              noa_opening: str = "") -> None:
     """ריל שרונדר אחרי השליחה (רינדור מראש): בעמודה ובנתוני הטיוטה (כולל הבדיקה הוויזואלית
     והתבנית שנבחרה - ללולאת הלמידה)."""
     row = get_draft(db_path, draft_id) or {}
@@ -164,6 +165,8 @@ def set_video(db_path: Path, draft_id: int, video_path: str, music_track: str = 
     if template:
         data["template"] = template
         data["template_variant"] = template_variant
+    if noa_opening:
+        data["noa_opening"] = noa_opening   # תגית A/B
     with _connect(db_path) as conn:
         conn.execute("UPDATE drafts SET video_path = ?, music_track = COALESCE(NULLIF(?, ''), music_track),"
                      " data = ? WHERE id = ?",

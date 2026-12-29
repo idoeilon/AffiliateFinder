@@ -97,6 +97,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="עם --lab: קליפ מסוים מהספרייה לפתיחה, מוצר=קליפ מופרדים בפסיק (למשל ID=problem_2)")
     parser.add_argument("--reuse", action="store_true",
                         help="עם --lab: התסריט והקריינות מהריצה הקודמת, רינדור בלבד")
+    parser.add_argument("--benchmark", action="store_true",
+                        help="חוכמת ההמונים: ריצה אחת של benchmark (מדפיס את \"מה עובד השבוע\", בלי טלגרם)")
+    parser.add_argument("--benchmark-verify", action="store_true",
+                        help="בדיקת חשבונות ה-benchmark ב-business_discovery (קריאה בלבד, בלי Claude)")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
@@ -141,6 +145,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_pipeline(sources, run_config, output_dir, top_n)
 
     db_path = output_dir / "affiliate_finder.db"
+    if args.benchmark or args.benchmark_verify:
+        return run_benchmark_cli(config, db_path, verify_only=args.benchmark_verify)
     if args.lab:   # לפני כל מה שכותב ל-DB של הייצור: המעבדה רק קוראת ממנו
         return lab_command(args, config, db_path, output_dir)
     if args.downgrade_db:
@@ -297,6 +303,9 @@ def configure_bot(bot, config: dict, db_path: Path) -> None:
     weekly = build_weekly_summary(config, db_path, bot._notify, niches)
     if weekly:
         bot.daily_jobs["סיכום שבועי"] = weekly
+    bench = build_benchmark(config, db_path, publisher, bot._notify)
+    if bench:
+        bot.daily_jobs["מה עובד השבוע"] = bench
     bot.on_link = build_link_handler(config, db_path, bot._notify)
     configure_channel(bot, config)
     configure_render(bot, config, db_path)
@@ -605,6 +614,57 @@ def supervisor_text(config: dict, db_path: Path) -> str:
     if not found:
         return "🛡️ המפקח: ✅ אין ממצאים"
     return "🛡️ <b>המפקח</b>\n" + "\n".join(found.values())
+
+
+def build_benchmark(config: dict, db_path: Path, publisher, notify):
+    """חוכמת ההמונים (src/research/benchmark.py): ביום weekly_day, לפני הדוח. None = אין חיבור ל-Meta.
+    הפיצ'ר נבדק בכל הרצה (/enable benchmark בלי restart)."""
+    if not publisher:
+        return None
+    from src.research import benchmark
+
+    def job(now):
+        cfg = benchmark.settings(config, load_ha_options())
+        if not cfg["enabled"] or not benchmark.weekly_due(now, cfg):
+            return None
+        from src.content.runner import CONTENT_DEFAULTS
+        from src.content.writer import make_client
+        content = {**CONTENT_DEFAULTS, **(config.get("content") or {})}
+        client = make_client(get_content_credentials().get("anthropic_api_key", ""))
+        return benchmark.run(publisher, client, db_path, cfg, now, db_path.parent / "benchmark",
+                             content.get("ffmpeg", "ffmpeg"), notify)
+    return job
+
+
+def run_benchmark_cli(config: dict, db_path: Path, verify_only: bool = False) -> int:
+    """python main.py --benchmark / --benchmark-verify: מדפיס בלבד (בלי טלגרם). הריצה המלאה קוראת
+    ל-Claude בתוך cost_cap_usd ונרשמת ביומן העלויות."""
+    from datetime import datetime as _dt
+
+    from src.finance.ledger import CostLedger, set_ledger
+    from src.publish.meta import MetaError, build_publisher
+    from src.research import benchmark
+    cfg = benchmark.settings(config)
+    try:
+        publisher = build_publisher(bot_settings(config), ignore_switch=True)
+    except MetaError as exc:
+        print(f"אין חיבור ל-Meta: {exc}")
+        return 1
+    if not publisher:
+        print("אין טוקן / instagram_user_id ל-Meta")
+        return 1
+    if verify_only:
+        for username, status in benchmark.verify(publisher, cfg["accounts"]).items():
+            print(f"{username}: {status}")
+        return 0
+    from src.content.runner import CONTENT_DEFAULTS
+    from src.content.writer import make_client
+    content = {**CONTENT_DEFAULTS, **(config.get("content") or {})}
+    set_ledger(CostLedger(db_path, (config.get("finance") or {}).get("prices")))
+    client = make_client(get_content_credentials().get("anthropic_api_key", ""))
+    print(benchmark.run(publisher, client, db_path, cfg, _dt.now().astimezone(), db_path.parent / "benchmark",
+                        content.get("ffmpeg", "ffmpeg")))
+    return 0
 
 
 def build_weekly_summary(config: dict, db_path: Path, notify, niches: dict | None = None):

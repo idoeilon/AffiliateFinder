@@ -159,6 +159,8 @@ def build_report(db_path: Path, now: datetime, paused: bool = False, mode: str =
     lines += performance_lines(db_path, context.get("niches"), now.tzinfo, now)
     from src.analytics.summary import reel_lines
     lines += reel_lines(db_path, now)
+    from src.analytics.ab import report_lines as ab_lines
+    lines += ab_lines(db_path, now)
     return "\n".join(lines)
 
 

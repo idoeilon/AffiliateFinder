@@ -38,6 +38,7 @@ FEATURES: dict[str, tuple[str, str]] = {
     "self_learning": ("self_learning_enabled", "נועה לומדת מעצמה (דוגמאות מהפוסטים הטובים)"),
     "telegram_channel": ("telegram_channel_enabled", "פרסום כל פוסט גם בערוץ הטלגרם"),
     "whatsapp_copy": ("whatsapp_copy_enabled", "הודעה מוכנה להעתקה לערוץ הוואטסאפ אחרי כל פרסום"),
+    "benchmark": ("benchmark_enabled", "חוכמת ההמונים: \"מה עובד השבוע\" מרילס של עמודים אחרים (שבועי, Claude)"),
 }
 
 
