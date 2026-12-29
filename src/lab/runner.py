@@ -38,7 +38,8 @@ log = logging.getLogger(__name__)
 
 LABELS = {"video_first": "וידאו קודם", "img_parallax": "תמונות · parallax",
           "img_problem": "תמונות · בעיה ← פתרון", "img_details": "תמונות · תקריבים",
-          "img_broll": "B-roll ← תמונות", "talk": "נועה מדברת"}
+          "img_broll": "B-roll ← תמונות", "img_beat": "תמונות · על הביט + callout + sfx",
+          "talk": "נועה מדברת"}
 BROLL_DIR = Path("output/lab/broll")   # <מוצר>/broll.json מ-scripts/broll_experiment.py
 VOICE_EST_PER_PRODUCT = 0.05     # ElevenLabs: כ-400 תווים (הערכה לתקרה)
 
@@ -518,6 +519,14 @@ def render_variant(draft: Draft, variant: str, pdir: Path, ctx: Context, track=N
                 return {**result, "error": f"דולג - {note}"}
             video["broll"] = clips
             result["broll"] = note
+        if variant == "img_beat":
+            from src.lab import beat
+            if not track:
+                return {**result, "error": "דולג - img_beat צריך שיר רקע"}
+            video["beats"] = beat.beats(Path(track), offset, float(d.voice_seconds or 0) + 4.0, cfg["ffmpeg"])
+            if not video["beats"]:
+                return {**result, "error": "דולג - לא נמצא ביט בשיר"}
+            result["beat"] = f"{len(video['beats'])} ביטים, {60 / (video['beats'][1] - video['beats'][0]):.0f} BPM"
     video.update(image_params(d, cfg, ctx.db, vcfg))
     voice = Path(d.voice_path) if d.voice_path and Path(d.voice_path).exists() else None
     words = load_words(voice) if voice else []
@@ -547,6 +556,15 @@ def render_variant(draft: Draft, variant: str, pdir: Path, ctx: Context, track=N
     except (VideoError, OSError) as exc:
         log.warning("רינדור %s / %s נכשל: %s", d.product.id, variant, exc)
         return {**result, "error": f"הרינדור נכשל: {str(exc)[:200]}"}
+    if variant == "img_beat":
+        from src.lab import beat
+        sfx = beat.ensure_sfx(ffmpeg=cfg["ffmpeg"])
+        whoosh, pop = beat.sfx_times(manifest.get("shots") or [])
+        mixed = beat.mix_sfx(out, out.with_name(f"{out.stem}.sfx.mp4"), whoosh, pop, sfx, cfg["ffmpeg"])
+        mixed.replace(out)
+        result["sfx"] = f"{len(whoosh)} whoosh, {len(pop)} pop (CC0, נוצרו ב-ffmpeg: output/lab/sfx/LICENSE.txt)"
+        if not pop:
+            result["sfx"] += " · בלי callout: אין פרט מה-vision"
     qa_cfg = cfg
     if ctx.vision:
         # עד 3 קריאות vision: הבדיקה + שני רינדורים חוזרים אחרי הוצאת תמונות
@@ -567,9 +585,16 @@ def render_variant(draft: Draft, variant: str, pdir: Path, ctx: Context, track=N
                                  Path(cfg["font_file"]), f"{d.short_name or d.product.id} · {label}")
     if kwargs.get("exclude_images"):
         result["excluded"] = {k: ctx.excluded.get(d.product.id, {}).get(k, "") for k in kwargs["exclude_images"]}
-    return {**result, "file": f"{pdir.name}/{out.name}", "frames": f"{pdir.name}/{frames.name}" if frames else "",
-            "qa": d.visual_qa, "qa_line": qa, "seconds": float(manifest.get("duration") or 0),
-            "render_seconds": timings.get("total", 0), "rules": rules}
+    result.update({"music": str(track) if track else "", "music_offset": offset,
+                   "callouts": [s["start"] for s in manifest.get("shots") or [] if s.get("callout")]})
+    final = {**result, "file": f"{pdir.name}/{out.name}", "frames": f"{pdir.name}/{frames.name}" if frames else "",
+             "qa": d.visual_qa, "qa_line": qa, "seconds": float(manifest.get("duration") or 0),
+             "render_seconds": timings.get("total", 0), "rules": rules}
+    # לגלריות של ניסויים (scripts/greenscreen_lab.py): הרשומה של הסרטון ליד הקובץ
+    import json as _json
+    (pdir / f"{variant}.json").write_text(_json.dumps({k: v for k, v in final.items() if k != "qa"},
+                                                      ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    return final
 
 
 def broll_clips(product_id: str, root: Path | None = None) -> tuple[list[dict], str]:

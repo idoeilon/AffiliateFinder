@@ -59,7 +59,13 @@ def _talk_checks(manifest: dict, talk: dict | None, talk_on: bool) -> list[tuple
         end = float(intro[1])
         nxt = float(talk.get("next_start") or 0)
         clip = float(talk.get("clip_seconds") or 0)
-        if nxt and end > nxt + TOLERANCE:
+        if talk.get("full"):      # greenscreen: נועה מדברת את כל הקריינות - ה-lip-sync חייב לכסות אותה
+            voice_end = float(talk.get("voice_end") or 0)
+            ok = bool(clip and voice_end) and clip + TOLERANCE >= voice_end
+            out.append(("no_silent_face", ok,
+                        f"lip-sync {clip:.2f}s, הקריינות נגמרת ב-{voice_end:.2f}s"
+                        + ("" if ok else " - פה לא מסונכרן בזמן שדנית מדברת" if clip and voice_end else " (לא נמדד)")))
+        elif nxt and end > nxt + TOLERANCE:
             out.append(("no_silent_face", False, f"הפנים עד {end:.2f}s, דנית ממשיכה ב-{nxt:.2f}s"))
         elif clip and end > clip + TOLERANCE:
             out.append(("no_silent_face", False, f"הפנים עד {end:.2f}s, הקליפ המדבר נגמר ב-{clip:.2f}s"))

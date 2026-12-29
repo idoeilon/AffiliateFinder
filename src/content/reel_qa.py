@@ -295,9 +295,10 @@ def pick_frames(frames: list[tuple[float, Path]], count: int = 6,
 
 
 def vision_check(client, frames: list[tuple[float, Path]], cfg: dict, voiceover: str = "",
-                 cuts: list[float] | None = None, product: str = "") -> dict:
+                 cuts: list[float] | None = None, product: str = "", note: str = "") -> dict:
     """{"pass", "reasons", "failed", "bad"} מ-Claude. bad = [{"time", "issue"}] - פריימים עם תמונה
-    שצריכה לצאת מהריל. product = שם המוצר (לבדיקה שהתמונה היא המוצר). כשל בקריאה = {}."""
+    שצריכה לצאת מהריל. product = שם המוצר (לבדיקה שהתמונה היא המוצר). note = פריסה
+    מיוחדת שהמודל צריך להכיר (manifest["vision_note"]). כשל בקריאה = {}."""
     from src.content.writer import _create
     chosen = pick_frames(frames, int(cfg.get("vision_frames") or 6), cuts)
     if not client or not chosen:
@@ -308,6 +309,7 @@ def vision_check(client, frames: list[tuple[float, Path]], cfg: dict, voiceover:
         content.append({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
                                                     "data": base64.b64encode(path.read_bytes()).decode()}})
     content.append({"type": "text", "text": (f"המוצר: {product}\n" if product else "")
+                    + (f"{note}\n" if note else "")
                     + f"טקסט הקריינות: {voiceover[:600]}\nבדוק לפי הצ'קליסט."})
     try:
         response = _create(client, model=cfg["vision_model"], max_tokens=2000, system=VISION_SYSTEM,
@@ -404,9 +406,10 @@ def confirm_images(vision: dict, manifest: dict) -> dict:
 
 
 def image_at(manifest: dict, t: float) -> str:
-    """איזו תמונה (image_N) מוצגת ברגע t ("" = וידאו / פתיחה / לא ידוע)."""
+    """איזו תמונה (image_N) מוצגת ברגע t ("" = וידאו / פתיחה / לא ידוע).
+    image_behind_face (greenscreen) = הפנים לא מסתירות את התמונה, אז גם אז היא נחשבת."""
     intro = manifest.get("intro")
-    if intro and intro[0] <= t < intro[1]:
+    if intro and intro[0] <= t < intro[1] and not manifest.get("image_behind_face"):
         return ""
     for span in manifest.get("image_spans") or []:
         if span["start"] <= t < span["end"]:

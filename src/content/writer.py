@@ -207,6 +207,7 @@ class Draft:
     slot_type: str = ""                   # core / wildcard ("מציאה חמה") - להשוואה בלולאת הלמידה
     template: str = ""                    # תבנית הריל: video_first / images
     template_variant: str = ""            # תבנית המשנה של התמונות (img_parallax / img_problem / img_details)
+    noa_opening: str = ""                 # on / off: נועה מדברת בפתיחת הריל (תגית A/B, src/analytics/ab.py)
     render_timings: dict = field(default_factory=dict)  # זמני רינדור לפי שלב (לא נשמר בטיוטה)
     visual_qa: dict = field(default_factory=dict)       # הבדיקה הוויזואלית של הריל (src/content/reel_qa.py)
 
@@ -245,6 +246,7 @@ class Draft:
             "slot_type": self.slot_type,
             "template": self.template,
             "template_variant": self.template_variant,
+            "noa_opening": self.noa_opening,
             "visual_qa": self.visual_qa,
         }
 

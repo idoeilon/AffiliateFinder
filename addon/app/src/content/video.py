@@ -562,7 +562,7 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
                 intro_faces: list | None = None, layout: dict | None = None,
                 manifest: dict | None = None, image_variant: str = "", ocr=None,
                 exclude_images: list[str] | None = None, image_hints: dict | None = None,
-                broll: list[dict] | None = None) -> Path:
+                broll: list[dict] | None = None, beats: list[float] | None = None) -> Path:
     """מרנדר את הריל של טיוטה אחת. זורק VideoError אם אין ffmpeg או שהרינדור נכשל.
 
     music = קובץ שיר לרקע (או None); music_offset = מאיזו שנייה בשיר להתחיל.
@@ -671,7 +671,7 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
             hidden = (intro_seconds - crossfade) if (voice and intro and Path(intro).exists()
                                                      and intro_seconds > crossfade) else 0.0
             shots = image_template.plan_shots(image_variant, infos, float(sum(durations)), starts,
-                                              words, offset_voice, hidden, broll=broll)
+                                              words, offset_voice, hidden, broll=broll, beats=beats)
             segments, layers = _image_segments(draft, scenes, shots, by_key, font_path, folder, ffmpeg_bin,
                                                preset, encode, band, single_layer, plates)
             durations = [s.duration for s in shots]
@@ -755,16 +755,18 @@ def render_reel(draft: Draft, out_path: Path, font_path: Path, ffmpeg: str = "ff
             use_intro = bool(intro and Path(intro).exists() and intro_seconds > crossfade)
             listing_caps = None
             if band and not layout.get("drop_text"):
-                from src.content.captions import caption_box_height
+                from src.content.captions import tallest_caption
                 scale = float(layout.get("caption_scale") or 1.0)
+                # הגובה של הכתובית הגבוהה ביותר (שתי שורות), לא שורה אחת - אחרת למעלה יוצא מה-safe zone
+                cap_h = tallest_caption(words, font_path, scale)
                 cap_bottom = SAFE_BOTTOM
                 if layout.get("caption_position") == "top":
-                    cap_bottom = SAFE_TOP + caption_box_height(font_path, scale)
+                    cap_bottom = SAFE_TOP + cap_h
                 elif layout.get("caption_position") == "middle":
-                    cap_bottom = H // 2 + caption_box_height(font_path, scale) // 2
+                    cap_bottom = H // 2 + cap_h // 2
                 if use_intro and intro_faces:
                     chin = max(int(f[3]) for f in intro_faces)
-                    if cap_bottom - caption_box_height(font_path, scale) < chin:
+                    if cap_bottom - cap_h < chin:
                         log.warning("הכתוביות עלולות לגעת בפנים של נועה בפתיחה (סנטר ב-%d)", chin)
                 entries: list = []
                 # הכתוביות נעצרות כשכרטיס המחיר עולה (שכבת טקסט אחת)

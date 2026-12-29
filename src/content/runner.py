@@ -131,6 +131,21 @@ def self_learning_for(config: dict, db_path: Path, now: datetime) -> dict | None
     return cfg
 
 
+def with_benchmark(cfg: dict, config: dict, db_path: Path, now: datetime) -> dict:
+    """"מה עובד השבוע" אצל עמודים אחרים (src/research/benchmark.py) - בתוך extra_context של הקופירייטר.
+    כבוי / אין קובץ / קובץ ישן = בלי שינוי. כשל בקריאה לא מפיל את התוכן."""
+    from src.core.settings import load_ha_options
+    from src.research import benchmark
+    try:
+        text = benchmark.writer_context(config, db_path, now, load_ha_options())
+    except Exception as exc:
+        log.warning("benchmark: %s - ממשיכים בלי", exc)
+        return cfg
+    if not text:
+        return cfg
+    return {**cfg, "extra_context": "\n\n".join(x for x in (cfg.get("extra_context", ""), text) if x)}
+
+
 def with_examples(cfg: dict, examples_cfg: dict | None, db_path: Path, product: Product) -> dict:
     """הגדרות הכתיבה למוצר: + few-shot לקופירייטר ודוגמאות כיול לעורך (אם הספרייה פעילה)."""
     if not examples_cfg:
@@ -212,7 +227,8 @@ def image_params(draft: Draft, cfg: dict, db_path: Path | None, vcfg: dict) -> d
         else:
             log.info("tesseract לא מותקן: תמונות עם טקסט לא מסוננות")
     if draft.template == "images":
-        if draft.template_variant not in image_template.VARIANTS:
+        # LAB_VARIANTS (img_beat): רק המעבדה קובעת אותם במפורש; הייצור לא מגיע לכאן איתם
+        if draft.template_variant not in {**image_template.VARIANTS, **image_template.LAB_VARIANTS}:
             draft.template_variant = image_template.next_variant(db_path, draft.product.id)
         params["image_variant"] = draft.template_variant
         log.info("ריל %s: תבנית תמונות %s", draft.product.id, draft.template_variant)
@@ -350,6 +366,30 @@ def content_settings(config: dict) -> dict:
     return {**CONTENT_DEFAULTS, **((config or {}).get("content") or {})}
 
 
+def greenscreen_attempt(draft: Draft, cfg: dict, out: Path, talk, words: list, voice: Path | None, track,
+                        offset: float, client, db_path: Path | None, output_dir: Path, now: datetime) -> dict | None:
+    """ריל greenscreen כשהתור הגיע (אחד ל-every_days ימים) ויש קריינות + נועה מדברת. None = ריל רגיל.
+    התור נרשם לפני ההוצאה; כל כשל - הטיוטה חוזרת לתבנית שנבחרה והריל הרגיל ממשיך."""
+    from src.content import greenscreen_ab as gs
+    from src.core.settings import load_ha_options
+    gcfg = gs.settings({"content": cfg}, load_ha_options())
+    if not (gcfg["enabled"] and talk and voice and words and db_path):
+        return None
+    if not gs.due(db_path, now, gcfg):
+        return None
+    gs.mark(db_path, now)
+    saved = (draft.template, draft.template_variant)
+    try:
+        info = gs.make_reel(draft, out, cfg, gcfg, talk, words, voice, track, offset, client, db_path, output_dir)
+    except Exception as exc:   # noqa: BLE001 - כל כשל: ריל רגיל, לא בלי ריל
+        log.warning("greenscreen ל-%s נכשל (%s) - ריל רגיל", draft.product.id, str(exc)[:200])
+        draft.template, draft.template_variant = saved
+        draft.visual_qa = {}
+        return None
+    log.info("ריל %s: greenscreen (fal $%.2f · %s)", draft.product.id, info["cost_usd"], info["identity"])
+    return info
+
+
 def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=None, track=None,
                offset: float = 0.0, rcfg: dict | None = None, db_path: Path | None = None,
                alert=None, client=None, talk=None, noa: bool = True) -> str:
@@ -373,6 +413,16 @@ def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=
         words = load_words(voice) if voice else []
         video = choose_template(draft, cfg, output_dir, db_path, alert)
         started = time.monotonic()
+        # A/B: ריל greenscreen אחד ליומיים (src/content/greenscreen_ab.py). כשל = ממשיכים לתבנית הרגילה
+        gs = greenscreen_attempt(draft, cfg, out, talk, words, voice, track, offset, client, db_path,
+                                 output_dir, now) if noa else None
+        if gs:
+            timings["greenscreen"] = round(time.monotonic() - started, 1)
+            draft.video_path = str(out)
+            draft.music_track = track.name if track else ""
+            record_timings(db_path, draft.product.id, timings, now)
+            check_render(timings, "", draft.product.id, rcfg, alert, db_path, now)
+            return draft.video_path
         # פתיחה: נועה מדברת (avatar.mode talk) -> talking-head של fal (אם מוגדר). אין קליפ תגובה.
         intro = talk_for(draft, talk, words, voice, output_dir / "content" / "avatar") if noa else {}
         if intro:
@@ -395,6 +445,8 @@ def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=
         draft.video_path = str(render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"],
                                            timings=timings, manifest=manifest, **kwargs))
         visual_qa(draft, out, manifest, kwargs, cfg, output_dir, client)
+        # תגית A/B: האם הריל שרונדר בפועל נפתח בנועה מדברת (ה-manifest של הרינדור האחרון)
+        draft.noa_opening = "on" if manifest.get("intro") else "off"
         draft.music_track = track.name if track else ""
         if track:
             log.info("ריל %s: מוזיקה %s מ-%gs", draft.product.id, track.name, offset)
@@ -407,13 +459,15 @@ def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=
 
 
 def visual_qa(draft: Draft, out: Path, manifest: dict, kwargs: dict, cfg: dict, output_dir: Path,
-              client=None) -> None:
+              client=None, render=None) -> None:
     """בדיקה ויזואלית (src/content/reel_qa.py): אוטומטית, רינדור חוזר אחד עם תיקון פריסה,
     ואז Claude vision. ה-vision פועל, לא רק מדווח: תמונה שהוא מסמן (לא המוצר, לוגו, מטושטשת,
     קולאז') יוצאת מהריל ומרנדרים מחדש - עד image_fixes פעמים (ברירת מחדל 2); אחרי זה נכשל עם הסיבה.
-    התוצאה ב-draft.visual_qa (ומשם להודעה בטלגרם). כשל בבדיקה לא מפיל."""
+    התוצאה ב-draft.visual_qa (ומשם להודעה בטלגרם). כשל בבדיקה לא מפיל.
+    render = פונקציית הרינדור החוזר (ברירת מחדל render_reel; greenscreen במעבדה מעביר את שלו)."""
     from src.content import reel_qa
     from src.content.video import find_tool, render_reel
+    render = render or render_reel
     qcfg = reel_qa.qa_settings(cfg)
     if not qcfg["enabled"]:
         return
@@ -431,7 +485,7 @@ def visual_qa(draft: Draft, out: Path, manifest: dict, kwargs: dict, cfg: dict, 
                         "; ".join(i.text for i in result.issues[:3]), layout)
             manifest.clear()     # אותו מילון: מי שקרא (המעבדה) רואה את ה-manifest של הרינדור האחרון
             kwargs = {**kwargs, "layout": layout}
-            render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"], manifest=manifest, **kwargs)
+            render(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"], manifest=manifest, **kwargs)
             retried = True
             result = reel_qa.check(out, manifest, qcfg, workdir, ffmpeg)
         vision_ran = False
@@ -440,7 +494,8 @@ def visual_qa(draft: Draft, out: Path, manifest: dict, kwargs: dict, cfg: dict, 
             vision_ran = True
             vclient = client or _qa_client()
             result.vision = reel_qa.confirm_images(
-                reel_qa.vision_check(vclient, result.frames, qcfg, draft.voiceover, result.cuts, product), manifest)
+                reel_qa.vision_check(vclient, result.frames, qcfg, draft.voiceover, result.cuts, product,
+                                     note=manifest.get("vision_note", "")), manifest)
             for _ in range(int(qcfg.get("image_fixes", 2))):
                 bad = [dict(b, image=reel_qa.image_at(manifest, b["time"])) for b in result.vision.get("bad") or []]
                 drop = sorted({b["image"] for b in bad if b["image"]})
@@ -452,12 +507,13 @@ def visual_qa(draft: Draft, out: Path, manifest: dict, kwargs: dict, cfg: dict, 
                             ", ".join(sorted({b["issue"] for b in bad})))
                 kwargs = {**kwargs, "exclude_images": excluded}
                 manifest.clear()
-                render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"], manifest=manifest, **kwargs)
+                render(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"], manifest=manifest, **kwargs)
                 result = reel_qa.check(out, manifest, qcfg, workdir, ffmpeg)
                 if not result.ok:
                     break
                 result.vision = reel_qa.confirm_images(
-                    reel_qa.vision_check(vclient, result.frames, qcfg, draft.voiceover, result.cuts, product), manifest)
+                    reel_qa.vision_check(vclient, result.frames, qcfg, draft.voiceover, result.cuts, product,
+                                     note=manifest.get("vision_note", "")), manifest)
         draft.visual_qa = reel_qa.summary(result, retried, vision_ran)
         if removed:
             draft.visual_qa["removed_images"] = removed
@@ -832,6 +888,7 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
         cfg = {**cfg, "hook_hint": learning["hook_hint"]}
     if season.events:
         cfg = {**cfg, "extra_context": season.context()}
+    cfg = with_benchmark(cfg, config, db_path, now)
     examples_cfg = self_learning_for(config, db_path, now)
     if not chosen:
         log.warning("אין מוצרים זמינים לתוכן (כולם פורסמו ב-%s הימים האחרונים?)", cfg["cooldown_days"])

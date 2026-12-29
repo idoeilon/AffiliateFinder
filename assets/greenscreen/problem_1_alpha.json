@@ -1,0 +1,13 @@
+{
+  "clip": "problem_1",
+  "clip_sha256": "67a8a4117fae90da6268cc5a7845165528ccc8e2bba84a7c93f3473032a5f27a",
+  "frames": 190,
+  "forward_frames": 95,
+  "fps": 30,
+  "size": [
+    718,
+    864
+  ],
+  "crop_top": 243,
+  "model": "MODNet (Xenova/modnet fa2fa54, Apache-2.0)"
+}
