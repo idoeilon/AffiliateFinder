@@ -131,6 +131,21 @@ def self_learning_for(config: dict, db_path: Path, now: datetime) -> dict | None
     return cfg
 
 
+def with_benchmark(cfg: dict, config: dict, db_path: Path, now: datetime) -> dict:
+    """"מה עובד השבוע" אצל עמודים אחרים (src/research/benchmark.py) - בתוך extra_context של הקופירייטר.
+    כבוי / אין קובץ / קובץ ישן = בלי שינוי. כשל בקריאה לא מפיל את התוכן."""
+    from src.core.settings import load_ha_options
+    from src.research import benchmark
+    try:
+        text = benchmark.writer_context(config, db_path, now, load_ha_options())
+    except Exception as exc:
+        log.warning("benchmark: %s - ממשיכים בלי", exc)
+        return cfg
+    if not text:
+        return cfg
+    return {**cfg, "extra_context": "\n\n".join(x for x in (cfg.get("extra_context", ""), text) if x)}
+
+
 def with_examples(cfg: dict, examples_cfg: dict | None, db_path: Path, product: Product) -> dict:
     """הגדרות הכתיבה למוצר: + few-shot לקופירייטר ודוגמאות כיול לעורך (אם הספרייה פעילה)."""
     if not examples_cfg:
@@ -395,6 +410,8 @@ def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=
         draft.video_path = str(render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"],
                                            timings=timings, manifest=manifest, **kwargs))
         visual_qa(draft, out, manifest, kwargs, cfg, output_dir, client)
+        # תגית A/B: האם הריל שרונדר בפועל נפתח בנועה מדברת (ה-manifest של הרינדור האחרון)
+        draft.noa_opening = "on" if manifest.get("intro") else "off"
         draft.music_track = track.name if track else ""
         if track:
             log.info("ריל %s: מוזיקה %s מ-%gs", draft.product.id, track.name, offset)
@@ -832,6 +849,7 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
         cfg = {**cfg, "hook_hint": learning["hook_hint"]}
     if season.events:
         cfg = {**cfg, "extra_context": season.context()}
+    cfg = with_benchmark(cfg, config, db_path, now)
     examples_cfg = self_learning_for(config, db_path, now)
     if not chosen:
         log.warning("אין מוצרים זמינים לתוכן (כולם פורסמו ב-%s הימים האחרונים?)", cfg["cooldown_days"])
