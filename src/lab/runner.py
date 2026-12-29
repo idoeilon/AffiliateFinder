@@ -39,8 +39,10 @@ log = logging.getLogger(__name__)
 LABELS = {"video_first": "וידאו קודם", "img_parallax": "תמונות · parallax",
           "img_problem": "תמונות · בעיה ← פתרון", "img_details": "תמונות · תקריבים",
           "img_broll": "B-roll ← תמונות", "img_beat": "תמונות · על הביט + callout + sfx",
+          "img_aivideo": "וידאו AI · תמונות",
           "talk": "נועה מדברת"}
 BROLL_DIR = Path("output/lab/broll")   # <מוצר>/broll.json מ-scripts/broll_experiment.py
+AIVIDEO_DIR = Path("output/lab/aivideo")   # <מוצר>/aivideo.json מ-scripts/aivideo_lab.py
 VOICE_EST_PER_PRODUCT = 0.05     # ElevenLabs: כ-400 תווים (הערכה לתקרה)
 
 
@@ -519,6 +521,12 @@ def render_variant(draft: Draft, variant: str, pdir: Path, ctx: Context, track=N
                 return {**result, "error": f"דולג - {note}"}
             video["broll"] = clips
             result["broll"] = note
+        if variant == "img_aivideo":
+            clips, note = aivideo_clips(d.product.id)
+            if not clips:
+                return {**result, "error": f"דולג - {note}"}
+            video["broll"] = clips
+            result["broll"] = note
         if variant == "img_beat":
             from src.lab import beat
             if not track:
@@ -617,6 +625,22 @@ def broll_clips(product_id: str, root: Path | None = None) -> tuple[list[dict], 
         return clips, f"✅ B-roll: {names} (עבר vision מול תמונת המקור)"
     problems = "; ".join(p for c in use for p in (c.get("problems") or [])[:1])
     return clips, f"❌ B-roll לא עבר vision - לתצוגה בלבד: {names}" + (f" ({problems})" if problems else "")
+
+
+def aivideo_clips(product_id: str, root: Path | None = None) -> tuple[list[dict], str]:
+    """קליפ ה-AI של המוצר לווריאנט img_aivideo (aivideo.json): רק מה שעבר את שער הנאמנות (vision + פיקסלים).
+    בלי תצוגה של קליפ שנכשל: קליפ שמשנה את המוצר לא נכנס לריל, גם לא במעבדה. ([], סיבה) = אין."""
+    folder = (root or AIVIDEO_DIR) / product_id
+    try:
+        data = json.loads((folder / "aivideo.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], "אין וידאו AI למוצר (scripts/aivideo_lab.py)"
+    use = [c for c in data.get("clips") or [] if c.get("approved") and (folder / c["file"]).exists()]
+    if not use:
+        return [], "אף קליפ AI לא עבר את שער הנאמנות"
+    clips = [{"file": str(folder / c["file"]), "start": float(c.get("start", 0.3)),
+              "seconds": float(c.get("seconds", 2.5))} for c in use[:1]]
+    return clips, f"✅ וידאו AI: {use[0]['name']} (עבר את שער הנאמנות מול תמונת המקור)"
 
 
 def product_talk(d: Draft, ctx: Context) -> dict:

@@ -19,7 +19,9 @@ from src.core import noa_identity
 IMAGE_VARIANTS = ["img_parallax", "img_problem", "img_details"]
 ALL_VARIANTS = ["video_first", *IMAGE_VARIANTS]
 # ניסויים: רק כשמבקשים במפורש (--variants img_broll), לא ב-all ולא בסבב של הייצור
-EXPERIMENT_VARIANTS = ["img_broll", "img_beat"]   # img_beat: feature/greenscreen, מעבדה בלבד
+EXPERIMENT_VARIANTS = ["img_broll", "img_beat", "img_aivideo"]   # img_beat: feature/greenscreen, מעבדה בלבד
+# img_aivideo (feature/ai-product-video): פתיחה של נועה -> קליפ AI של המוצר שעבר את שער הנאמנות -> תמונות
+# -> כרטיס מחיר. הקליפים מ-scripts/aivideo_lab.py
 POSITIONS = ("bottom", "middle", "top")
 TRANSITIONS = ("whip_punch", "punch", "cut")
 

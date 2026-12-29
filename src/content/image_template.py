@@ -33,7 +33,9 @@ VARIANTS = {
     "img_details": "תמונות · תקריבים",
 }
 # מעבדה בלבד (feature/greenscreen), לא בסבב של הייצור: חיתוכים על הביטים + callout
-LAB_VARIANTS = {"img_beat": "תמונות · על הביט"}
+LAB_VARIANTS = {"img_beat": "תמונות · על הביט",
+                # feature/ai-product-video: קליפ AI של המוצר (שעבר את שער הנאמנות) אחרי הפתיחה, ואז parallax
+                "img_aivideo": "וידאו AI · תמונות"}
 STATE_KEY = "image_variant_next"
 
 SHOT_MIN, SHOT_TARGET, SHOT_MAX = 1.0, 1.25, 1.5
@@ -406,7 +408,9 @@ def plan_shots(variant: str, infos: list[ImageInfo], total: float, bounds: list[
         body_start = round(body_start + seconds, 3)
     card = max(card, body_start + SHOT_MIN) if with_card else card
     if card - body_start >= SHOT_MIN:
-        body = plan_body(body_start, card, gaps, None, picker, bounds, variant)
+        # img_aivideo: אחרי קליפ ה-AI - התמונות כמו ב-img_parallax
+        body_variant = "img_parallax" if variant == "img_aivideo" else variant
+        body = plan_body(body_start, card, gaps, None, picker, bounds, body_variant)
         diversify(body, picker)
         if not hidden and not broll and TRANSITIONS != "cut":
             body[0].enter = "punch"    # פתיחה ב-zoom-punch: עוצר את הגלילה
