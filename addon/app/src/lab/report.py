@@ -241,6 +241,9 @@ def index_html(run: dict) -> str:
             extra = f"<br>{_esc(v['talk'])}" if v.get("talk") else ""
             if v.get("broll"):
                 extra += f"<br>{_esc(v['broll'])}"
+            for key in ("beat", "sfx"):
+                if v.get(key):
+                    extra += f"<br>{_esc(v[key])}"
             if v.get("excluded"):
                 extra += "<br>תמונות שלא בשימוש: " + _esc(", ".join(f"{k} ({r})" for k, r in v["excluded"].items()))
             parts.append(f"<figure><video src=\"{_esc(v['file'])}\" controls preload=\"metadata\" playsinline>"

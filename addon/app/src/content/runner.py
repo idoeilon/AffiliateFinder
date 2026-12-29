@@ -227,7 +227,8 @@ def image_params(draft: Draft, cfg: dict, db_path: Path | None, vcfg: dict) -> d
         else:
             log.info("tesseract לא מותקן: תמונות עם טקסט לא מסוננות")
     if draft.template == "images":
-        if draft.template_variant not in image_template.VARIANTS:
+        # LAB_VARIANTS (img_beat): רק המעבדה קובעת אותם במפורש; הייצור לא מגיע לכאן איתם
+        if draft.template_variant not in {**image_template.VARIANTS, **image_template.LAB_VARIANTS}:
             draft.template_variant = image_template.next_variant(db_path, draft.product.id)
         params["image_variant"] = draft.template_variant
         log.info("ריל %s: תבנית תמונות %s", draft.product.id, draft.template_variant)
@@ -424,13 +425,15 @@ def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=
 
 
 def visual_qa(draft: Draft, out: Path, manifest: dict, kwargs: dict, cfg: dict, output_dir: Path,
-              client=None) -> None:
+              client=None, render=None) -> None:
     """בדיקה ויזואלית (src/content/reel_qa.py): אוטומטית, רינדור חוזר אחד עם תיקון פריסה,
     ואז Claude vision. ה-vision פועל, לא רק מדווח: תמונה שהוא מסמן (לא המוצר, לוגו, מטושטשת,
     קולאז') יוצאת מהריל ומרנדרים מחדש - עד image_fixes פעמים (ברירת מחדל 2); אחרי זה נכשל עם הסיבה.
-    התוצאה ב-draft.visual_qa (ומשם להודעה בטלגרם). כשל בבדיקה לא מפיל."""
+    התוצאה ב-draft.visual_qa (ומשם להודעה בטלגרם). כשל בבדיקה לא מפיל.
+    render = פונקציית הרינדור החוזר (ברירת מחדל render_reel; greenscreen במעבדה מעביר את שלו)."""
     from src.content import reel_qa
     from src.content.video import find_tool, render_reel
+    render = render or render_reel
     qcfg = reel_qa.qa_settings(cfg)
     if not qcfg["enabled"]:
         return
@@ -448,7 +451,7 @@ def visual_qa(draft: Draft, out: Path, manifest: dict, kwargs: dict, cfg: dict, 
                         "; ".join(i.text for i in result.issues[:3]), layout)
             manifest.clear()     # אותו מילון: מי שקרא (המעבדה) רואה את ה-manifest של הרינדור האחרון
             kwargs = {**kwargs, "layout": layout}
-            render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"], manifest=manifest, **kwargs)
+            render(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"], manifest=manifest, **kwargs)
             retried = True
             result = reel_qa.check(out, manifest, qcfg, workdir, ffmpeg)
         vision_ran = False
@@ -457,7 +460,8 @@ def visual_qa(draft: Draft, out: Path, manifest: dict, kwargs: dict, cfg: dict, 
             vision_ran = True
             vclient = client or _qa_client()
             result.vision = reel_qa.confirm_images(
-                reel_qa.vision_check(vclient, result.frames, qcfg, draft.voiceover, result.cuts, product), manifest)
+                reel_qa.vision_check(vclient, result.frames, qcfg, draft.voiceover, result.cuts, product,
+                                     note=manifest.get("vision_note", "")), manifest)
             for _ in range(int(qcfg.get("image_fixes", 2))):
                 bad = [dict(b, image=reel_qa.image_at(manifest, b["time"])) for b in result.vision.get("bad") or []]
                 drop = sorted({b["image"] for b in bad if b["image"]})
@@ -469,12 +473,13 @@ def visual_qa(draft: Draft, out: Path, manifest: dict, kwargs: dict, cfg: dict, 
                             ", ".join(sorted({b["issue"] for b in bad})))
                 kwargs = {**kwargs, "exclude_images": excluded}
                 manifest.clear()
-                render_reel(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"], manifest=manifest, **kwargs)
+                render(draft, out, Path(cfg["font_file"]), cfg["ffmpeg"], manifest=manifest, **kwargs)
                 result = reel_qa.check(out, manifest, qcfg, workdir, ffmpeg)
                 if not result.ok:
                     break
                 result.vision = reel_qa.confirm_images(
-                    reel_qa.vision_check(vclient, result.frames, qcfg, draft.voiceover, result.cuts, product), manifest)
+                    reel_qa.vision_check(vclient, result.frames, qcfg, draft.voiceover, result.cuts, product,
+                                     note=manifest.get("vision_note", "")), manifest)
         draft.visual_qa = reel_qa.summary(result, retried, vision_ran)
         if removed:
             draft.visual_qa["removed_images"] = removed
