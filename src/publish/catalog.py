@@ -9,6 +9,7 @@
   sitemap.xml       - רק כשיש site_url (sitemap צריך כתובות מלאות), עם lastmod לכל דף
   robots.txt        - הכול פתוח לסריקה (גם לסורקי AI, בשמם), עם הפניה ל-sitemap
   llms.txt          - תיאור האתר למודלי שפה: מה זה, גילוי נאות, הדפים הראשיים והמוצרים המובילים
+  CNAME             - הדומיין שלנו (מתוך site_url) ל-GitHub Pages, בשורש ה-repo. נכתב ב-update_bio_page, לא נמחק
   privacy.html ...  - הדפים המשפטיים, עם סעיף על localStorage (בלי cookies מעקב)
   accessibility.html - הצהרת נגישות (ת"י 5568 / WCAG AA ככל שאפשר באתר סטטי), קישור בתחתית כל דף
 
