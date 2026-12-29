@@ -41,7 +41,7 @@ tests/                   בדיקות pytest
 
 ## התקנה מקומית (Windows)
 
-דרוש Python 3.11 ומעלה.
+דרוש Python 3.12 (כמו ב-add-on: python:3.12-alpine).
 
 ```powershell
 python -m venv .venv
