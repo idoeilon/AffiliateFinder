@@ -25,6 +25,15 @@ pipeline:
     gift: 10       # קוביות בנייה: רק wildcard (content.audience.wildcard_niches), לא בסבב הנישות היומי
 
 content:
+  greenscreen:
+    # A/B (src/content/greenscreen_ab.py): ריל אחד ל-every_days ימים - נועה מדברת לאורך כל הקריינות, חתוכה
+    # בתחתית, ומאחוריה תמונות המוצר. lip-sync על כל הקריינות (~$1.33 ל-16s); מעל cap_usd = ריל רגיל.
+    # /disable greenscreen (greenscreen_enabled ב-add-on) מכבה.
+    enabled: true
+    every_days: 2
+    cap_usd: 1.5
+    clip: problem_1          # alpha מחושב מראש: assets/greenscreen/problem_1_alpha.mp4
+    min_identity: 0.74       # SFace (כשזמין), החלטת הבעלים 29.12.2026
   # מחולל התוכן "נועה מהמטבח". רץ אחרי האיתור היומי אם content_enabled ב-add-on,
   # או ידנית: python main.py --content  (--dry-run = מה-mock, בלי שליחה)
   model: claude-opus-5-5

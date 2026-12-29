@@ -366,6 +366,30 @@ def content_settings(config: dict) -> dict:
     return {**CONTENT_DEFAULTS, **((config or {}).get("content") or {})}
 
 
+def greenscreen_attempt(draft: Draft, cfg: dict, out: Path, talk, words: list, voice: Path | None, track,
+                        offset: float, client, db_path: Path | None, output_dir: Path, now: datetime) -> dict | None:
+    """ריל greenscreen כשהתור הגיע (אחד ל-every_days ימים) ויש קריינות + נועה מדברת. None = ריל רגיל.
+    התור נרשם לפני ההוצאה; כל כשל - הטיוטה חוזרת לתבנית שנבחרה והריל הרגיל ממשיך."""
+    from src.content import greenscreen_ab as gs
+    from src.core.settings import load_ha_options
+    gcfg = gs.settings({"content": cfg}, load_ha_options())
+    if not (gcfg["enabled"] and talk and voice and words and db_path):
+        return None
+    if not gs.due(db_path, now, gcfg):
+        return None
+    gs.mark(db_path, now)
+    saved = (draft.template, draft.template_variant)
+    try:
+        info = gs.make_reel(draft, out, cfg, gcfg, talk, words, voice, track, offset, client, db_path, output_dir)
+    except Exception as exc:   # noqa: BLE001 - כל כשל: ריל רגיל, לא בלי ריל
+        log.warning("greenscreen ל-%s נכשל (%s) - ריל רגיל", draft.product.id, str(exc)[:200])
+        draft.template, draft.template_variant = saved
+        draft.visual_qa = {}
+        return None
+    log.info("ריל %s: greenscreen (fal $%.2f · %s)", draft.product.id, info["cost_usd"], info["identity"])
+    return info
+
+
 def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=None, track=None,
                offset: float = 0.0, rcfg: dict | None = None, db_path: Path | None = None,
                alert=None, client=None, talk=None, noa: bool = True) -> str:
@@ -389,6 +413,16 @@ def render_one(draft: Draft, cfg: dict, output_dir: Path, now: datetime, avatar=
         words = load_words(voice) if voice else []
         video = choose_template(draft, cfg, output_dir, db_path, alert)
         started = time.monotonic()
+        # A/B: ריל greenscreen אחד ליומיים (src/content/greenscreen_ab.py). כשל = ממשיכים לתבנית הרגילה
+        gs = greenscreen_attempt(draft, cfg, out, talk, words, voice, track, offset, client, db_path,
+                                 output_dir, now) if noa else None
+        if gs:
+            timings["greenscreen"] = round(time.monotonic() - started, 1)
+            draft.video_path = str(out)
+            draft.music_track = track.name if track else ""
+            record_timings(db_path, draft.product.id, timings, now)
+            check_render(timings, "", draft.product.id, rcfg, alert, db_path, now)
+            return draft.video_path
         # פתיחה: נועה מדברת (avatar.mode talk) -> talking-head של fal (אם מוגדר). אין קליפ תגובה.
         intro = talk_for(draft, talk, words, voice, output_dir / "content" / "avatar") if noa else {}
         if intro:

@@ -157,6 +157,10 @@ def face_on_screen(face: list[float]) -> list[int]:
             round(left + face[2] * W * scale), round(NOA_TOP + (face[3] * H - y0) * scale)]
 
 
+# סף הזהות של greenscreen (החלטת הבעלים 29.12.2026): הקליפים יצאו 0.743-0.748 מול 0.75 של הפתיחה
+MIN_IDENTITY = 0.74
+
+
 def talk_check(identity: float | None, closed: float | None, clip_seconds: float, voice_end: float,
                text: str = "", emotion: str = "", error: str = "") -> dict:
     """הקלט של approved.check_video על נועה המדברת: ok רק כשהזהות והעיניים נמדדו ועברו את הסף."""
@@ -165,8 +169,8 @@ def talk_check(identity: float | None, closed: float | None, clip_seconds: float
     if identity is None or closed is None:
         problems.append("הזהות / העיניים לא נמדדו")
     else:
-        if identity < eyes.MIN_IDENTITY:
-            problems.append(f"זהות {identity:.2f} מתחת ל-{eyes.MIN_IDENTITY}")
+        if identity < MIN_IDENTITY:
+            problems.append(f"זהות {identity:.3f} מתחת ל-{MIN_IDENTITY}")
         if closed > eyes.MAX_CLOSED_SHARE:
             problems.append(f"עיניים עצומות ב-{closed:.0%} מהפריימים")
     return {"ok": not problems, "error": "; ".join(problems), "text": text, "emotion": emotion,
@@ -181,7 +185,7 @@ def render(draft, out: Path, font: Path, ffmpeg: str = "ffmpeg", manifest: dict 
            image_hints: dict | None = None, layout: dict | None = None, session=None) -> Path:
     """הריל המורכב. אותה חתימה ואותו manifest כמו video.render_reel, כדי ש-visual_qa יוכל לרנדר שוב
     (בלי תמונה שסומנה, או עם פריסה מתוקנת). noa = הקליפ החתוך עם שקיפות (NOA_W x NOA_H)."""
-    from src.content.captions import build_captions, caption_box_height
+    from src.content.captions import build_captions, tallest_caption
     from src.content.image_prep import prepare_images
     from src.content.video import (
         COLOR_FLAGS, _run, alpha_box, collect_media, find_tool, render_overlay, voice_mix_filter,
@@ -209,7 +213,7 @@ def render(draft, out: Path, font: Path, ffmpeg: str = "ffmpeg", manifest: dict 
         captions = None
         if not layout.get("drop_text"):
             scale = float(layout.get("caption_scale") or 1.0)
-            bottom = (SAFE_TOP + caption_box_height(font, scale) if layout.get("caption_position") == "top"
+            bottom = (SAFE_TOP + tallest_caption(words, font, scale) if layout.get("caption_position") == "top"
                       else CAPTION_BOTTOM)
             entries: list = []
             captions = build_captions(words, font, folder / "captions", total, bottom=bottom, scale=scale,

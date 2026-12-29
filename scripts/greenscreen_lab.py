@@ -117,7 +117,7 @@ def gallery(results: dict, lab_run: Path, fal_total: float, cap: float) -> str:
             cells.append(f'<div class="c"><h3>{"❌" if fails else "✅"} greenscreen</h3><video src="{r["file"]}" controls playsinline></video>'
                          f'<p>fal {cost} ({esc(r.get("model", ""))}) · {r.get("seconds", 0):.1f}s · '
                          f'{r.get("phrases", 0)} משפטים · שיר {esc(r.get("music") or "—")}</p>'
-                         f'<p>זהות {idn.get("median", 0):.2f}/{idn.get("min", 0):.2f} · עצומות {percent(r.get("closed"))}'
+                         f'<p>זהות {idn.get("median", 0):.3f}/{idn.get("min", 0):.3f} · עצומות {percent(r.get("closed"))}'
                          f' · סנכרון {sync} (מידע בלבד)</p>'
                          + (f'<p class="n">תמונות שלא נכנסו: {esc(", ".join(f"{k} ({d})" for k, d in skipped.items()))}</p>'
                             if skipped else "")
@@ -144,6 +144,7 @@ def main() -> int:
     ap.add_argument("--products", default="1005009123478507,1005009981464219,1005012814760678")
     ap.add_argument("--lab-run", required=True, help="ריצת ה-lab עם img_parallax + img_beat לאותם מוצרים")
     ap.add_argument("--cap", type=float, default=4.5)
+    ap.add_argument("--reel-cap", type=float, default=1.5, help="תקרת lip-sync לריל (כמו בייצור)")
     args = ap.parse_args()
 
     from src.avatar import eyes, landmarks
@@ -216,6 +217,11 @@ def main() -> int:
             billed = int(total) + (0 if total == int(total) else 1)
             est = billed * SYNC_PER_S * 1.03
             model, extra = SYNC_MODEL, {"sync_mode": "cut_off"}
+            if est > args.reel_cap:
+                r["error"] = f"דולג - הערכה ${est:.2f} מעל התקרה לריל ${args.reel_cap:g}"
+                print(r["error"])
+                save()
+                continue
             if not spend.can(est):
                 if spend.can(LATENT_PRICE):
                     model, extra, est = LATENT_MODEL, {}, LATENT_PRICE
@@ -249,7 +255,7 @@ def main() -> int:
                 r["sync"] = sync_score(synced, voice)
             except Exception:   # noqa: BLE001
                 r["sync"] = None
-            print(f"  זהות {r['identity']['median']:.2f}/{r['identity']['min']:.2f} · עצומות {percent(r['closed'])} · "
+            print(f"  זהות {r['identity']['median']:.3f}/{r['identity']['min']:.3f} · עצומות {percent(r['closed'])} · "
                   f"סנכרון {r['sync']}")
             save()
         beat = lab_video(ROOT / "output/lab" / args.lab_run, pid, "img_beat")

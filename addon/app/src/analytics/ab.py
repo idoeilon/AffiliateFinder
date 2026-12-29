@@ -34,7 +34,7 @@ def tags_for(data: dict) -> dict[str, str]:
     template = data.get("template") or ""
     if template == "video_first":
         tags["media"] = "video"
-    elif template == "images":
+    elif template in ("images", "greenscreen"):
         tags["media"] = "images"
     if template:
         tags["template"] = str(data.get("template_variant") or template)
