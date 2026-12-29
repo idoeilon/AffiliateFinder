@@ -308,6 +308,20 @@ def caption_timeline(chunks: list[Chunk], total: float) -> list[tuple[int | None
     return entries
 
 
+def tallest_caption(words: list, font_path: Path, scale: float = 1.0) -> int:
+    """גובה הקופסה הגבוהה ביותר מבין הכתוביות של הקריינות (צירוף ארוך = שתי שורות). בלי מילים -
+    שורה אחת. למיקום למעלה / באמצע: התחתית = SAFE_TOP + הגובה הזה, כדי שאף כתובית לא תצא מה-safe zone."""
+    words = [w for w in words or [] if w.text.strip()]
+    if not words:
+        return caption_box_height(font_path, scale)
+    tallest = 0
+    for chunk in chunk_words(words, font_path):
+        font, lines = caption_lines([w.text for w in chunk.words], font_path, scale)
+        ascent, descent = font.getmetrics()
+        tallest = max(tallest, len(lines) * (ascent + descent) + (len(lines) - 1) * LINE_GAP + 2 * PAD_Y)
+    return tallest
+
+
 def caption_box_height(font_path: Path, scale: float = 1.0) -> int:
     """גובה קופסת כתובית (לחישוב מיקום שלא נכנס לפנים)."""
     ascent, descent = _font(font_path, max(CAPTION_MIN_SIZE, round(CAPTION_SIZE * scale)), "Black").getmetrics()

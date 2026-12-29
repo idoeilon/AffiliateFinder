@@ -13,7 +13,7 @@ from pathlib import Path
 
 from src.analytics.insights import latest_metrics
 
-NICHE_NAMES = {"kitchen": "מטבח", "home": "בית"}
+NICHE_NAMES = {"kitchen": "מטבח", "home": "בית", "gift": "מתנות"}
 
 
 def _published(db_path: Path) -> dict[int, dict]:

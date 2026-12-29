@@ -1,5 +1,5 @@
 name: Affiliate Finder
-version: "0.20.8"
+version: "0.20.11"
 slug: affiliate_finder
 description: איתור מוצרים נמכרים מאתרי אפיליאייט ויצירת לינקי שותפים
 arch:
@@ -58,6 +58,8 @@ options:
   prerender_enabled: false
   render_alerts_enabled: false
   self_learning_enabled: false
+  benchmark_enabled: false
+  greenscreen_enabled: true
   tiktok_interactive: false
   bio_extras_enabled: false
   bio_site_url: ""
@@ -115,6 +117,8 @@ schema:
   prerender_enabled: bool
   render_alerts_enabled: bool
   self_learning_enabled: bool
+  benchmark_enabled: bool
+  greenscreen_enabled: bool
   tiktok_interactive: bool
   bio_extras_enabled: bool
   bio_site_url: str

@@ -272,3 +272,63 @@ def test_settings_have_the_blocks_category():
     assert cat["niche"] == "gift" and cat["category_ids"] == "200001383"
     assert "gift" in cfg["content"]["audience"]["wildcard_niches"]
     assert cfg["pipeline"]["niche_split"]["gift"] > 0
+
+
+# ---------- התווית "קוביות בנייה" בכל מקום ----------
+
+def test_blocks_label_on_site_llms_and_bot(tmp_path):
+    from pathlib import Path
+
+    import yaml
+
+    from src.core.niches import niche_map
+    from src.delivery.approval_bot import display_name, pending_message
+    from src.publish import bio_page, catalog, queue
+    from tests.test_approval import SETTINGS, a_draft, at
+
+    config = yaml.safe_load(Path("settings.yaml").read_text(encoding="utf-8"))
+    niches = {category: niche for (_, category), niche in niche_map(config).items()}
+    assert niches[blocks.CATEGORY] == "gift"
+
+    db = tmp_path / "db.sqlite"
+    for pid, category in (("b", blocks.CATEGORY), ("k", "cookware")):
+        draft = a_draft(pid)
+        draft.product.category, draft.product.affiliate_url = category, f"https://s.click.example/{pid}"
+        draft_id = queue.add_draft(db, draft, at(12, 9))
+        if pid == "b":
+            row = queue.get_draft(db, draft_id)
+            assert display_name({**row, "short_name": ""}) == "קוביות בנייה"
+            assert "קוביות בנייה" in pending_message({**row, "short_name": ""}, 1, 1)[0]
+        queue.approve(db, draft_id, at(12, 9), SETTINGS["slots"])
+        queue.start_publishing(db, draft_id, at(12, 9))
+        queue.finish_publishing(db, draft_id, at(12, 9), ig={"media_id": pid, "container_id": "C", "url": "u"})
+
+    cfg = bio_page.bio_settings(config)
+    files = {name: text for name, text, *_ in catalog.site_files(db, cfg, at(12, 11), niches)[1]}
+    home, page, llms = files["index.html"], files["p/aliexpress-b.html"], files["llms.txt"]
+    card = next(c for c in home.split("<article")[1:] if 'data-cat="building_blocks"' in c)
+    assert '<span class="cat">קוביות בנייה</span>' in card and 'data-niche="gift"' in card
+    assert '<option value="building_blocks">קוביות בנייה</option>' in home                       # סינון
+    assert 'data-niche="gift" aria-pressed="false">מתנות</button>' in home
+    assert '<div class="cat">קוביות בנייה</div>' in page and "למי שאוהב להרכיב, או כמתנה" in page
+    line = next(ln for ln in llms.splitlines() if "p/aliexpress-b.html" in ln)
+    assert ": קוביות בנייה · ₪" in line
+    # שם הקטגוריה הפנימי לא מוצג כטקסט באף דף
+    import re
+    for text in (home, page):
+        assert "building_blocks" not in re.sub(r"<[^>]+>", " ", text)
+    assert "building_blocks" not in llms
+
+
+def test_gift_niche_label_in_code_and_bio_filter():
+    from src.analytics.summary import NICHE_NAMES
+    from src.publish import bio_page
+    from tests.test_bio_page import at
+    assert bio_page.BIO_DEFAULTS["niche_labels"]["gift"] == NICHE_NAMES["gift"] == "מתנות"
+    base = {"price_ils": 25, "image": "https://img/1.jpg", "link": "https://s.click/1", "source": "aliexpress",
+            "published_at": "2026-12-12T09:00:00"}
+    items = [{**base, "name": "זר", "product_id": "1", "category": blocks.CATEGORY},
+             {**base, "name": "סל", "product_id": "2", "category": "laundry"}]
+    page = bio_page.build_html(items, {**bio_page.BIO_DEFAULTS, "extras": True}, at(12, 11),
+                               {blocks.CATEGORY: "gift", "laundry": "home"})
+    assert '<label for="f-gift">מתנות</label>' in page

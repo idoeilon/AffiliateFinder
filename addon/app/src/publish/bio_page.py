@@ -23,6 +23,7 @@ import re
 import sqlite3
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
 
@@ -42,7 +43,7 @@ BIO_DEFAULTS = {
     # שיפורים (bio_extras_enabled, כבוי כברירת מחדל): סינון לפי נישה, תגי Open Graph ודף לכל מוצר
     "extras": False,
     "site_url": "",              # הכתובת הציבורית של הדף (https://user.github.io/repo/) - ל-og:url ולשיתוף
-    "niche_labels": {"kitchen": "🍳 מטבח", "home": "🏠 בית"},
+    "niche_labels": {"kitchen": "🍳 מטבח", "home": "🏠 בית", "gift": "מתנות"},
     "products_dir": "p",         # תיקיית הדפים של המוצרים
     # כפתור "הצטרפו לערוץ": placeholder לערוץ טלגרם / וואטסאפ עתידי. ריק = מוסתר
     "join_url": "",
@@ -62,6 +63,8 @@ LOGO_PATH, LOGO_OG_PATH = "assets/logo.png", "assets/logo_1080.png"
 BRAND_FILES = {LOGO_PATH: ROOT / "assets" / "brand" / "logo.png",
                LOGO_OG_PATH: ROOT / "assets" / "brand" / "logo_1080.png"}
 BRAND_HASH_PREFIX = "bio_brand_hash:"
+CNAME_PATH = "CNAME"   # הדומיין של GitHub Pages - תמיד בשורש ה-repo
+CNAME_HASH_KEY = "bio_cname_hash"
 
 
 def logo_src(cfg: dict, up: str = "") -> str:
@@ -105,13 +108,25 @@ class BioPageError(RuntimeError):
     """הדחיפה ל-GitHub נכשלה. ההודעה בלי טוקן."""
 
 
+def custom_domain(site_url: str) -> str:
+    """הדומיין שלנו מתוך site_url, לקובץ CNAME. ריק = אין כתובת https, או כתובת github.io (בלי דומיין משלנו)."""
+    parts = urlsplit(str(site_url or "").strip())
+    host = (parts.hostname or "").lower()
+    return "" if parts.scheme != "https" or host.endswith(".github.io") else host
+
+
 def bio_settings(config: dict, options: dict | None = None) -> dict:
     """bio מ-settings.yaml; options של ה-add-on (bio_enabled / bio_repo / bio_branch) דורסים."""
     result = {**BIO_DEFAULTS, **(config.get("bio") or {})}
     options = options or {}
+    domain = custom_domain(result["site_url"])
     for key in ("enabled", "repo", "branch", "site_url", "join_url"):
         if options.get(f"bio_{key}") not in (None, ""):
             result[key] = options[f"bio_{key}"]
+    # bio_site_url ישן (github.io) שנשאר ב-add-on לא מחזיר את האתר מהדומיין שלנו לכתובת הקודמת
+    if domain and not custom_domain(result["site_url"]):
+        log.warning("bio_site_url ב-add-on אינו הדומיין של האתר - מתעלמים ממנו ומשתמשים ב-%s", domain)
+        result["site_url"] = config["bio"]["site_url"]
     if options.get("bio_extras_enabled") is not None:
         result["extras"] = bool(options["bio_extras_enabled"])
     result["enabled"] = bool(result["enabled"])
@@ -467,6 +482,10 @@ def update_bio_page(db_path: Path, cfg: dict, token: str, now: datetime | None =
         from src.publish.catalog import site_files
         items, site = site_files(db_path, cfg, now, niches, retention_days)
         files = [(folder + path, page, stable, key) for path, page, stable, key in site]
+        # CNAME בשורש ה-repo (גם כשהאתר בתת-תיקייה). רק נכתב, אף פעם לא נמחק: מחיקה מנתקת את הדומיין
+        domain = custom_domain(cfg.get("site_url"))
+        if domain:
+            files.append((CNAME_PATH, domain, domain, CNAME_HASH_KEY))
     else:
         items = published_items(db_path, int(cfg.get("max_items") or 30))
         # ה-hash של הדף הראשי בלי שורת "עודכן" - אחרת הדף "משתנה" כל יום בלי מוצר חדש

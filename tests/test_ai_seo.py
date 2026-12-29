@@ -35,7 +35,7 @@ def test_robots_allows_each_ai_crawler_by_name():
 def test_llms_says_what_the_site_is_and_links_pages():
     text = catalog.build_llms(two_items(), SITE_URL, {"privacy.html": "מדיניות פרטיות"})
     assert text.startswith("# Shopping time\n\n> ")
-    for part in ("AliExpress home & kitchen finds", "Israel", "affiliate links", "AI character",
+    for part in ("AliExpress home & kitchen finds and gifts", "לבית ולמטבח, וגם מתנות", "Israel", "affiliate links", "AI character",
                  "קישורי שותפים", "נועה היא דמות AI"):
         assert part in text
     assert f"[דף הבית]({BASE})" in text and f"[מדיניות פרטיות]({BASE}privacy.html)" in text

@@ -32,6 +32,8 @@ VARIANTS = {
     "img_problem": "תמונות · בעיה ← פתרון",
     "img_details": "תמונות · תקריבים",
 }
+# מעבדה בלבד (feature/greenscreen), לא בסבב של הייצור: חיתוכים על הביטים + callout
+LAB_VARIANTS = {"img_beat": "תמונות · על הביט"}
 STATE_KEY = "image_variant_next"
 
 SHOT_MIN, SHOT_TARGET, SHOT_MAX = 1.0, 1.25, 1.5
@@ -60,6 +62,7 @@ class Shot:
     direction: int = 1      # כיוון התנועה (מתחלף)
     video: str = ""         # broll: קובץ הווידאו
     video_start: float = 0.0  # broll: מאיזו שנייה בקליפ
+    callout: Box | None = None  # img_beat: טבעת סביב הפרט מה-vision (בקואורדינטות התמונה)
 
     @property
     def end(self) -> float:
@@ -339,9 +342,43 @@ def diversify(shots: list[Shot], picker: _Picker) -> None:
                     _to_detail(shot, picker.boxes[alt.key][0])
 
 
+def callout_window(info: ImageInfo, focus: Box, aspect: float = 9 / 16) -> Box:
+    """חלון ביחס המסך סביב הפרט: פי 2.2 מהפרט (לפחות 45% מרוחב התמונה), בתוך התמונה."""
+    iw, ih = info.size
+    fx0, fy0, fx1, fy1 = focus
+    w = min(iw, max((fx1 - fx0) * 2.2, iw * 0.45, (fy1 - fy0) * 2.2 * aspect))
+    h = w / aspect
+    if h > ih:
+        h, w = ih, ih * aspect
+    cx, cy = (fx0 + fx1) / 2, (fy0 + fy1) / 2
+    x0 = min(max(0, cx - w / 2), iw - w)
+    y0 = min(max(0, cy - h / 2), ih - h)
+    return (round(x0), round(y0), round(x0 + w), round(y0 + h))
+
+
+def add_callout(shots: list[Shot], by_key: dict[str, ImageInfo], bounds: list[float]) -> Shot | None:
+    """img_beat: shot אחד בסצנת התכונות (מ-bounds[1], שם הקריינות מתארת את המוצר) הופך לתקריב
+    עם טבעת סביב הפרט מה-vision. heuristic: ה-vision לא נותן שם לפרט, אז לא בודקים מילה מסוימת."""
+    feature_start = bounds[1] if len(bounds) > 1 else 0.0
+    body = [s for s in shots if s.kind not in ("hidden", "broll", "card")]
+    for shot in sorted(body, key=lambda s: (s.start < feature_start - 1e-6, s.start)):
+        info = by_key.get(shot.image)
+        focus = getattr(info, "focus", None) if info else None
+        if focus:
+            shot.kind, shot.box, shot.callout = "detail", callout_window(info, focus), focus
+            return shot
+    for shot in body:   # הפרט לא בתמונה של אף shot: התמונה הראשונה שיש לה פרט
+        info = next((i for i in by_key.values() if getattr(i, "focus", None)), None)
+        if info:
+            shot.kind, shot.image, shot.box, shot.callout = "detail", info.key, callout_window(info, info.focus), info.focus
+            return shot
+    return None
+
+
 def plan_shots(variant: str, infos: list[ImageInfo], total: float, bounds: list[float],
                words: list | None = None, voice_offset: float = 0.0, hidden: float = 0.0,
-               with_card: bool = True, broll: list[dict] | None = None) -> list[Shot]:
+               with_card: bool = True, broll: list[dict] | None = None,
+               beats: list[float] | None = None) -> list[Shot]:
     """כל ה-shots של הריל: (פתיחה מוסתרת) + (B-roll) + גוף בקצב הקריינות + כרטיס מחיר.
 
     bounds = זמני ההתחלה של סצנות התסריט (לטקסט על המסך ולשלב ה"בעיה").
@@ -350,6 +387,8 @@ def plan_shots(variant: str, infos: list[ImageInfo], total: float, bounds: list[
     אחריהם התמונות כמו ב-img_parallax."""
     picker = _Picker(infos)
     gaps = word_gaps(words or [], voice_offset)
+    if variant == "img_beat" and beats:
+        gaps = sorted(beats)     # החיתוכים נצמדים לביטים במקום להפסקות בין מילים
     total = _frames(total)
     shots: list[Shot] = []
     body_start = 0.0
@@ -371,6 +410,8 @@ def plan_shots(variant: str, infos: list[ImageInfo], total: float, bounds: list[
         diversify(body, picker)
         if not hidden and not broll and TRANSITIONS != "cut":
             body[0].enter = "punch"    # פתיחה ב-zoom-punch: עוצר את הגלילה
+        if variant == "img_beat":
+            add_callout(body, {i.key: i for i in infos}, bounds)
         shots += body
     if with_card:
         info = picker.cut[0] if picker.cut else picker.full[0]
@@ -762,6 +803,11 @@ def render_shot(shot: Shot, info: ImageInfo, overlay: Path, out: Path, ffmpeg: s
             cache[key] = parallax_layers(info, folder)
         bg, fg, pos = cache[key]
         inputs = [*still, str(bg), *still, str(fg)]
+    elif shot.callout and shot.box:
+        key = ("callout", info.key, shot.box)
+        if key not in cache:
+            cache[key] = callout_plate(info, shot.box, shot.callout, folder / f"{info.key}.callout{len(cache)}.jpg")
+        inputs = [*still, str(cache[key])]
     elif shot.kind in ("detail", "problem") and shot.box:
         problem = shot.kind == "problem"
         key = ("detail", info.key, shot.box, problem)
@@ -783,8 +829,33 @@ def render_shot(shot: Shot, info: ImageInfo, overlay: Path, out: Path, ffmpeg: s
     return out
 
 
+def callout_plate(info: ImageInfo, box: Box, focus: Box, out: Path) -> Path:
+    """תקריב (crop ישר ביחס המסך) עם טבעת לבנה-צהובה סביב הפרט."""
+    from PIL import Image, ImageDraw
+    from src.content.video import H, W
+    with Image.open(info.path) as raw:
+        img = raw.convert("RGB")
+    plate = img.crop(box).resize((W, H), Image.LANCZOS)
+    sx, sy = W / (box[2] - box[0]), H / (box[3] - box[1])
+    x0, y0 = (focus[0] - box[0]) * sx, (focus[1] - box[1]) * sy
+    x1, y1 = (focus[2] - box[0]) * sx, (focus[3] - box[1]) * sy
+    # מרווח מהקצה: טבעת שנחתכת בשולי המסך נראית כמו פס (ה-vision פסל את זה) - מקטינים את הריפוד
+    edge = 40
+    pad = max(0.0, min(28.0, x0 - edge, y0 - edge, W - edge - x1, H - edge - y1))
+    ring = (x0 - pad, y0 - pad, x1 + pad, y1 + pad)
+    if ring[0] < edge / 2 or ring[1] < edge / 2 or ring[2] > W - edge / 2 or ring[3] > H - edge / 2:
+        plate.save(out, "JPEG", quality=92)     # הפרט צמוד לקצה: תקריב בלי טבעת
+        return out
+    draw = ImageDraw.Draw(plate)
+    draw.ellipse(ring, outline=(0, 0, 0), width=16)          # קו מתאר כהה: נראה על כל רקע
+    draw.ellipse(ring, outline=(255, 214, 0), width=10)
+    plate.save(out, "JPEG", quality=92)
+    return out
+
+
 def describe(shots: list[Shot]) -> list[dict]:
     """תיאור קצר של ה-shots (ל-manifest, לבדיקות ול-demo)."""
     return [{"start": s.start, "end": s.end, "kind": s.kind, "image": s.image,
-             "enter": s.enter, "exit": s.exit, **({"video": Path(s.video).name} if s.video else {})}
+             "enter": s.enter, "exit": s.exit, **({"video": Path(s.video).name} if s.video else {}),
+             **({"callout": list(s.callout)} if s.callout else {})}
             for s in shots]

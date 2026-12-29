@@ -453,6 +453,9 @@ python main.py --lab [--products ID,ID,...] [--count 3] [--variants all|video_fi
 - טיוטה שנכשלה בבדיקות הכללים בקוד מקבלת לכל היותר 4.
 - הציון והנימוק נשמרים בטיוטה (`drafts.editor_score` וב-`data`) ומוצגים בהודעת האישור:
   `⭐ עורך: 8/10 · נימוק`.
+- מילה שאינה עברית תקנית ("להקריס", "לסקרב") = שכתוב גם כשהציון גבוה. העורך מסמן אותה, ורשימה קצרה
+  ונעולה (`assets/avatar/noa_words.yaml`, `python -m src.core.noa_words relock`) נבדקת גם בקוד.
+  טיוטה שנשארה עם מילה כזו מקבלת לכל היותר 4, ולא מתפרסמת לבד.
 - כשל של העורך לא עוצר את התוכן: הטיוטה נשלחת בלי ציון (ובמצב auto מחכה ל-✅ ידני).
 
 ## שליטה מטלגרם
@@ -813,7 +816,7 @@ metric שלא קיים או שאין עליו הרשאה – מדלגים עלי
 
 `bio_extras_enabled`, כבוי כברירת מחדל. כשכבוי, הדף זהה בדיוק למה שהיה. הכול סטטי, בלי JavaScript, בלי מעקב ובלי cookies.
 
-- **סינון לפי נישה** (🍳 מטבח / 🏠 בית): CSS בלבד (radio + `:checked`). מופיע רק כשיש בדף שתי נישות לפחות.
+- **סינון לפי נישה** (🍳 מטבח / 🏠 בית / מתנות): CSS בלבד (radio + `:checked`). מופיע רק כשיש בדף שתי נישות לפחות.
 - **תגי Open Graph** לשיתוף: כותרת, תיאור, תמונה, ו-`og:url` כש-`bio_site_url` מוגדר.
 - **תמונות:** `loading="lazy"` היה קיים. נוסף `decoding="async"`.
 - **דף לכל מוצר** ב-`p/<source>-<id>.html`:
@@ -843,7 +846,9 @@ branch `main`, GitHub Pages). כבוי כברירת מחדל: `catalog_enabled` 
 - **הצטרפות:** כפתור לערוץ הטלגרם (`telegram_channel_url`, ברירת מחדל `https://t.me/shoppingtime_il`)
   וכפתור לערוץ הוואטסאפ (`catalog_whatsapp_url`, ריק = מוסתר). רק `https://`. בלי ניוזלטר.
 - **Open Graph** לכל דף (כולל הדפים המשפטיים), ו-`sitemap.xml` (דף הבית, דפי המוצרים והדפים המשפטיים).
-  og:url, canonical ו-sitemap רק כש-`bio_site_url` מוגדר (`https://shoppingtimeisrael.github.io/`).
+  og:url, canonical ו-sitemap רק כש-`bio_site_url` מוגדר (`https://shoppingtimeil.com`).
+- **דומיין משלנו:** `site_url` עם דומיין שאינו `github.io` = האתר דוחף קובץ `CNAME` לשורש ה-repo ואף פעם לא מוחק
+  אותו. `bio_site_url` ישן (`github.io`) שנשאר ב-add-on לא נלקח בחשבון (אזהרה בלוג). קודם מגדירים DNS, ורק אז מפרסמים.
 - **SEO:** לכל דף מוצר title ותיאור ייחודיים בעברית, canonical ו-JSON-LD מסוג Product (שם, תמונות ומחיר
   בש"ח; בלי דירוגים וביקורות). `sitemap.xml` כולל `lastmod` לכל דף, ו-`robots.txt` פותח הכול לסריקה ומפנה
   ל-sitemap. תגית האימות של Google בדף הבית: `seo.google_verification` ב-settings.yaml.

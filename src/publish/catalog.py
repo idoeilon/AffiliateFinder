@@ -9,6 +9,7 @@
   sitemap.xml       - רק כשיש site_url (sitemap צריך כתובות מלאות), עם lastmod לכל דף
   robots.txt        - הכול פתוח לסריקה (גם לסורקי AI, בשמם), עם הפניה ל-sitemap
   llms.txt          - תיאור האתר למודלי שפה: מה זה, גילוי נאות, הדפים הראשיים והמוצרים המובילים
+  CNAME             - הדומיין שלנו (מתוך site_url) ל-GitHub Pages, בשורש ה-repo. נכתב ב-update_bio_page, לא נמחק
   privacy.html ...  - הדפים המשפטיים, עם סעיף על localStorage (בלי cookies מעקב)
   accessibility.html - הצהרת נגישות (ת"י 5568 / WCAG AA ככל שאפשר באתר סטטי), קישור בתחתית כל דף
 
@@ -51,7 +52,7 @@ CATEGORY_LABELS = {
     "kitchen_tools": "כלי מטבח", "cookware": "כלי בישול", "bakeware": "אפייה", "coffee_tea": "קפה ותה",
     "kitchen_storage": "אחסון למטבח", "kitchen_appliances": "מכשירי חשמל", "cleaning": "ניקיון",
     "home_organization": "ארגון ואחסון", "bathroom": "אמבטיה", "laundry": "כביסה", "lighting": "תאורה",
-    "home_gadgets": "גאדג'טים לבית",
+    "home_gadgets": "גאדג'טים לבית", "building_blocks": "קוביות בנייה",
 }
 
 _HTTPS = re.compile(r"^https://\S+$")
@@ -854,9 +855,9 @@ def build_llms(items: list[dict], cfg: dict, legal_titles: dict[str, str] | None
 
     lines = [
         f'# {_md(cat["title"])}', "",
-        f'> {_md(cat["title"])} is a Hebrew site with curated AliExpress home & kitchen finds for shoppers in Israel. '
+        f'> {_md(cat["title"])} is a Hebrew site with curated AliExpress home & kitchen finds and gifts for shoppers in Israel. '
         "Product links are affiliate links. Noa, the site's persona, is an AI character.", "",
-        f'{_md(cat["title"])} הוא אתר בעברית עם מציאות נבחרות לבית ולמטבח מ-AliExpress, לקונים בישראל.', "",
+        f'{_md(cat["title"])} הוא אתר בעברית עם מציאות נבחרות לבית ולמטבח, וגם מתנות, מ-AliExpress, לקונים בישראל.', "",
         "- הקישורים לחנות הם קישורי שותפים: על קנייה דרכם אנחנו עשויים לקבל עמלה, בלי עלות נוספת לקונה.",
         f"- {_md(persona)} היא דמות AI, לא אדם אמיתי. היא לא קנתה ולא בדקה את המוצרים.",
         '- המחירים בש"ח משוערים, נכונים ליום הפרסום ועשויים להשתנות. הקנייה עצמה מתבצעת בחנות.', "",

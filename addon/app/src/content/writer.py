@@ -207,6 +207,7 @@ class Draft:
     slot_type: str = ""                   # core / wildcard ("מציאה חמה") - להשוואה בלולאת הלמידה
     template: str = ""                    # תבנית הריל: video_first / images
     template_variant: str = ""            # תבנית המשנה של התמונות (img_parallax / img_problem / img_details)
+    noa_opening: str = ""                 # on / off: נועה מדברת בפתיחת הריל (תגית A/B, src/analytics/ab.py)
     render_timings: dict = field(default_factory=dict)  # זמני רינדור לפי שלב (לא נשמר בטיוטה)
     visual_qa: dict = field(default_factory=dict)       # הבדיקה הוויזואלית של הריל (src/content/reel_qa.py)
 
@@ -245,6 +246,7 @@ class Draft:
             "slot_type": self.slot_type,
             "template": self.template,
             "template_variant": self.template_variant,
+            "noa_opening": self.noa_opening,
             "visual_qa": self.visual_qa,
         }
 
@@ -395,6 +397,7 @@ def validate(data: dict, price_ils: int, cfg: dict, media: list[str] | None = No
     problems += _validate_orders(texts, orders, period)
     problems += _validate_terms(texts, data.get("instagram_hashtags") or [], title)
     problems += _blocks_problems(data, texts, blocks_product)
+    problems += _validate_words(data, texts)
     problems += _validate_timing(texts)
     for name, text in texts.items():
         if _ENGLISH_IN_PARENS.search(text):
@@ -502,6 +505,16 @@ def _blocks_problems(data: dict, texts: dict[str, str], blocks_product: bool) ->
     every = {**texts, "short_name": data.get("short_name", ""),
              "instagram_hashtags": " ".join(data.get("instagram_hashtags") or [])}
     return text_problems(every, blocks_product)
+
+
+def _validate_words(data: dict, texts: dict[str, str]) -> list[str]:
+    """מילים מומצאות / פעלים מאנגלית מהרשימה הנעולה (assets/avatar/noa_words.yaml), בכל טקסט של הטיוטה."""
+    from src.core.noa_words import find_banned
+    every = {**texts, "short_name": data.get("short_name", ""),
+             "alt_hook": (data.get("alt_hook") or {}).get("text", ""),
+             "instagram_hashtags": " ".join(data.get("instagram_hashtags") or [])}
+    return [f'{name}: "{word}" היא לא מילה תקנית בעברית - לכתוב {instead}'
+            for name, text in every.items() for word, instead in find_banned(text)]
 
 
 SHORT_NAME_MAX_WORDS = 4

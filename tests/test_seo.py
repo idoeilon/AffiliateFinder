@@ -16,7 +16,7 @@ from tests.test_approval import at
 from tests.test_bio_page import TOKEN, publish
 from tests.test_catalog import PUSH, SITE, SITE_URL, an_item, two_items
 
-BASE = "https://shoppingtimeisrael.github.io/"
+BASE = "https://shoppingtimeil.com/"
 VERIFICATION = "tYBVvcOU6taNtXj2rtqZ-SbqsOH4yhyXI6sbF5ujql0"
 TAG = f'<meta name="google-site-verification" content="{VERIFICATION}" />'
 LEGAL = ["privacy.html", "privacy-en.html", "terms.html", "terms-en.html"]
@@ -169,7 +169,7 @@ def test_titles_and_descriptions_unique_even_for_same_name(tmp_path):
 
 def test_publish_never_deletes_files_it_did_not_create(tmp_path):
     foreign = {"google1234567890abcdef.html": b"google-site-verification: google1234567890abcdef.html",
-               "CNAME": b"shop.example", ".nojekyll": b"", "p/manual.html": b"mine",
+               "CNAME": b"shoppingtimeil.com", ".nojekyll": b"", "p/manual.html": b"mine",
                "p/aliexpress-x.html": b"not ours", "assets/extra.png": b"png"}
     db, repo = tmp_path / "db.sqlite", FakeRepo(foreign)
     publish(db, "a", at(12, 9))

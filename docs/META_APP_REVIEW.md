@@ -38,9 +38,9 @@
 
 | שדה | ערך |
 |---|---|
-| Privacy Policy URL | `https://shoppingtimeisrael.github.io/privacy-en.html` |
-| Terms of Service URL | `https://shoppingtimeisrael.github.io/terms-en.html` |
-| User data deletion | "Data deletion instructions URL" → `https://shoppingtimeisrael.github.io/privacy-en.html` (הסעיף Deletion requests) |
+| Privacy Policy URL | `https://shoppingtimeil.com/privacy-en.html` |
+| Terms of Service URL | `https://shoppingtimeil.com/terms-en.html` |
+| User data deletion | "Data deletion instructions URL" → `https://shoppingtimeil.com/privacy-en.html` (הסעיף Deletion requests) |
 | App icon | הלוגו של נועה, 1024×1024 |
 | Category | Shopping / Business and Pages |
 | Contact email | אותה כתובת שמופיעה ב-`bio.legal.contact_email` |

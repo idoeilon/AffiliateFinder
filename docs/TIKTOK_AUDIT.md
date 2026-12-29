@@ -29,8 +29,8 @@
 | App name / icon | Noa from the Kitchen, הלוגו 1024×1024 |
 | Category | Lifestyle / Shopping |
 | Description | ראו הטקסט בהמשך |
-| Terms of Service URL | `https://shoppingtimeisrael.github.io/terms-en.html` |
-| Privacy Policy URL | `https://shoppingtimeisrael.github.io/privacy-en.html` |
+| Terms of Service URL | `https://shoppingtimeil.com/terms-en.html` |
+| Privacy Policy URL | `https://shoppingtimeil.com/privacy-en.html` |
 | Platform | Web. כתובת האתר = דף הביו |
 | Products | Login Kit + Content Posting API (Direct Post) |
 | Scopes | `user.info.basic`, `video.publish` |

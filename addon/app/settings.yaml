@@ -25,6 +25,15 @@ pipeline:
     gift: 10       # קוביות בנייה: רק wildcard (content.audience.wildcard_niches), לא בסבב הנישות היומי
 
 content:
+  greenscreen:
+    # A/B (src/content/greenscreen_ab.py): ריל אחד ל-every_days ימים - נועה מדברת לאורך כל הקריינות, חתוכה
+    # בתחתית, ומאחוריה תמונות המוצר. lip-sync על כל הקריינות (~$1.33 ל-16s); מעל cap_usd = ריל רגיל.
+    # /disable greenscreen (greenscreen_enabled ב-add-on) מכבה.
+    enabled: true
+    every_days: 2
+    cap_usd: 1.5
+    clip: problem_1          # alpha מחושב מראש: assets/greenscreen/problem_1_alpha.mp4
+    min_identity: 0.74       # SFace (כשזמין), החלטת הבעלים 29.12.2026
   # מחולל התוכן "נועה מהמטבח". רץ אחרי האיתור היומי אם content_enabled ב-add-on,
   # או ידנית: python main.py --content  (--dry-run = מה-mock, בלי שליחה)
   model: claude-opus-5-5
@@ -164,6 +173,41 @@ publish:
   instagram_ai_label: true   # is_ai_generated ב-container. אם ה-API דוחה - מפרסמים בלי ומדווחים
   # כתובת ציבורית לתיקיית הריל (video_url). ריק = העלאה resumable ישירות מהקובץ (מומלץ ב-Pi)
   video_public_base_url: ""
+
+research:
+  benchmark:
+    # חוכמת ההמונים (src/research/benchmark.py): פעם בשבוע הרילס האחרונים של עמודים אחרים דרך
+    # business_discovery, דירוג לפי (לייקים + תגובות) / עוקבים, ו-Claude מנתח את ה-top 10 ->
+    # "מה עובד השבוע" בטלגרם + קובץ דפוסים לקופירייטר. ההפעלה: /enable benchmark (benchmark_enabled).
+    enabled: false
+    weekly_day: 6            # ראשון (datetime.weekday)
+    cost_cap_usd: 1.0        # תקרת Claude לריצה (הערכה לפני הקריאה)
+    model: claude-opus-5-5
+    top_n: 10
+    lookback_days: 30
+    # מועמדים - עוד לא אומתו: business_discovery חסום ל-app (#10, 29.12.2026). אחרי שהגישה תיפתח:
+    #   python main.py --benchmark-verify  (מדפיס לכל חשבון ok / הסיבה; חשבון שנכשל - להחליף)
+    accounts:
+      - shufersal
+      - ikeaisrael
+      - foxhome_israel
+      - aceisrael
+      - homecenter_israel
+      - hamashbir365
+      - golfandco
+      - kspstore
+      - zap.co.il
+      - ksp.co.il
+      - amazonhome
+      - aliexpress
+      - temu
+      - ikea
+      - wayfair
+      - target
+      - homegoods
+      - amazon
+      - tiktokshop
+      - walmart
 
 analytics:
   # האנליסט: פעם ביום (לפני הדוח) אוסף מ-Graph API נתונים על כל פוסט מ-lookback_days הימים
@@ -373,8 +417,8 @@ bio:
   # שיפורים (כבוי כברירת מחדל, bio_extras_enabled ב-add-on): סינון לפי נישה (CSS בלבד, בלי JavaScript),
   # תגי Open Graph לשיתוף, ודף סטטי לכל מוצר ב-p/ (לשיתוף בוואטסאפ). בלי מעקב ובלי cookies.
   extras: false
-  site_url: "https://shoppingtimeisrael.github.io/"   # האתר החי (repo: shoppingtimeisrael/shoppingtimeisrael.github.io) - ל-og:url, sitemap ולשיתוף. bio_site_url דורס
-  niche_labels: {kitchen: "🍳 מטבח", home: "🏠 בית"}
+  site_url: "https://shoppingtimeil.com"   # האתר החי (repo: shoppingtimeisrael/shoppingtimeisrael.github.io) - ל-og:url, canonical, sitemap ולשיתוף. דומיין משלנו = אתר הקטלוג דוחף גם קובץ CNAME. bio_site_url דורס
+  niche_labels: {kitchen: "🍳 מטבח", home: "🏠 בית", gift: "מתנות"}
   # כפתור "הצטרפו לערוץ" (placeholder לערוץ טלגרם / וואטסאפ עתידי). ריק = מוסתר. bio_join_url דורס
   join_url: ""
   join_label: "📣 הצטרפו לערוץ"
