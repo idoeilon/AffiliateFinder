@@ -846,7 +846,9 @@ branch `main`, GitHub Pages). כבוי כברירת מחדל: `catalog_enabled` 
 - **הצטרפות:** כפתור לערוץ הטלגרם (`telegram_channel_url`, ברירת מחדל `https://t.me/shoppingtime_il`)
   וכפתור לערוץ הוואטסאפ (`catalog_whatsapp_url`, ריק = מוסתר). רק `https://`. בלי ניוזלטר.
 - **Open Graph** לכל דף (כולל הדפים המשפטיים), ו-`sitemap.xml` (דף הבית, דפי המוצרים והדפים המשפטיים).
-  og:url, canonical ו-sitemap רק כש-`bio_site_url` מוגדר (`https://shoppingtimeisrael.github.io/`).
+  og:url, canonical ו-sitemap רק כש-`bio_site_url` מוגדר (`https://shoppingtimeil.com`).
+- **דומיין משלנו:** `site_url` עם דומיין שאינו `github.io` = האתר דוחף קובץ `CNAME` לשורש ה-repo ואף פעם לא מוחק
+  אותו. `bio_site_url` ישן (`github.io`) שנשאר ב-add-on לא נלקח בחשבון (אזהרה בלוג). קודם מגדירים DNS, ורק אז מפרסמים.
 - **SEO:** לכל דף מוצר title ותיאור ייחודיים בעברית, canonical ו-JSON-LD מסוג Product (שם, תמונות ומחיר
   בש"ח; בלי דירוגים וביקורות). `sitemap.xml` כולל `lastmod` לכל דף, ו-`robots.txt` פותח הכול לסריקה ומפנה
   ל-sitemap. תגית האימות של Google בדף הבית: `seo.google_verification` ב-settings.yaml.
