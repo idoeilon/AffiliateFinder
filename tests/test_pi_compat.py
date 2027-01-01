@@ -93,6 +93,8 @@ main.load_ha_options = lambda: {}
 main.get_credentials = lambda: {}
 main.get_content_credentials = lambda: {"elevenlabs_api_key": KEY}
 main.build_order_source = lambda config: None
+from src.content import seller_video   # "וידאו מוכרים": רק ה-GET מדומה, כל המסלול אמיתי
+seller_video._get = lambda url, dest, limit, session, timeout: dest.write_bytes(b"mp4") or 3
 text = main.check_text(load_config("settings.yaml"))
 print(json.dumps({"text": text, "calls": calls,
                   "blocked_loaded": sorted(n for n in sys.modules if n.split(".")[0] in BLOCKED)}))
@@ -111,6 +113,8 @@ def test_check_noa_voice_runs_on_pi_without_dev_packages():
     assert result["calls"] and result["calls"][0][1] == "eleven_v4_turbo"     # הקול מקובץ הזהות
     assert "NameError" not in result["text"] and "el-test-key" not in result["text"]
     assert result["blocked_loaded"] == []
+    video = next(row for row in result["text"].splitlines() if "וידאו מוכרים" in row)
+    assert video.startswith("✅") and "video.aliexpress-media.com" in video, video
 
 
 @pytest.fixture

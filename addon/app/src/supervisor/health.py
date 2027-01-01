@@ -7,6 +7,7 @@
   קול נועה    GET /v1/voices/{id} + /v1/models       - ה-voice_id מ-noa_identity.yaml קיים וזמין, המודל לא
                                                         הוצא משימוש. לא זמין = ❌ והתוכן נעצר (בלי קול חלופי)
   זהות נועה   noa_identity.yaml מול הנעילה           - ערכים / קבצים ששונו בלי relock
+  וידאו מוכרים  הורדה של סרטון מוכר ידוע (src/content/seller_video.py) - OK / timeout לכל מקור
   fal         GET לסטטוס של בקשה שלא קיימת           - 401/403 = המפתח נדחה (בדיקה עקיפה)
   Claude      models.list(limit=1)                   - המפתח, בלי טוקנים
   GitHub      GET /rate_limit (לא נספר במכסה)        - הטוקן של דף הביו + תאריך התפוגה מה-header
@@ -94,6 +95,24 @@ def check_noa_identity() -> tuple[str, str]:
     from src.core import noa_identity
     issues = noa_identity.problems()
     return (FAIL, " · ".join(issues)) if issues else (OK, "נעולה ותואמת")
+
+
+def check_seller_video(session=None, url: str | None = None) -> tuple[str, str]:
+    """מוריד סרטון מוכר ידוע (כמו מה-API) מהמקור הציבורי, עם timeout התחברות של 8 שניות ומעבר למקור הבא."""
+    import tempfile
+    from pathlib import Path
+    from urllib.parse import urlparse
+
+    from src.content import seller_video
+    with tempfile.TemporaryDirectory() as tmp:
+        result = seller_video.probe(Path(tmp), session, url or seller_video.KNOWN_VIDEO)
+    failed = " · ".join(f"{host}: {err}" for host, err in result.errors)
+    if result.path is None:
+        kind = "timeout" if result.timed_out else "נכשל"
+        return FAIL, f"{kind} ({failed})" if failed else kind
+    detail = (f"OK · {result.size / (1024 * 1024):.1f}MB ב-{result.seconds:g} שניות "
+              f"מ-{urlparse(result.used).netloc}")
+    return OK, detail + (f" (לפני כן: {failed})" if failed else "")
 
 
 def check_fal(key: str, session=None) -> tuple[str, str]:

@@ -121,7 +121,8 @@ def collect_media(draft: Draft, folder: Path, session=None, video_file: Path | N
     if use_video and video_file and Path(video_file).exists():
         media["video"] = Path(video_file)
     elif use_video and product.video_url:
-        video = _download(product.video_url, folder / "video.mp4", MAX_VIDEO_BYTES, session)
+        from src.content import seller_video   # internalPullVideo לא נגיש: המקור הציבורי קודם
+        video = seller_video.download(product.video_url, folder / "video.mp4", MAX_VIDEO_BYTES, session)
         if video:
             media["video"] = video
     for i, url in enumerate(product.media_images(), start=1):

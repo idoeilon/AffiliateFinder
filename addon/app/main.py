@@ -594,6 +594,7 @@ def check_text(config: dict) -> str:
         "ElevenLabs": lambda: health.check_elevenlabs(creds.get("elevenlabs_api_key", "")),
         "קול נועה": lambda: health.check_noa_voice(config, creds, content_settings(config)["voice_profile"]),
         "זהות נועה": health.check_noa_identity,
+        "וידאו מוכרים": health.check_seller_video,
         "fal": lambda: health.check_fal(creds.get("fal_key", "")),
         "Claude": lambda: health.check_claude(creds.get("anthropic_api_key", "")),
         "GitHub (דף ביו)": lambda: health.check_github(
