@@ -133,6 +133,9 @@ content:
     # מוצר חדש נבדק פעם אחת (נשמר ב-DB). עד vision_max_per_run חדשים בריצה, השאר - בריצות הבאות.
     vision_model: claude-opus-5-5
     vision_max_per_run: 6
+    # סט קוביות אחד כ-wildcard כל wildcard_every_days ימים (גם ביום בלי מקום wildcard), ובשאר הימים
+    # בלי קוביות. נספר מהטיוטה שנשלחה בפועל. 0 = בלי תור
+    wildcard_every_days: 3
   editor:
     enabled: true
     min_score: 7

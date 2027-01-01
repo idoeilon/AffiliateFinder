@@ -197,7 +197,8 @@ def catalog_items(db_path: Path, cfg: dict, niches: dict | None = None) -> list[
         for url in [data.get("image_url"), *(data.get("image_urls") or [])]:
             if isinstance(url, str) and url.startswith("https://") and url not in images:
                 images.append(url)
-        video = str(data.get("video_url") or "")
+        from src.content.seller_video import public_url   # internalPullVideo לא נגיש לגולשים
+        video = public_url(str(data.get("video_url") or ""))
         category = item.get("category") or ""
         item.update({
             "slug": product_slug(item),

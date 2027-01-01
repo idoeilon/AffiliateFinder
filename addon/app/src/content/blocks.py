@@ -20,6 +20,7 @@ import logging
 import re
 import sqlite3
 import tempfile
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -314,46 +315,131 @@ def vision_check(client, product, model: str = VISION_MODEL, images: list[str] |
         return False, "תשובת vision לא תקינה"
 
 
+@dataclass
+class BlocksFunnel:
+    """משפך קוביות הבנייה בריצה אחת: מהאיתור ועד הבחירה (שורה אחת בלוג)."""
+    found: int = 0          # סטי קוביות שהגיעו מהאיתור
+    cooldown: int = 0       # פורסמו לאחרונה (לא נבדקים)
+    title: int = 0          # נפסלו בכותרת (LEGO / זיכיון / העתק / נושא)
+    vision: int = 0         # נפסלו ב-vision (כולל החלטה שמורה)
+    pending: int = 0        # עוד לא נבדקו / כשל זמני - לא נכנסים הפעם (fail closed)
+    passed: int = 0         # עברו את כל הבדיקות
+    fit: int | None = None  # במאגר ה-wildcard אחרי סינון הקהל (None = לא הגיע לשם)
+    due: bool | None = None  # התור של קוביות היום (כל wildcard_every_days ימים)
+    picked: str = ""        # המוצר שנבחר כ-wildcard היום
+    next_due: str = ""      # מתי התור הבא (כשלא היום)
+
+    def line(self) -> str:
+        parts = [f"{self.found} מהאיתור", f"{self.cooldown} ב-cooldown", f"{self.title} נפסלו בכותרת",
+                 f"{self.vision} נפסלו ב-vision", f"{self.pending} ממתינים ל-vision", f"{self.passed} עברו"]
+        if self.fit is not None:
+            parts.append(f"{self.fit} מתאימים לקהל")
+        if self.due is not None:
+            parts.append(f"נבחר {self.picked}" if self.picked else
+                         ("התור היום, אין מועמד" if self.due else f"התור הבא {self.next_due or '?'}"))
+        return "קוביות בנייה - משפך: " + " · ".join(parts)
+
+
+PENDING_REASONS = ("עוד לא נבדק", "אין חיבור ל-Claude", "התמונות לא ירדו", "בדיקת ה-vision נכשלה",
+                   "בדיקת ה-vision לא הושלמה")
+
+
 def gate(products: list, db_path: Path | None, exclude: set, client_factory, now: datetime | None = None,
          max_new: int = VISION_MAX_PER_RUN, model: str = VISION_MODEL,
-         checker=None) -> tuple[list, list[tuple[str, str]]]:
+         checker=None, stats: BlocksFunnel | None = None) -> tuple[list, list[tuple[str, str]]]:
     """(מה שנשאר, [(id, סיבה)] של סטי קוביות שנפסלו). מוצר שאינו קוביות עובר כמו שהוא.
 
     בודקים רק סטים שלא ב-cooldown (exclude). כותרת -> cache -> vision (עד max_new חדשים בריצה,
-    לפי score). סט שלא נבדק לא נכנס (fail closed). checker(product) -> (ok, reason) בבדיקות."""
+    לפי score). סט שלא נבדק לא נכנס (fail closed). checker(product) -> (ok, reason) בבדיקות.
+    stats = BlocksFunnel שמתמלא (כמה נפלו בכל שלב)."""
     now = now or datetime.now()
+    stats = stats if stats is not None else BlocksFunnel()
     kept, blocked = [], []
     todo = []
+
+    def block(product, reason: str) -> None:
+        blocked.append((product.id, reason))
+        if reason.startswith(PENDING_REASONS):
+            stats.pending += 1
+        else:
+            stats.vision += 1
+
     for product in products:
         if not is_blocks(product):
             kept.append(product)
             continue
+        stats.found += 1
         if (product.source, product.id) in exclude:
+            stats.cooldown += 1
             kept.append(product)          # ב-cooldown ממילא לא ייבחר; לא מבזבזים בדיקה
             continue
         reason = title_violation(product.title)
         if reason:
+            stats.title += 1
             blocked.append((product.id, reason))
             continue
         found = cached(db_path, product)
         if found is not None:
-            (kept.append(product) if found[0] else blocked.append((product.id, found[1])))
+            if found[0]:
+                stats.passed += 1
+                kept.append(product)
+            else:
+                block(product, found[1])
             continue
         todo.append(product)
     client = None
     for i, product in enumerate(sorted(todo, key=lambda p: p.score, reverse=True)):
         if i >= max_new:
-            blocked.append((product.id, "עוד לא נבדק ב-vision (ייבדק בריצה הבאה)"))
+            block(product, "עוד לא נבדק ב-vision (ייבדק בריצה הבאה)")
             continue
         if checker is None and client is None:
             client = client_factory() if client_factory else None
         if checker is None and client is None:
-            blocked.append((product.id, "אין חיבור ל-Claude לבדיקת vision"))
+            block(product, "אין חיבור ל-Claude לבדיקת vision")
             continue
         ok, reason = checker(product) if checker else vision_check(client, product, model)
         transient = reason.startswith(("התמונות לא ירדו", "בדיקת ה-vision נכשלה"))
         if not transient:                 # כשל זמני לא נשמר - נבדק שוב בריצה הבאה
             _store(db_path, product, ok, reason, model, now)
         log.info("קוביות %s: %s (%s)", product.id, "מותר" if ok else "נפסל", reason)
-        (kept.append(product) if ok else blocked.append((product.id, reason)))
+        if ok:
+            stats.passed += 1
+            kept.append(product)
+        else:
+            block(product, reason)
     return kept, blocked
+
+
+# ---------- תור ה-wildcard: סט קוביות אחד כל wildcard_every_days ימים ----------
+
+WILDCARD_EVERY_DAYS = 3
+STATE_KEY = "blocks:last_wildcard"
+
+
+def wildcard_due(db_path: Path | None, now: datetime, every_days: int = WILDCARD_EVERY_DAYS) -> bool:
+    """לפי תאריך: עברו every_days ימים מאז שסט קוביות נשלח כ-wildcard (או שעוד לא נשלח אף פעם)."""
+    last = last_wildcard(db_path)
+    return last is None or (now.date() - last.date()).days >= every_days
+
+
+def last_wildcard(db_path: Path | None) -> datetime | None:
+    if not db_path:
+        return None
+    from src.core.events import get_state
+    value = get_state(db_path, STATE_KEY)
+    try:
+        return datetime.fromisoformat(value) if value else None
+    except ValueError:
+        return None
+
+
+def next_wildcard(db_path: Path | None, every_days: int = WILDCARD_EVERY_DAYS) -> str:
+    from datetime import timedelta
+    last = last_wildcard(db_path)
+    return (last + timedelta(days=every_days)).strftime("%d.%m") if last else ""
+
+
+def mark_wildcard(db_path: Path, now: datetime) -> None:
+    """נרשם כשטיוטת קוביות (wildcard) נשלחה בפועל - לא בבחירה ולא ב-dry-run."""
+    from src.core.events import set_state
+    set_state(db_path, STATE_KEY, now.isoformat(timespec="seconds"))

@@ -383,22 +383,32 @@ def save_check(db_path: Path | None, source: str, product_id: str, url: str, che
 
 
 def check_product(product, db_path: Path | None, cfg: dict, cache_dir: Path, ffmpeg: str = "ffmpeg",
-                  session=None, analyzer: Callable = analyze) -> VideoCheck | None:
+                  session=None, analyzer: Callable = analyze, stats=None) -> VideoCheck | None:
     """בדיקת הסרטון של מוצר (מה-cache אם נבדק). None = אין סרטון או שההורדה נכשלה.
 
-    הקובץ נשמר ב-cache_dir כדי שהרינדור לא יוריד אותו שוב."""
+    הקובץ נשמר ב-cache_dir כדי שהרינדור לא יוריד אותו שוב. ההורדה עם המקורות החלופיים
+    (src/content/seller_video.py). stats = VideoStats של הריצה (או None)."""
     url = product.video_url
     if not url:
         return None
+    if stats is not None:
+        stats.checked += 1
     cached_file = cache_dir / f"{product.source}_{product.id}.mp4"
     found = load_check(db_path, product.source, product.id, url)
     if found is not None:
         found.path = str(cached_file) if cached_file.exists() else ""
+        if stats is not None:
+            stats.cached += 1
         return found
-    from src.content.video import MAX_VIDEO_BYTES, VideoError, _download
+    from src.content import seller_video
+    from src.content.video import MAX_VIDEO_BYTES, VideoError
     cache_dir.mkdir(parents=True, exist_ok=True)
-    if not _download(url, cached_file, MAX_VIDEO_BYTES, session):
+    if not seller_video.download(url, cached_file, MAX_VIDEO_BYTES, session):
+        if stats is not None:
+            stats.failed += 1
         return None   # תקלה זמנית - לא נשמר, ננסה שוב בפעם הבאה
+    if stats is not None:
+        stats.downloaded += 1
     try:
         check = analyzer(cached_file, cfg, ffmpeg)
     except (VideoError, OSError, subprocess.SubprocessError) as exc:

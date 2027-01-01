@@ -25,6 +25,10 @@ class Funnel:
     notified: bool = False
     # כמה מוצרים מתאימים לקהל ועוד לא ב-cooldown (None = סינון הקהל לא רץ)
     fit_pool: int | None = None
+    # סרטוני המוכרים בריצה (seller_video.VideoStats; None = בדיקת הווידאו לא רצה)
+    videos: object | None = None
+    # משפך קוביות הבנייה (blocks.BlocksFunnel; None = לא רץ)
+    blocks: object | None = None
 
     def drop(self, stage: str, reason: str, count: int = 1) -> None:
         if count > 0:

@@ -63,9 +63,12 @@ def blocks_gate(products: list[Product], config: dict, db_path: Path, exclude: s
         key = credentials.get("anthropic_api_key")
         return make_client(key) if key else None
 
+    stats = blocks.BlocksFunnel()
     kept, blocked = blocks.gate(products, db_path, exclude, factory, now,
                                 max_new=int(bcfg.get("vision_max_per_run", blocks.VISION_MAX_PER_RUN)),
-                                model=str(bcfg.get("vision_model", blocks.VISION_MODEL)))
+                                model=str(bcfg.get("vision_model", blocks.VISION_MODEL)), stats=stats)
+    if funnel is not None:
+        funnel.blocks = stats
     for product_id, reason in blocked:
         log.info("קוביות בנייה: %s נפסל - %s", product_id, reason)
         if funnel is not None:
@@ -295,18 +298,21 @@ def talk_for(draft: Draft, talk, words: list, voice: Path | None, workdir: Path)
 
 
 def video_bonus(products: list[Product], cfg: dict, db_path: Path, output_dir: Path,
-                exclude: set) -> dict[tuple[str, str], float]:
-    """בונוס בציון (×1.3) למוצרים עם וידאו שמיש. נבדקים רק check_top המועמדים הטובים (עם cache)."""
+                exclude: set, stats=None) -> dict[tuple[str, str], float]:
+    """בונוס בציון (×1.3) למוצרים עם וידאו שמיש. נבדקים רק check_top המועמדים הטובים (עם cache).
+    stats = VideoStats של הריצה: כמה מועמדים עם וידאו / כמה סרטונים ירדו (ללוג)."""
     from src.content import video_check
     vcfg = {**video_check.CHECK_DEFAULTS, **(cfg.get("video_check") or {})}
+    with_video = [p for p in products if p.video_url and (p.source, p.id) not in exclude]
+    if stats is not None:
+        stats.with_video = len(with_video)
     if not vcfg["enabled"] or float(vcfg["bonus"]) == 1.0:
         return {}
-    candidates = sorted((p for p in products if p.video_url and (p.source, p.id) not in exclude),
-                        key=lambda p: p.score, reverse=True)[:int(vcfg["check_top"])]
+    candidates = sorted(with_video, key=lambda p: p.score, reverse=True)[:int(vcfg["check_top"])]
     bonus = {}
     for product in candidates:
         check = video_check.check_product(product, db_path, vcfg, output_dir / "content" / "video_cache",
-                                          cfg.get("ffmpeg", "ffmpeg"))
+                                          cfg.get("ffmpeg", "ffmpeg"), stats=stats)
         if check and check.usable(float(vcfg["min_usable_seconds"])):
             bonus[(product.source, product.id)] = float(vcfg["bonus"])
     if candidates:
@@ -713,6 +719,8 @@ def run_content(products: list[Product], config: dict, db_path: Path, output_dir
             report_low_supply(funnel, config, len(drafts), credentials, send, sender)
         return drafts
     finally:
+        if funnel.blocks is not None and funnel.blocks.found:
+            log.info("%s", funnel.blocks.line())
         log.info("עלויות הריצה: %s", ledger.totals_text())
         # חזרה ליומן הקודם (ב-add-on: היומן הקבוע של התהליך), לא ל"אין יומן"
         set_ledger(previous)
@@ -788,17 +796,40 @@ def audience_selection(products: list[Product], config: dict, db_path: Path, cli
         funnel.drop("קהל", "לא סווגו (סיווג הקהל ב-Claude נכשל)", unknown)
         funnel.drop("קהל", "לא מתאים לקהל (audience_fit)", len(fresh) - unknown - len(core_pool) - len(wild_pool))
     wild_n = audience.wildcard_slots(count, 1 - float(acfg["core_share"]), now.toordinal())
-    wild = audience.pick_wildcards(wild_pool, wild_n)
+    wild, fill_pool = blocks_wildcards(wild_pool, wild_n, config, db_path, now, funnel)
     core = select_for_content(core_pool, count - len(wild), set(), **niche_rotation(config, now),
                               **selection)
     if len(core) + len(wild) < count:   # אין מספיק core - משלימים מה-wildcard (ולהפך)
-        wild += audience.pick_wildcards([p for p in wild_pool if p not in wild], count - len(core) - len(wild))
+        wild += audience.pick_wildcards([p for p in fill_pool if p not in wild], count - len(core) - len(wild))
     types = {(p.source, p.id): "core" for p in core}
     types.update({(p.source, p.id): "wildcard" for p in wild})
     log.info("קהל: %d core + %d wildcard (מתוך %d מתאימים, %d לא מתאימים)", len(core), len(wild),
              len(core_pool) + len(wild_pool),
              sum(1 for p in fresh if not decisions.get((p.source, p.id), {}).get("audience_fit", True)))
     return core + wild, types
+
+
+def blocks_wildcards(wild_pool: list[Product], wild_n: int, config: dict, db_path: Path, now: datetime,
+                     funnel=None) -> tuple[list[Product], list[Product]]:
+    """ה-wildcards של היום: סט קוביות אחד בדיוק כשהתור הגיע (כל wildcard_every_days ימים, גם כשאין
+    היום מקום wildcard - הוא לוקח מקום מה-core), ובשאר הימים בלי קוביות בכלל.
+    מחזיר (wildcards, המאגר להשלמה). wildcard_every_days: 0 = בלי תור (הקוביות כמו כל wildcard)."""
+    from src.content import audience, blocks
+    every = int(((config.get("content") or {}).get("blocks") or {}).get(
+        "wildcard_every_days", blocks.WILDCARD_EVERY_DAYS))
+    if every <= 0:
+        return audience.pick_wildcards(wild_pool, wild_n), wild_pool
+    sets = [p for p in wild_pool if blocks.is_blocks(p)]
+    others = [p for p in wild_pool if not blocks.is_blocks(p)]
+    due = blocks.wildcard_due(db_path, now, every)
+    wild = audience.pick_wildcards(sets, 1) if due else []
+    wild += audience.pick_wildcards(others, wild_n - len(wild))
+    stats = getattr(funnel, "blocks", None)
+    if stats is not None:
+        stats.fit, stats.due = len(sets), due
+        stats.picked = wild[0].id if due and sets else ""
+        stats.next_due = "" if due else blocks.next_wildcard(db_path, every)
+    return wild, others
 
 
 def sub_id_for(product: Product, now: datetime) -> str:
@@ -870,7 +901,10 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
             from src.content.seasonal import combine_weights
             selection["weights"] = combine_weights(selection.get("weights") or {}, season.weights)
         if cfg["video_enabled"]:  # ×1.3 למוצר עם וידאו שמיש ("וידאו קודם")
-            bonus = video_bonus(products, cfg, db_path, output_dir, exclude)
+            from src.content.seller_video import VideoStats
+            funnel.videos = VideoStats()
+            bonus = video_bonus(products, cfg, db_path, output_dir, exclude, funnel.videos)
+            log.info("%s", funnel.videos.line())
             # בלי וידאו שמיש: פחות מ-3 תמונות שמישות ×0.6, תמונה שמישה אחת = לא נכנס (image_check)
             penalty, dropped = media_penalty(products, cfg, db_path, exclude, bonus)
             if dropped:
@@ -1000,6 +1034,10 @@ def _run_content(products, config, db_path, output_dir, credentials, send, now,
                 continue
             # נרשם מיד אחרי השליחה, כדי שכשל באמצע לא ימחק את מה שכבר נשלח
             record_posts(db_path, [draft.product], now)
+            if draft.slot_type == "wildcard":
+                from src.content import blocks
+                if blocks.is_blocks(draft.product):   # התור של הקוביות: הבא בעוד wildcard_every_days
+                    blocks.mark_wildcard(db_path, now)
             send_approval(sender, db_path, draft, i, len(drafts), now, config, video_later=prerender)
         if failures:
             sender.send_text("❌ <b>טיוטות שנכשלו:</b>\n" + html.escape("\n".join(failures)[:3000]))

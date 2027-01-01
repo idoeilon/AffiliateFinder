@@ -88,6 +88,7 @@ def test_check_text_includes_github(monkeypatch):
     monkeypatch.setattr(main, "get_credentials", lambda: {})
     monkeypatch.setattr(main, "get_content_credentials", lambda: {})
     monkeypatch.setattr(main, "build_order_source", lambda config: None)
+    monkeypatch.setattr("src.supervisor.health.check_seller_video", lambda: ("✅", "mock"))   # בלי רשת
     monkeypatch.setattr("src.supervisor.watchdog.github_token_expiration",
                         lambda token, session=None: watchdog.parse_github_expiry("2099-01-01 00:00:00 UTC"))
     text = main.check_text({})

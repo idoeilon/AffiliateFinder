@@ -164,7 +164,7 @@ def test_check_product_caches_by_url(tmp_path, monkeypatch):
         calls.append(path)
         return vc.VideoCheck(usable_seconds=8, ranges=[(0.0, 8.0)], width=720, height=720, duration=8)
 
-    monkeypatch.setattr("src.content.video._download", fake_download)
+    monkeypatch.setattr("src.content.seller_video.download", fake_download)
     p = product(id="9", video_url="https://v.example/9.mp4")
     db = tmp_path / "a.db"
     first = vc.check_product(p, db, VCFG, tmp_path / "cache", analyzer=fake_analyze)
